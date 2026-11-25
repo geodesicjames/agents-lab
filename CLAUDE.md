@@ -1,0 +1,1 @@
+This is a learning repo. Don't write or edit code unless I explicitly ask. Explain, review, and give hints instead.
