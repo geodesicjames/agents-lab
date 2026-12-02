@@ -12,7 +12,7 @@ from pathlib import Path
 from langchain.tools import tool
 from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
-from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddleware, SummarizationMiddleware
 from langgraph.types import Command
 
 import anthropic
@@ -92,6 +92,17 @@ agent = create_agent(
             "block_ip": {"allowed_decisions": ["approve", "edit", "reject"]},
             "grep_log": False, "lookup_ip": False, "read_file": False, "count_by_ip": False,
         }),
+        ToolRetryMiddleware(
+            max_retries=2, 
+            tools=["lookup_ip"],
+            on_failure="continue",
+        ),
+        SummarizationMiddleware(
+            MODEL,
+            trigger=[("messages", 10), ("tokens",2000)],
+            keep=("messages", 4),
+        )
+
     ],
     checkpointer=InMemorySaver(),
 )

