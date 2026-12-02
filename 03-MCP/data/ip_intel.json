@@ -1,0 +1,6 @@
+{
+  "203.0.113.45": {"reputation": "malicious", "tags": ["ssh-bruteforce"], "country": "unknown", "first_seen": "2026-10-02"},
+  "198.51.100.7": {"reputation": "suspicious", "tags": ["hosting-provider", "malware-staging"], "country": "unknown", "first_seen": "2026-11-20"},
+  "192.0.2.88":   {"reputation": "suspicious", "tags": ["web-scanner"], "country": "unknown", "first_seen": "2026-09-14"},
+  "10.0.4.12":    {"reputation": "internal", "tags": ["ci-runner"], "owner": "platform team"}
+}

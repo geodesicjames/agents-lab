@@ -10,7 +10,7 @@ from collections import Counter
 dotenv.load_dotenv()
 
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
-DATA = (Path(__file__).parent / "data.runbook.md").resolve()
+DATA = (Path(__file__).parent / "data").resolve()
 
 # Instantiate the server application
 mcp = FastMCP(
@@ -18,7 +18,10 @@ mcp = FastMCP(
     instructions="Optional system instructions for the connected LLM."
 )
 
-@mcp.resource(Path(DATA), mime_type="text/markdown")
+@mcp.resource("docs://runbook", mime_type="text/markdown")
+def runbook() -> str:
+    """Incident response runbook: severity levels and required actions."""
+    return (DATA / "runbook.md").read_text()
 
 def _safe(name: str) -> Path:
     """Keep the model inside data/ (it will try ../ eventually)."""
@@ -70,4 +73,4 @@ def add(a: int, b: int) -> int:
 
 
 if __name__ == "__main__":
-    mcp.run()
+    mcp.run(transport="stdio")

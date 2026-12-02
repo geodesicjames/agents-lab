@@ -10,6 +10,10 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddleware, SummarizationMiddleware
 from langgraph.types import Command
 
+import asyncio
+from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain.mcp import MCPAdapter
+
 import anthropic
 from dotenv import load_dotenv
 from langsmith.wrappers import wrap_anthropic
@@ -63,47 +67,66 @@ def check_env_file(path: str = "../.env") -> str:
     print(f'is file "{path}" safe:  {str(safe).lower()}')
     return safe
 
-@tool
-def grep_log(pattern: str, file: str = "sample.log", max_lines: int = 50) -> str:
-    """Search a log file with a case-insensitive regex. Returns matching lines.
-     Prefer this over read_file for logs."""
-    rx = re.compile(pattern, re.IGNORECASE)
-    hits = [line for line in _safe(file).read_text().splitlines() if rx.search(line)]
-    return "\n".join(hits[:max_lines]) or "no matches"
 
 
-@tool
-def lookup_ip(ip: str) -> str:
-    """Look up threat-intel reputation for an IPv4 address."""
-    intel = json.loads((DATA / "ip_intel.json").read_text())
-    return json.dumps(intel.get(ip, {"reputation": "unknown"}))
+def build_agent(mcp_tools):
+    return create_agent(
+        model=MODEL,
+        tools=[block_ip, read_file, check_env_file, *mcp_tools],
+        system_prompt=SYSTEM,
+        middleware=[
+            HumanInTheLoopMiddleware(interrupt_on={
+                "block_ip": {"allowed_decisions": ["approve", "edit", "reject"]},
+                "grep_log": False, "lookup_ip": False, "read_file": False, "count_by_ip": False,
+            }),
+            ToolRetryMiddleware(
+                max_retries=2, 
+                tools=["lookup_ip"],
+                on_failure="continue",
+            ),
+            SummarizationMiddleware(
+                MODEL,
+                trigger=[("messages", 10), ("tokens",2000)],
+                keep=("messages", 4),
+            )
 
-agent = create_agent(
-    model=os.getenv("MODEL"),
-    tools=[block_ip, read_file, grep_log, lookup_ip, check_env_file],
-    system_prompt=SYSTEM,
-    middleware=[
-        HumanInTheLoopMiddleware(interrupt_on={
-            "block_ip": {"allowed_decisions": ["approve", "edit", "reject"]},
-            "grep_log": False, "lookup_ip": False, "read_file": False, "count_by_ip": False,
-        }),
-        ToolRetryMiddleware(
-            max_retries=2, 
-            tools=["lookup_ip"],
-            on_failure="continue",
-        ),
-        SummarizationMiddleware(
-            MODEL,
-            trigger=[("messages", 10), ("tokens",2000)],
-            keep=("messages", 4),
-        )
+        ],
+        checkpointer=InMemorySaver(),
+    )
 
-    ],
-    checkpointer=InMemorySaver(),
-)
+async def main():
+    config = {
+        "mcpServers": {
+            "grep_log": {
+                "transport": "stdio",
+                "command": sys.executable,
+                "args": ["./math_server.py"],
+                
+            },
+            "lookup_ip": {
+                "transport": "stdio",
+                "command": sys.executable,
+                "url": "http://localhost:8000/sse",
+                "transport": "sse",
+            },
+            "lookup_failed_attempts_by_ip": {
+                "transport": "stdio",
+                "command": sys.executable,
+                "url": "http://localhost:8000/sse",
+                "transport": "sse",
+            }
+            
+        }
+    }
 
-if __name__ == "__main__":
+    async with MCPAdapter(config) as adapter:
+        tools = await adapter.list_tools()
+    # Pass `tools` into a LangChain/LangGraph agent
+    print(f"Loaded tools: {[t.name for t in tools]}")
+    agent = build_agent(tools)
+
     question = " ".join(sys.argv[1:]) or "Review last night's logs and block attacker IPs."
+
     config = {"configurable": {"thread_id": "1"}}
 
     result = agent.invoke({"messages": [{"role": "user", "content": question}]},
@@ -126,3 +149,6 @@ if __name__ == "__main__":
     #print(result.value["messages"][-1]["content"])
     for m in result.value["messages"]:
         m.pretty_print()
+
+if __name__ == "__main__":
+    asyncio.run(main())
