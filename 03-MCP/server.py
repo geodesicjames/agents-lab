@@ -1,21 +1,18 @@
 from fastmcp import FastMCP
 import json
-import os
 import re
-import sys
 from pathlib import Path
 import dotenv
 from collections import Counter
 
 dotenv.load_dotenv()
 
-MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
 DATA = (Path(__file__).parent / "data").resolve()
 
 # Instantiate the server application
 mcp = FastMCP(
     name="MyServer",
-    instructions="Optional system instructions for the connected LLM."
+    instructions="This MCP server provides security analysis tools."
 )
 
 @mcp.resource("docs://runbook", mime_type="text/markdown")
@@ -38,6 +35,10 @@ def grep_log(pattern: str, file: str = "sample.log", max_lines: int = 50) -> str
     hits = [line for line in _safe(file).read_text().splitlines() if rx.search(line)]
     return "\n".join(hits[:max_lines]) or "no matches"
 
+@mcp.tool
+def read_file(path: str) -> str:
+    """Read a file from the data folder. Files: sample.log, ip_intel.json, runbook.md."""
+    return _safe(path).read_text()[:8000]
 
 @mcp.tool
 def lookup_ip(ip: str) -> str:
@@ -47,6 +48,7 @@ def lookup_ip(ip: str) -> str:
 
 @mcp.tool
 def lookup_failed_attempts_by_ip(file: str = "sample.log") -> str:
+    """Count failed login attempts by IP address in a log file."""
     rx = re.compile("Failed", re.IGNORECASE)
     hits = [line for line in _safe(file).read_text().splitlines() if rx.search(line)]
 
@@ -63,14 +65,8 @@ def lookup_failed_attempts_by_ip(file: str = "sample.log") -> str:
             matchCounter.update([ip_address])
     summary = []
     for ip, count in matchCounter.most_common():
-        summary.append( "\n".join(f"IP {ip} had {count} failed login attempts."))  
+        summary.append( f"IP {ip} had {count} failed login attempts.")
     return "\n".join(summary) or "no matches"
-
-@mcp.tool
-def add(a: int, b: int) -> int:
-    """Add two numbers."""
-    return a + b
-
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")
