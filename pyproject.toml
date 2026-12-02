@@ -32,3 +32,8 @@ dev = [
     "langgraph-cli[inmem]>=0.4.43",
     "pytest>=9.2.0",
 ]
+
+[tool.uv.workspace]
+members = [
+    "02-create-agent/data",
+]
