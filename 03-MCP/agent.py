@@ -91,7 +91,8 @@ async def main():
                 decisions.append({"type": "approve"})
             elif choice == "reject":
                 decisions.append({"type": "reject", "message": input("reason? > ")})
-            else:  # edit: exercise for you, e.g. prompt for a new IP
+            else:  # edit not built yet: treat anything else as a reject
+                decisions.append({"type": "reject", "message": "Edit is not implemented yet."})  # edit: exercise for you, e.g. prompt for a new IP
                 ...
         result = await agent.ainvoke(Command(resume={"decisions": decisions}),
                               config=config, version="v2")
