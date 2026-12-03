@@ -52,7 +52,7 @@ def build_agent(mcp_tools):
             ),
             SummarizationMiddleware(
                 MODEL,
-                trigger=[("messages", 10), ("tokens",2000)],
+                trigger=[("messages", 10), ("tokens",10000)],
                 keep=("messages", 4),
             )
 
