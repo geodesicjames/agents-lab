@@ -15,17 +15,24 @@ from pydantic import BaseModel
 
 from langchain.tools import tool
 from langchain.agents import create_agent
+from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddleware, SummarizationMiddleware
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 load_dotenv()
+MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
+model = init_chat_model( MODEL, model_provider="anthropic")
+DATA = (Path(__file__).parent.parent / "03-MCP" / "data").resolve()
 
-model = init_chat_model(os.getenv("MODEL", "claude-sonnet-5-5"), model_provider="anthropic")
-DATA = (Path(__file__).parent / "data").resolve()
+
+SYSTEM = """You are a security analyst assistant. Investigate using the tools.
+Base every claim on tool output; cite log lines. If evidence is missing, say so.
+Finish by generating a json report that covers all findings and verdicts:
+{"verdict": ..., "severity": "LOW|MEDIUM|HIGH", "actions": [...]}"""
 
 class AlertType(BaseModel):
     alert_type: Literal["ssh", "web", "benign"]
-classifier = model.with_structured_output(AlertType)
+classifier = model.with_structured_output(AlertType, method="json_schema")
 
 class Alerts(TypedDict):
     alert: str
@@ -36,7 +43,6 @@ class Alerts(TypedDict):
     actions: Annotated[list[str], operator.add]
     report: str
 
-@tool
 def block_ip(ip: str, reason: str) -> str:
     """Block an IPv4 address at the firewall. 
     Use only for IPs with clear evidence of malicious activity. Requires human approval."""
@@ -44,29 +50,20 @@ def block_ip(ip: str, reason: str) -> str:
         f.write(f"{ip}: {reason}\n")
     return f"IP {ip} blocked for reason: {reason}"    
 
-def build_agent(mcp_tools):
+WEB_SYSTEM = """You investigate web server alerts. Use the tools to find suspicious
+requests in sample.log (nginx lines) and check the reputation of the source IPs.
+Report what you found, citing log lines. Do not recommend a severity; another
+step decides that."""
+
+def build_web_agent(mcp_tools):
+    by_name = {t.name: t for t in mcp_tools}
     return create_agent(
         model=model,
-        tools=[block_ip, *mcp_tools],
-        system_prompt=SYSTEM,
+        tools=[by_name["grep_log"], by_name["read_file"], by_name["lookup_ip"]],
+        system_prompt=WEB_SYSTEM,
         middleware=[
-            HumanInTheLoopMiddleware(interrupt_on={
-                "block_ip": {"allowed_decisions": ["approve", "edit", "reject"]},
-                "grep_log": False, "lookup_ip": False, "read_file": False, 
-            }),
-            ToolRetryMiddleware(
-                max_retries=2, 
-                tools=["lookup_ip"],
-                on_failure="continue",
-            ),
-            SummarizationMiddleware(
-                MODEL,
-                trigger=[("messages", 10), ("tokens",10000)],
-                keep=("messages", 4),
-            )
-
+            ToolRetryMiddleware(max_retries=2, tools=["lookup_ip"], on_failure="continue"),
         ],
-        checkpointer=InMemorySaver(),
     )
 
 async def main():
@@ -75,14 +72,14 @@ async def main():
         "ops": {
             "transport": "stdio",
             "command": sys.executable,
-            "args": [str(Path(__file__).parent / "server.py")],
+            "args": [str(Path(__file__).parent.parent / "03-MCP" / "server.py")],
         },
     })
 
     tools = await client.get_tools()
     # Pass `tools` into a LangChain/LangGraph agent
     print(f"Loaded tools: {[t.name for t in tools]}")
-    agent = build_agent(tools)
+    web_agent = build_web_agent(tools)
 
 if __name__ == "__main__":
     asyncio.run(main())    
