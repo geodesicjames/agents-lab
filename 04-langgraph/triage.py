@@ -9,6 +9,7 @@ import asyncio
 from pathlib import Path
 from typing import TypedDict, Annotated, Literal
 import operator
+import textwrap
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from pydantic import BaseModel
@@ -24,15 +25,15 @@ MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
 model = init_chat_model( MODEL, model_provider="anthropic")
 DATA = (Path(__file__).parent.parent / "03-MCP" / "data").resolve()
 
-
-SYSTEM = """You are a security analyst assistant. Investigate using the tools.
-Base every claim on tool output; cite log lines. If evidence is missing, say so.
-Finish by generating a json report that covers all findings and verdicts:
-{"verdict": ..., "severity": "LOW|MEDIUM|HIGH", "actions": [...]}"""
-
 class AlertType(BaseModel):
     alert_type: Literal["ssh", "web", "benign"]
 classifier = model.with_structured_output(AlertType, method="json_schema")
+
+class Assessment(BaseModel):
+    severity: Literal["LOW", "MEDIUM", "HIGH"]
+    ips_to_block: list[str]
+    reason: str  
+assessor = model.with_structured_output(Assessment, method="json_schema")
 
 class Alerts(TypedDict):
     alert: str
@@ -41,6 +42,7 @@ class Alerts(TypedDict):
     severity: Literal["LOW", "MEDIUM", "HIGH"]
     ips_to_block: list[str]                      
     actions: Annotated[list[str], operator.add]
+    reason: str
     report: str
 
 def block_ip(ip: str, reason: str) -> str:
@@ -55,6 +57,18 @@ requests in sample.log (nginx lines) and check the reputation of the source IPs.
 Report what you found, citing log lines. Do not recommend a severity; another
 step decides that."""
 
+# json part for report {"verdict": ..., "severity": "LOW|MEDIUM|HIGH", "actions": [...]}"""
+
+def classify(state: Alerts) -> dict:
+        prompt = textwrap.dedent(f"""Classify this security alert as exactly one type:
+        - ssh: SSH logins, failed passwords, brute force, sshd
+        - web: HTTP requests, nginx/apache, scanning for files like /wp-login.php or /.env
+        - benign: routine activity with no sign of attack
+
+        Alert: {state["alert"]}""")
+        result = classifier.invoke(prompt)
+        return {"alert_type": result.alert_type}
+
 def build_web_agent(mcp_tools):
     by_name = {t.name: t for t in mcp_tools}
     return create_agent(
@@ -65,6 +79,52 @@ def build_web_agent(mcp_tools):
             ToolRetryMiddleware(max_retries=2, tools=["lookup_ip"], on_failure="continue"),
         ],
     )
+
+def benign(state: Alerts) -> dict:
+    return {"findings": ["[benign] Classified as benign; no investigation run."]}
+
+def build_graph(tools):
+    by_name = {t.name: t for t in tools}
+    web_agent = build_web_agent(tools)
+
+    async def call(name: str, args: dict) -> str:
+        result = await by_name[name].ainvoke(args)
+        return result[0]["text"]
+
+    async def ssh_investigate(state: Alerts) -> dict:
+        ip = state["alert"].split()[0]
+        counts = await call("lookup_failed_attempts_by_ip", {"file": "sample.log"})
+        await call("grep_log", {"pattern": "Accepted|sudo"})
+        intel = await call("lookup_ip", {"ip": ip})
+        return {"findings": [
+            f"[ssh] Failed logins by IP:\n{counts}",
+            f"[ssh] Successful logins / sudo:\n{logins}",
+            f"[ssh] IP reputation:\n" + "\n".join(intel),
+        ]}        
+
+    async def web_investigate(state: Alerts) -> dict:
+        result = await web_agent.ainvoke({"messages": [{"role": "user", "content": state["alert"]}]})
+        return {"findings": [f'[web] {result['messages'][-1].text}']}
+
+    def assess(state: Alerts) -> dict:
+        runbook = (DATA / "runbook.md").read_text()
+        evidence = "\n\n".join(state["findings"])
+        prompt = textwrap.dedent(f"""You are assessing a security alert. Decide severity using ONLY the runbook rules.
+            List IPs to block only if the runbook says to block them; otherwise return an empty list.
+
+        ## Runbook
+        {runbook}
+
+        ## Alert
+        {state["alert"]}
+
+        ## Findings
+        {evidence}""")
+
+        result = assessor.invoke(prompt)
+        return {"severity": result.severity, "ips_to_block": result.ips_to_block, "reason": result.reason }
+
+    # later: the other nodes, then StateGraph(Alerts), add_node, edges, compile
 
 async def main():
     # One entry per server; the server provides all of its tools.
@@ -79,7 +139,7 @@ async def main():
     tools = await client.get_tools()
     # Pass `tools` into a LangChain/LangGraph agent
     print(f"Loaded tools: {[t.name for t in tools]}")
-    web_agent = build_web_agent(tools)
+    graph = build_graph(tools)
 
 if __name__ == "__main__":
     asyncio.run(main())    
