@@ -4,6 +4,7 @@
 #                     └─ benign ──────────┘                 └─ no ────────────→ report
 
 import os
+import re
 import sys
 import asyncio
 from pathlib import Path
@@ -60,12 +61,13 @@ step decides that."""
 # json part for report {"verdict": ..., "severity": "LOW|MEDIUM|HIGH", "actions": [...]}"""
 
 def classify(state: Alerts) -> dict:
-        prompt = textwrap.dedent(f"""Classify this security alert as exactly one type:
-        - ssh: SSH logins, failed passwords, brute force, sshd
-        - web: HTTP requests, nginx/apache, scanning for files like /wp-login.php or /.env
-        - benign: routine activity with no sign of attack
+        prompt = (f"""
+Classify this security alert as exactly one type:
+- ssh: SSH logins, failed passwords, brute force, sshd
+- web: HTTP requests, nginx/apache, scanning for files like /wp-login.php or /.env
+- benign: routine activity with no sign of attack
 
-        Alert: {state["alert"]}""")
+Alert: {state["alert"]}""")
         result = classifier.invoke(prompt)
         return {"alert_type": result.alert_type}
 
@@ -92,10 +94,10 @@ def build_graph(tools):
         return result[0]["text"]
 
     async def ssh_investigate(state: Alerts) -> dict:
-        ip = state["alert"].split()[0]
         counts = await call("lookup_failed_attempts_by_ip", {"file": "sample.log"})
-        await call("grep_log", {"pattern": "Accepted|sudo"})
-        intel = await call("lookup_ip", {"ip": ip})
+        logins = await call("grep_log", {"pattern": "Accepted|sudo"})
+        ips = re.findall(r"IP (\S+) had", counts)
+        intel = [f"{ip}: " + await call("lookup_ip", {"ip": ip}) for ip in ips]
         return {"findings": [
             f"[ssh] Failed logins by IP:\n{counts}",
             f"[ssh] Successful logins / sudo:\n{logins}",
@@ -109,17 +111,18 @@ def build_graph(tools):
     def assess(state: Alerts) -> dict:
         runbook = (DATA / "runbook.md").read_text()
         evidence = "\n\n".join(state["findings"])
-        prompt = textwrap.dedent(f"""You are assessing a security alert. Decide severity using ONLY the runbook rules.
-            List IPs to block only if the runbook says to block them; otherwise return an empty list.
+        prompt = f"""
+You are assessing a security alert. Decide severity using ONLY the runbook rules.
+List IPs to block only if the runbook says to block them; otherwise return an empty list.
 
-        ## Runbook
-        {runbook}
+    ## Runbook
+    {runbook}
 
-        ## Alert
-        {state["alert"]}
+    ## Alert
+    {state["alert"]}
 
-        ## Findings
-        {evidence}""")
+    ## Findings
+    {evidence}"""
 
         result = assessor.invoke(prompt)
         return {"severity": result.severity, "ips_to_block": result.ips_to_block, "reason": result.reason }
