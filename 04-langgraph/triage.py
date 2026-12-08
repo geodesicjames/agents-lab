@@ -20,6 +20,7 @@ from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddleware, SummarizationMiddleware
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langgraph.graph import StateGraph, START, END
 
 load_dotenv()
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
@@ -62,12 +63,12 @@ step decides that."""
 
 def classify(state: Alerts) -> dict:
         prompt = (f"""
-Classify this security alert as exactly one type:
-- ssh: SSH logins, failed passwords, brute force, sshd
-- web: HTTP requests, nginx/apache, scanning for files like /wp-login.php or /.env
-- benign: routine activity with no sign of attack
+            Classify this security alert as exactly one type:
+            - ssh: SSH logins, failed passwords, brute force, sshd
+            - web: HTTP requests, nginx/apache, scanning for files like /wp-login.php or /.env
+            - benign: routine activity with no sign of attack
 
-Alert: {state["alert"]}""")
+            Alert: {state["alert"]}""")
         result = classifier.invoke(prompt)
         return {"alert_type": result.alert_type}
 
@@ -112,21 +113,63 @@ def build_graph(tools):
         runbook = (DATA / "runbook.md").read_text()
         evidence = "\n\n".join(state["findings"])
         prompt = f"""
-You are assessing a security alert. Decide severity using ONLY the runbook rules.
-List IPs to block only if the runbook says to block them; otherwise return an empty list.
+            You are assessing a security alert. Decide severity using ONLY the runbook rules.
+            List IPs to block only if the runbook says to block them; otherwise return an empty list.
 
-    ## Runbook
-    {runbook}
+                ## Runbook
+                {runbook}
 
-    ## Alert
-    {state["alert"]}
+                ## Alert
+                {state["alert"]}
 
-    ## Findings
-    {evidence}"""
+                ## Findings
+                {evidence}"""
 
         result = assessor.invoke(prompt)
         return {"severity": result.severity, "ips_to_block": result.ips_to_block, "reason": result.reason }
 
+    def pick_next(state: Alerts) -> Literal["x", "y"]:
+        return "x" if state["severity"] == "HIGH" else "y"
+
+    def report(state: Alerts) -> dict:
+        report = textwrap.dedent(f"""
+            ## Alert
+            {state["alert"]}
+
+            ## Findings
+            {'\n'.join(state["findings"])}
+
+            ## Assessment
+            Severity: {state["severity"]}
+            Reason: {state["reason"]}
+            IPs to block: {', '.join(state["ips_to_block"]) if state["ips_to_block"] else 'None'}
+
+            ## Actions
+            {'\n'.join(state["actions"]) if state["actions"] else 'No actions taken.'}
+        """)
+        return {"report": report}
+
+    builder = StateGraph(Alerts)             # 1. builder, typed by your state
+    builder.add_node("classify", classify) 
+    builder.add_node("ssh_investigate", ssh_investigate)
+    builder.add_node("web_investigate", web_investigate)
+    builder.add_node("benign", benign)
+    builder.add_node("assess", assess)
+    builder.add_node("report", report)      # 2. register each node: name -> function
+    builder.add_edge(START, "classify")        # 3. fixed edge: always go A -> B
+    builder.add_conditional_edges(                    # 4. branch: a function picks the next node
+        "classify", lambda state: {
+            "ssh": "ssh_investigate",
+            "web": "web_investigate",
+            "benign": "benign",
+        }[state["alert_type"]])
+    
+    builder.add_edge(ssh_investigate, "assess")
+    builder.add_edge(web_investigate, "assess")
+    builder.add_edge(benign, "assess")
+    builder.add_edge(assess, "report")
+    builder.add_edge(report, END)
+    graph = builder.compile()
     # later: the other nodes, then StateGraph(Alerts), add_node, edges, compile
 
 async def main():
@@ -143,6 +186,8 @@ async def main():
     # Pass `tools` into a LangChain/LangGraph agent
     print(f"Loaded tools: {[t.name for t in tools]}")
     graph = build_graph(tools)
+    graph.ainvoke({"alert": "..."})
 
 if __name__ == "__main__":
     asyncio.run(main())    
+    
