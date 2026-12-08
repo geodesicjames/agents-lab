@@ -10,7 +10,6 @@ import asyncio
 from pathlib import Path
 from typing import TypedDict, Annotated, Literal
 import operator
-import textwrap
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from pydantic import BaseModel
@@ -26,6 +25,10 @@ load_dotenv()
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
 model = init_chat_model( MODEL, model_provider="anthropic")
 DATA = (Path(__file__).parent.parent / "03-MCP" / "data").resolve()
+
+some_test_alerts = [{"alert": "SIEM alert 2026-11-24 03:06Z: multiple failed SSH logins for user postgres on db01, followed by a successful login from the same source. Please investigate."},
+        {"alert": "WAF alert 2026-11-24 08:30Z: host web01 received requests for /wp-login.php and /.env from a single external IP. Please investigate."},
+        {"alert":"Info 2026-11-24 09:15Z: user deploy logged in to web01 via publickey from the internal CI runner. Routine deployment."}]
 
 class AlertType(BaseModel):
     alert_type: Literal["ssh", "web", "benign"]
@@ -132,7 +135,7 @@ def build_graph(tools):
         return "x" if state["severity"] == "HIGH" else "y"
 
     def report(state: Alerts) -> dict:
-        report = textwrap.dedent(f"""
+        report = f"""
             ## Alert
             {state["alert"]}
 
@@ -146,7 +149,7 @@ def build_graph(tools):
 
             ## Actions
             {'\n'.join(state["actions"]) if state["actions"] else 'No actions taken.'}
-        """)
+        """
         return {"report": report}
 
     builder = StateGraph(Alerts)             # 1. builder, typed by your state
@@ -158,18 +161,19 @@ def build_graph(tools):
     builder.add_node("report", report)      # 2. register each node: name -> function
     builder.add_edge(START, "classify")        # 3. fixed edge: always go A -> B
     builder.add_conditional_edges(                    # 4. branch: a function picks the next node
-        "classify", lambda state: {
+        "classify", lambda state: state["alert_type"], {
             "ssh": "ssh_investigate",
             "web": "web_investigate",
             "benign": "benign",
-        }[state["alert_type"]])
+        })
     
-    builder.add_edge(ssh_investigate, "assess")
-    builder.add_edge(web_investigate, "assess")
-    builder.add_edge(benign, "assess")
-    builder.add_edge(assess, "report")
-    builder.add_edge(report, END)
+    builder.add_edge("ssh_investigate", "assess")
+    builder.add_edge("web_investigate", "assess")
+    builder.add_edge("benign", "assess")
+    builder.add_edge("assess", "report")
+    builder.add_edge("report", END)
     graph = builder.compile()
+    return graph
     # later: the other nodes, then StateGraph(Alerts), add_node, edges, compile
 
 async def main():
@@ -186,7 +190,9 @@ async def main():
     # Pass `tools` into a LangChain/LangGraph agent
     print(f"Loaded tools: {[t.name for t in tools]}")
     graph = build_graph(tools)
-    graph.ainvoke({"alert": "..."})
+    for some_alert in some_test_alerts:
+        graph_result = await graph.ainvoke(some_alert)
+        print("Graph result:", graph_result["report"])
 
 if __name__ == "__main__":
     asyncio.run(main())    
