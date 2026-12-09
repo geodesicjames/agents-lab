@@ -114,6 +114,7 @@ def check_ips(state: Alerts) -> dict:
             rejected.append(f"{s}: not IPv4")
             continue
         kept.append(str(ip))
+    kept = list(dict.fromkeys(kept))
     return {"ips_to_block": kept, "rejected_ips": rejected}
 
 def build_graph(tools):
