@@ -198,7 +198,6 @@ def build_graph(tools):
     builder.add_node("benign", benign)
     builder.add_node("assess", assess)
     builder.add_node("check_ips", check_ips)
-    builder.add_node("check_high_severity", check_high_severity)
     builder.add_node("approve", approve)
     builder.add_node("act", act)
     builder.add_node("report", report)      # 2. register each node: name -> function
