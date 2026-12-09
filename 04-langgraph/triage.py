@@ -147,12 +147,6 @@ def build_graph(tools):
         return {"findings": [f'[web] {result['messages'][-1].text}']}
 
 
-    def check_high_severity(state: Alerts) -> dict: 
-        if state["severity"] == "HIGH" and not state["ips_to_block"]:
-            return {"next_step": "approve"}
-        else:
-            return {"next_step": "report"}
-
     def assess(state: Alerts) -> dict:
         runbook = (DATA / "runbook.md").read_text()
         evidence = "\n\n".join(state["findings"])
@@ -172,8 +166,8 @@ def build_graph(tools):
         result = assessor.invoke(prompt)
         return {"severity": result.severity, "ips_to_block": result.ips_to_block, "reason": result.reason }
 
-    def pick_next(state: Alerts) -> Literal["x", "y"]:
-        return "x" if state["severity"] == "HIGH" else "y"
+    def pick_next(state: Alerts) -> Literal["approve", "report"]:
+        return {"next_step": "approve"} if state["severity"] == "HIGH" else {"next_step": "report"}
 
     def report(state: Alerts) -> dict:
         report = f"""
@@ -219,11 +213,7 @@ def build_graph(tools):
     builder.add_edge("assess", "check_ips")
     builder.add_edge("approve", "act")
     builder.add_edge("act", "report")
-    builder.add_conditional_edges(
-        "check_ips", lambda state: state["alert_type"], {
-            "is_severity_high": "check_high_severity",  # hypothetical next step for high severity SSH alerts
-            "benign": "benign",
-        })
+
     builder.add_conditional_edges("check_ips", pick_next)
     builder.add_edge("report", END)
     graph = builder.compile()
