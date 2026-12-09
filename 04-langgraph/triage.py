@@ -121,7 +121,10 @@ def approve(state: Alerts) -> dict:
     return {}
 
 def act(state: Alerts) -> dict:
-    return {}
+    for ip in state["ips_to_block"]:
+        action_result = block_ip(ip, state["reason"])
+        state["actions"].append(action_result)
+    return {"actions": [...]}
     
 def build_graph(tools):
     by_name = {t.name: t for t in tools}
@@ -215,6 +218,7 @@ def build_graph(tools):
     builder.add_edge("assess", "check_ips")
     builder.add_edge("approve", "act")
     builder.add_edge("act", "report")
+    builder.compile(checkpointer=InMemorySaver())
 
     builder.add_conditional_edges("check_ips", pick_next)
     builder.add_edge("report", END)
