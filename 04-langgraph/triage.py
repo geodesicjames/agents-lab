@@ -3,6 +3,7 @@
 #                     ├─ web_investigate ─┼→ assess → (HIGH?) → approve → act → report → END
 #                     └─ benign ──────────┘                 └─ no ────────────→ report
 
+import ipaddress
 import os
 import re
 import sys
@@ -89,6 +90,14 @@ def build_web_agent(mcp_tools):
 def benign(state: Alerts) -> dict:
     return {"findings": ["[benign] Classified as benign; no investigation run."]}
 
+def check_ips(state: Alerts) -> dict:
+    actions = []
+    for ip in state["ips_to_block"]:
+        if isinstance(ip, ipaddress.IPv4Address):
+            action = block_ip(ip, state["reason"])
+            actions.append(action)
+    return {"actions": actions}
+
 def build_graph(tools):
     by_name = {t.name: t for t in tools}
     web_agent = build_web_agent(tools)
@@ -158,6 +167,7 @@ def build_graph(tools):
     builder.add_node("web_investigate", web_investigate)
     builder.add_node("benign", benign)
     builder.add_node("assess", assess)
+    builder.add_node("check_ips", assess)
     builder.add_node("report", report)      # 2. register each node: name -> function
     builder.add_edge(START, "classify")        # 3. fixed edge: always go A -> B
     builder.add_conditional_edges(                    # 4. branch: a function picks the next node
@@ -170,7 +180,8 @@ def build_graph(tools):
     builder.add_edge("ssh_investigate", "assess")
     builder.add_edge("web_investigate", "assess")
     builder.add_edge("benign", "assess")
-    builder.add_edge("assess", "report")
+    builder.add_edge("assess", "check_ips")
+    builder.add_edge("check_ips", "report")
     builder.add_edge("report", END)
     graph = builder.compile()
     return graph
