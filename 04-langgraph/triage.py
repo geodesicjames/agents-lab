@@ -117,6 +117,12 @@ def check_ips(state: Alerts) -> dict:
     kept = list(dict.fromkeys(kept))
     return {"ips_to_block": kept, "rejected_ips": rejected}
 
+def approve(state: Alerts) -> dict:
+    return {}
+
+def act(state: Alerts) -> dict:
+    return {}
+    
 def build_graph(tools):
     by_name = {t.name: t for t in tools}
     web_agent = build_web_agent(tools)
@@ -139,6 +145,13 @@ def build_graph(tools):
     async def web_investigate(state: Alerts) -> dict:
         result = await web_agent.ainvoke({"messages": [{"role": "user", "content": state["alert"]}]})
         return {"findings": [f'[web] {result['messages'][-1].text}']}
+
+
+    def check_high_severity(state: Alerts) -> dict: 
+        if state["severity"] == "HIGH" and not state["ips_to_block"]:
+            return {"next_step": "approve"}
+        else:
+            return {"next_step": "report"}
 
     def assess(state: Alerts) -> dict:
         runbook = (DATA / "runbook.md").read_text()
@@ -188,6 +201,9 @@ def build_graph(tools):
     builder.add_node("benign", benign)
     builder.add_node("assess", assess)
     builder.add_node("check_ips", check_ips)
+    builder.add_node("check_high_severity", check_high_severity)
+    builder.add_node("approve", approve)
+    builder.add_node("act", act)
     builder.add_node("report", report)      # 2. register each node: name -> function
     builder.add_edge(START, "classify")        # 3. fixed edge: always go A -> B
     builder.add_conditional_edges(                    # 4. branch: a function picks the next node
@@ -201,7 +217,14 @@ def build_graph(tools):
     builder.add_edge("web_investigate", "assess")
     builder.add_edge("benign", "assess")
     builder.add_edge("assess", "check_ips")
-    builder.add_edge("check_ips", "report")
+    builder.add_edge("approve", "act")
+    builder.add_edge("act", "report")
+    builder.add_conditional_edges(
+        "check_ips", lambda state: state["alert_type"], {
+            "is_severity_high": "check_high_severity",  # hypothetical next step for high severity SSH alerts
+            "benign": "benign",
+        })
+    builder.add_conditional_edges("check_ips", pick_next)
     builder.add_edge("report", END)
     graph = builder.compile()
     return graph
