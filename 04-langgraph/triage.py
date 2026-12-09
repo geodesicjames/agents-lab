@@ -167,7 +167,10 @@ def build_graph(tools):
         return {"severity": result.severity, "ips_to_block": result.ips_to_block, "reason": result.reason }
 
     def pick_next(state: Alerts) -> Literal["approve", "report"]:
-        return {"next_step": "approve"} if state["severity"] == "HIGH" else {"next_step": "report"}
+        if state["severity"] == "HIGH" and state["ips_to_block"]:
+            return "approve"
+        else:
+            return "report"
 
     def report(state: Alerts) -> dict:
         report = f"""
