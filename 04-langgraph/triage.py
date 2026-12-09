@@ -26,6 +26,8 @@ load_dotenv()
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
 model = init_chat_model( MODEL, model_provider="anthropic")
 DATA = (Path(__file__).parent.parent / "03-MCP" / "data").resolve()
+INTERNAL_NETWORKS = [ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("192.168.0.0/16")]
+
 
 some_test_alerts = [{"alert": "SIEM alert 2026-11-24 03:06Z: multiple failed SSH logins for user postgres on db01, followed by a successful login from the same source. Please investigate."},
         {"alert": "WAF alert 2026-11-24 08:30Z: host web01 received requests for /wp-login.php and /.env from a single external IP. Please investigate."},
@@ -50,6 +52,7 @@ class Alerts(TypedDict):
     actions: Annotated[list[str], operator.add]
     reason: str
     report: str
+    rejected_ips: list[str]
 
 def block_ip(ip: str, reason: str) -> str:
     """Block an IPv4 address at the firewall. 
@@ -91,12 +94,27 @@ def benign(state: Alerts) -> dict:
     return {"findings": ["[benign] Classified as benign; no investigation run."]}
 
 def check_ips(state: Alerts) -> dict:
-    actions = []
-    for ip in state["ips_to_block"]:
-        if isinstance(ip, ipaddress.IPv4Address):
-            action = block_ip(ip, state["reason"])
-            actions.append(action)
-    return {"actions": actions}
+    """Filter the assessor's ips_to_block. Blocking happens later, in act, after approval."""
+    kept, rejected = [], []
+    all_evidence = "\n\n".join(state["findings"])
+    evident_ips = set(re.findall(r'\b\d{1,3}(?:\.\d{1,3}){3}\b', all_evidence))
+    for s in state["ips_to_block"]:
+        try:
+            ip = ipaddress.ip_address(s.strip())
+        except ValueError:
+            rejected.append(f"{s}: not a valid IP address")
+            continue
+        if str(ip) not in evident_ips:
+            rejected.append(f"{s}: IP not seen in findings")
+            continue        
+        if any(ip in network for network in INTERNAL_NETWORKS):
+            rejected.append(f"{s}: IP is in internal network")
+            continue        
+        if not isinstance(ip, ipaddress.IPv4Address):
+            rejected.append(f"{s}: not IPv4")
+            continue
+        kept.append(str(ip))
+    return {"ips_to_block": kept, "rejected_ips": rejected}
 
 def build_graph(tools):
     by_name = {t.name: t for t in tools}
@@ -155,6 +173,7 @@ def build_graph(tools):
             Severity: {state["severity"]}
             Reason: {state["reason"]}
             IPs to block: {', '.join(state["ips_to_block"]) if state["ips_to_block"] else 'None'}
+            Rejected IPs: {'; '.join(state["rejected_ips"]) if state["rejected_ips"] else 'None'}
 
             ## Actions
             {'\n'.join(state["actions"]) if state["actions"] else 'No actions taken.'}
@@ -167,7 +186,7 @@ def build_graph(tools):
     builder.add_node("web_investigate", web_investigate)
     builder.add_node("benign", benign)
     builder.add_node("assess", assess)
-    builder.add_node("check_ips", assess)
+    builder.add_node("check_ips", check_ips)
     builder.add_node("report", report)      # 2. register each node: name -> function
     builder.add_edge(START, "classify")        # 3. fixed edge: always go A -> B
     builder.add_conditional_edges(                    # 4. branch: a function picks the next node
