@@ -118,8 +118,17 @@ def check_ips(state: Alerts) -> dict:
     kept = list(dict.fromkeys(kept))
     return {"ips_to_block": kept, "rejected_ips": rejected}
 
-def approve(state: Alerts) -> dict:
-    return {}
+def approve(state: Alerts) -> Command[Literal["approve", "edit", "reject"]]:
+    answer = interrupt("block_ip", f"Approve blocking {len(state['ips_to_block'])} IPs?", allowed_decisions=["approve", "edit", "reject"])
+    if answer == "approve":
+        return {"decision": "approve"}
+    elif answer == "edit":
+        new_ips = interrupt("block_ip", "Edit the list of IPs to block (comma-separated):")
+        state["ips_to_block"] = [ip.strip() for ip in new_ips.split(",") if ip.strip()]
+        return {"decision": "approve"}
+    else:
+        state["ips_to_block"] = []
+        return {"decision": "reject"}   
 
 def act(state: Alerts) -> dict:
     for ip in state["ips_to_block"]:
