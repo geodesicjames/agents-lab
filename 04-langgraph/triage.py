@@ -134,7 +134,11 @@ def approve(state: Alerts) -> dict:
     }
 
 def act(state: Alerts) -> dict:
-    return {"actions": [f"would block {ip}" for ip in state["ips_to_block"]]}
+    the_block_list = []
+    for ip in state["ips_to_block"]:
+        block_ip(ip, state["reason"])
+        the_block_list.append(ip)
+    return {"actions": the_block_list}
     
 def build_graph(tools):
     by_name = {t.name: t for t in tools}
