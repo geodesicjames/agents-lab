@@ -118,23 +118,23 @@ def check_ips(state: Alerts) -> dict:
     kept = list(dict.fromkeys(kept))
     return {"ips_to_block": kept, "rejected_ips": rejected}
 
-def approve(state: Alerts) -> Command[Literal["approve", "edit", "reject"]]:
-    answer = interrupt("block_ip", f"Approve blocking {len(state['ips_to_block'])} IPs?", allowed_decisions=["approve", "edit", "reject"])
+def approve(state: Alerts) -> dict:
+    ips = state["ips_to_block"]
+    answer = interrupt({
+            "question": f"Based on the assessment, you have {len(state['ips_to_block'])} IPs to block: ",
+            "ips": ips,
+            "reason": state["reason"],
+            "options": ["approve", "reject"],
+        })
     if answer == "approve":
-        return {"decision": "approve"}
-    elif answer == "edit":
-        new_ips = interrupt("block_ip", "Edit the list of IPs to block (comma-separated):")
-        state["ips_to_block"] = [ip.strip() for ip in new_ips.split(",") if ip.strip()]
-        return {"decision": "approve"}
-    else:
-        state["ips_to_block"] = []
-        return {"decision": "reject"}   
+        return {"actions":[f"Approved to block IPs: {', '.join(ips)}"]}
+    return {
+        "ips_to_block": [],
+        "actions": [f"Rejected blocking IPs: {', '.join(ips)}"],
+    }
 
 def act(state: Alerts) -> dict:
-    for ip in state["ips_to_block"]:
-        action_result = block_ip(ip, state["reason"])
-        state["actions"].append(action_result)
-    return {"actions": [...]}
+    return {"actions": [f"would block {ip}" for ip in state["ips_to_block"]]}
     
 def build_graph(tools):
     by_name = {t.name: t for t in tools}
@@ -228,11 +228,11 @@ def build_graph(tools):
     builder.add_edge("assess", "check_ips")
     builder.add_edge("approve", "act")
     builder.add_edge("act", "report")
-    builder.compile(checkpointer=InMemorySaver())
+    
 
     builder.add_conditional_edges("check_ips", pick_next)
     builder.add_edge("report", END)
-    graph = builder.compile()
+    graph = builder.compile(checkpointer=InMemorySaver())
     return graph
     # later: the other nodes, then StateGraph(Alerts), add_node, edges, compile
 
@@ -250,9 +250,15 @@ async def main():
     # Pass `tools` into a LangChain/LangGraph agent
     print(f"Loaded tools: {[t.name for t in tools]}")
     graph = build_graph(tools)
-    for some_alert in some_test_alerts:
-        graph_result = await graph.ainvoke(some_alert)
-        print("Graph result:", graph_result["report"])
+    for index, some_alert in enumerate(some_test_alerts):
+        config = {"configurable": {"thread_id": f"thread_{str(index)}"}}
+        result = await graph.ainvoke(some_alert, config=config)
+        if "__interrupt__" in result:
+            payload = result["__interrupt__"][0].value
+            print(payload["question"], ", ".join(payload["ips"]), payload["reason"])
+            answer = input("approve / reject? > ").strip().lower()
+            result = await graph.ainvoke(Command(resume=answer), config=config)
+        print(result["report"])
 
 if __name__ == "__main__":
     asyncio.run(main())    
