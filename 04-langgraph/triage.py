@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from langchain.tools import tool
 from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
-from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddleware, SummarizationMiddleware
+from langchain.agents.middleware import ToolRetryMiddleware
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.graph import StateGraph, START, END
 from langchain.chat_models import init_chat_model
