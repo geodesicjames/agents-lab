@@ -141,7 +141,7 @@ def act(state: Alerts) -> dict:
         the_block_list.append(block_ip(ip, state["reason"]))
     return {"actions": the_block_list}
     
-def build_graph(tools):
+def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
     by_name = {t.name: t for t in tools}
     web_agent = build_web_agent(tools)
 
@@ -238,15 +238,8 @@ def build_graph(tools):
     builder.add_conditional_edges("check_ips", pick_next)
     builder.add_edge("report", END)
 
-    async def init_store(dsn: str, builder: StateGraph) -> StateGraph:
-        async with AsyncPostgresSaver.from_conn_string(PG_CONNECTION_URI) as saver:
-            await saver.setup()
-            graph = builder.compile(checkpointer=AsyncPostgresSaver())
-            return await graph.ainvoke({"step": 1}, {"configurable": {"thread_id": "t-9"}})
-
-    graph = builder.compile(checkpointer=AsyncPostgresSaver())
+    graph = builder.compile(checkpointer=checkpointer)  
     return graph
-    # later: the other nodes, then StateGraph(Alerts), add_node, edges, compile
 
 async def main():
     # One entry per server; the server provides all of its tools.
@@ -259,18 +252,21 @@ async def main():
     })
 
     tools = await client.get_tools()
-    # Pass `tools` into a LangChain/LangGraph agent
-    print(f"Loaded tools: {[t.name for t in tools]}")
-    graph = build_graph(tools)
-    for index, some_alert in enumerate(some_test_alerts):
-        config = {"configurable": {"thread_id": f"thread_{str(index)}"}}
-        result = await graph.ainvoke(some_alert, config=config)
-        if "__interrupt__" in result:
-            payload = result["__interrupt__"][0].value
-            print(payload["question"], ", ".join(payload["ips"]), payload["reason"])
-            answer = input("approve / reject? > ").strip().lower()
-            result = await graph.ainvoke(Command(resume=answer), config=config)
-        print(result["report"])
+
+    async with AsyncPostgresSaver.from_conn_string(PG_CONNECTION_URI) as saver:
+        await saver.setup()                      # idempotent, fine every run
+        graph = build_graph(tools, checkpointer=saver)
+        
+        print(f"Loaded tools: {[t.name for t in tools]}")
+        for index, some_alert in enumerate(some_test_alerts):
+            config = {"configurable": {"thread_id": f"thread_{str(index)}"}}
+            result = await graph.ainvoke(some_alert, config=config)
+            if "__interrupt__" in result:
+                payload = result["__interrupt__"][0].value
+                print(payload["question"], ", ".join(payload["ips"]), payload["reason"])
+                answer = input("approve / reject? > ").strip().lower()
+                result = await graph.ainvoke(Command(resume=answer), config=config)
+            print(result["report"])
 
 if __name__ == "__main__":
     asyncio.run(main())    
