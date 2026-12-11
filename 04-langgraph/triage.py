@@ -12,6 +12,7 @@ from typing import TypedDict, Annotated, Literal
 import operator
 from dotenv import load_dotenv
 from pydantic import BaseModel
+import psycopg
 
 from langchain.tools import tool
 from langchain.agents import create_agent
@@ -21,12 +22,14 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.graph import StateGraph, START, END
 from langchain.chat_models import init_chat_model
 from langgraph.types import Command, interrupt
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver 
 
 load_dotenv()
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
 model = init_chat_model( MODEL, model_provider="anthropic")
 DATA = (Path(__file__).parent.parent / "03-MCP" / "data").resolve()
 INTERNAL_NETWORKS = [ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("192.168.0.0/16")]
+PG_CONNECTION_URI = os.getenv("POSTGRES_URI")
 
 
 some_test_alerts = [{"alert": "SIEM alert 2026-11-24 03:06Z: multiple failed SSH logins for user postgres on db01, followed by a successful login from the same source. Please investigate."},
@@ -234,7 +237,14 @@ def build_graph(tools):
 
     builder.add_conditional_edges("check_ips", pick_next)
     builder.add_edge("report", END)
-    graph = builder.compile(checkpointer=InMemorySaver())
+
+    async def init_store(dsn: str, builder: StateGraph) -> StateGraph:
+        async with AsyncPostgresSaver.from_conn_string(PG_CONNECTION_URI) as saver:
+            await saver.setup()
+            graph = builder.compile(checkpointer=AsyncPostgresSaver())
+            return await graph.ainvoke({"step": 1}, {"configurable": {"thread_id": "t-9"}})
+
+    graph = builder.compile(checkpointer=AsyncPostgresSaver())
     return graph
     # later: the other nodes, then StateGraph(Alerts), add_node, edges, compile
 
