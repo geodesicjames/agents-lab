@@ -16,10 +16,10 @@ Learning repo for weeks 3–4 of my AI agents plan: MCP, then LangGraph fundamen
 Week <3|4>: <what I'm on right now>
 
 ## Goals
-- **Week 3 — MCP.** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
+- **last week - Week 3 — MCP.** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
   IP lookup, asset owner) wrapping my own APIs. Test with MCP Inspector, connect to Claude Code,
   load into an agent via `langchain-mcp-adapters`. Later weeks reuse this server.
-- **Week 4 — LangGraph.** Typed-dict state, nodes, conditional edges, reducers, MemorySaver →
+- **current week - Week 4 — LangGraph.** Typed-dict state, nodes, conditional edges, reducers, MemorySaver →
   Postgres checkpointer, threads, streaming. Build a triage graph that calls ops-mcp tools
   (classify → route to 3 branches → merge → respond). Debug in LangGraph Studio.
 
