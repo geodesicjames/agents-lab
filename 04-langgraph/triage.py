@@ -1,7 +1,6 @@
-# START → classify → (route by type)
-#                     ├─ ssh_investigate ─┐
-#                     ├─ web_investigate ─┼→ assess → (HIGH?) → approve → act → report → END
-#                     └─ benign ──────────┘                 └─ no ────────────→ report
+# START → classify ─┬─ ssh_investigate ─┐
+#                   ├─ web_investigate ─┼→ assess → check_ips ─┬─ HIGH + IPs → approve → act ─┐
+#                   └─ benign ──────────┘                      └─ otherwise ──────────────────┴→ report → END
 
 import ipaddress
 import os
@@ -136,8 +135,7 @@ def approve(state: Alerts) -> dict:
 def act(state: Alerts) -> dict:
     the_block_list = []
     for ip in state["ips_to_block"]:
-        block_ip(ip, state["reason"])
-        the_block_list.append(ip)
+        the_block_list.append(block_ip(ip, state["reason"]))
     return {"actions": the_block_list}
     
 def build_graph(tools):
