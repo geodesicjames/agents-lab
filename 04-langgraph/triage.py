@@ -12,7 +12,7 @@ from typing import TypedDict, Annotated, Literal
 import operator
 from dotenv import load_dotenv
 from pydantic import BaseModel
-import psycopg
+import uuid
 
 from langchain.tools import tool
 from langchain.agents import create_agent
@@ -258,14 +258,17 @@ async def main():
         graph = build_graph(tools, checkpointer=saver)
         
         print(f"Loaded tools: {[t.name for t in tools]}")
+        run_id = uuid.uuid4().hex[:8]   # one per script run; shared prefix groups this run's threads
         for index, some_alert in enumerate(some_test_alerts):
-            config = {"configurable": {"thread_id": f"thread_{str(index)}"}}
+            thread_id = f"{run_id}-{index}"
+            config = {"configurable": {"thread_id": thread_id}}
             result = await graph.ainvoke(some_alert, config=config)
             if "__interrupt__" in result:
                 payload = result["__interrupt__"][0].value
                 print(payload["question"], ", ".join(payload["ips"]), payload["reason"])
                 answer = input("approve / reject? > ").strip().lower()
                 result = await graph.ainvoke(Command(resume=answer), config=config)
+            print(f"--- thread {thread_id} ---")
             print(result["report"])
 
 if __name__ == "__main__":
