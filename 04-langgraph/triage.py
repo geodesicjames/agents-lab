@@ -23,6 +23,7 @@ from langgraph.graph import StateGraph, START, END
 from langchain.chat_models import init_chat_model
 from langgraph.types import Command, interrupt
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver 
+from langgraph.config import get_stream_writer
 
 load_dotenv()
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
@@ -150,10 +151,16 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
         return result[0]["text"]
 
     async def ssh_investigate(state: Alerts) -> dict:
+        writer = get_stream_writer()  # "custom" stream mode; a no-op when nobody is streaming it
+        writer("counting failed logins")
         counts = await call("lookup_failed_attempts_by_ip", {"file": "sample.log"})
+        writer("grepping successful logins / sudo")
         logins = await call("grep_log", {"pattern": "Accepted|sudo"})
         ips = re.findall(r"IP (\S+) had", counts)
-        intel = [f"{ip}: " + await call("lookup_ip", {"ip": ip}) for ip in ips]
+        intel = []
+        for ip in ips:
+            writer(f"looking up {ip}")
+            intel.append(f"{ip}: " + await call("lookup_ip", {"ip": ip}))
         return {"findings": [
             f"[ssh] Failed logins by IP:\n{counts}",
             f"[ssh] Successful logins / sudo:\n{logins}",
@@ -241,6 +248,20 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
     graph = builder.compile(checkpointer=checkpointer)  
     return graph
 
+async def stream_run(graph, graph_input, config) -> dict | None:
+    """Stream one run, printing progress; return the interrupt payload if the graph paused, else None."""
+    paused = None
+    async for mode, chunk in graph.astream(graph_input, config, stream_mode=["updates", "custom"]):
+        if mode == "custom":
+            print(f"    … {chunk}")
+            continue
+        for node, update in chunk.items():
+            if node == "__interrupt__":
+                paused = update[0].value  # don't return here: let the stream finish cleanly
+            else:
+                print(f"  ✓ {node}: {', '.join(update) if update else '(no changes)'}")
+    return paused
+
 async def main():
     # One entry per server; the server provides all of its tools.
     client = MultiServerMCPClient({
@@ -262,14 +283,14 @@ async def main():
         for index, some_alert in enumerate(some_test_alerts):
             thread_id = f"{run_id}-{index}"
             config = {"configurable": {"thread_id": thread_id}}
-            result = await graph.ainvoke(some_alert, config=config)
-            if "__interrupt__" in result:
-                payload = result["__interrupt__"][0].value
+            print(f"=== thread {thread_id} ===")
+            payload = await stream_run(graph, some_alert, config)
+            if payload:
                 print(payload["question"], ", ".join(payload["ips"]), payload["reason"])
                 answer = input("approve / reject? > ").strip().lower()
-                result = await graph.ainvoke(Command(resume=answer), config=config)
-            print(f"--- thread {thread_id} ---")
-            print(result["report"])
+                await stream_run(graph, Command(resume=answer), config)
+            state = await graph.aget_state(config)  # no return value from a stream: read the final state
+            print(state.values["report"])
 
 if __name__ == "__main__":
     asyncio.run(main())    
