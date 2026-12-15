@@ -24,6 +24,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.config import get_stream_writer
 from langchain_core.messages import AIMessageChunk
 from langchain_mcp_adapters.tools import load_mcp_tools
+from pydantic import BaseModel, Field
 
 load_dotenv()
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
@@ -41,10 +42,14 @@ class AlertType(BaseModel):
     alert_type: Literal["ssh", "web", "benign"]
 classifier = model.with_structured_output(AlertType, method="json_schema")
 
+class IPBlock(BaseModel):
+    ip: str = Field(description="IPv4 address to block")
+    reason: str = Field(description="One sentence about this IP only: its evidence and the runbook rule that says to block it")
+
 class Assessment(BaseModel):
     severity: Literal["LOW", "MEDIUM", "HIGH"]
-    ips_to_block: list[str]
-    reason: str  
+    ips_to_block: list[IPBlock]          # was list[str]
+    reason: str 
 assessor = model.with_structured_output(Assessment, method="json_schema")
 
 class Alerts(TypedDict):
@@ -57,6 +62,7 @@ class Alerts(TypedDict):
     reason: str
     report: str
     rejected_ips: list[str]
+    block_reasons: dict[str, str]   # ip -> why, from assess; act writes it to the blocklist
 
 def block_ip(ip: str, reason: str) -> str:
     """Block an IPv4 address at the firewall. 
@@ -127,26 +133,26 @@ def check_ips(state: Alerts) -> dict:
         kept.append(str(ip))
     kept = list(dict.fromkeys(kept))
     return {"ips_to_block": kept, "rejected_ips": rejected}
-
-def approve(state: Alerts) -> dict:
+def approve(state: Alerts) -> Command[Literal["act", "report"]]:
+    # Returns Command so this node picks the next one; the annotation tells LangGraph (and Studio) both possible edges.
     ips = state["ips_to_block"]
     answer = interrupt({
             "question": f"Based on the assessment, you have {len(state['ips_to_block'])} IPs to block: ",
             "ips": ips,
-            "reason": state["reason"],
+            "reason": "\n".join(f"  {ip}: {state.get('block_reasons', {}).get(ip, '(no reason given)')}" for ip in ips),
             "options": ["approve", "reject"],
         })
     if answer == "approve":
-        return {"actions":[f"Approved to block IPs: {', '.join(ips)}"]}
-    return {
-        "ips_to_block": [],
-        "actions": [f"Rejected blocking IPs: {', '.join(ips)}"],
-    }
+        return Command(goto="act", update={"actions": [f"Approved to block IPs: {', '.join(ips)}"]})
+    # anything but an exact "approve" counts as a reject: fail closed, and skip act entirely
+    # ips_to_block is kept: act is skipped now, and the report shows what was proposed and then rejected
+    return Command(goto="report", update={"actions": [f"Rejected blocking IPs: {', '.join(ips)}"]})
 
 def act(state: Alerts) -> dict:
     the_block_list = []
     for ip in state["ips_to_block"]:
-        the_block_list.append(block_ip(ip, state["reason"]))
+        # .get: threads checkpointed before block_reasons existed have no such key
+        the_block_list.append(block_ip(ip, state.get("block_reasons", {}).get(ip, "(no per-IP reason recorded)")))
     return {"actions": the_block_list}
     
 def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
@@ -196,7 +202,9 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
                 {evidence}"""
 
         result = assessor.invoke(prompt)
-        return {"severity": result.severity, "ips_to_block": result.ips_to_block, "reason": result.reason }
+        reasons = {b.ip.strip(): b.reason for b in result.ips_to_block}
+        # state keeps ips_to_block as plain strings, so check_ips/approve/report don't change
+        return {"severity": result.severity, "ips_to_block": list(reasons), "block_reasons": reasons, "reason": result.reason}
 
     def pick_next(state: Alerts) -> Literal["approve", "report"]:
         if state["severity"] == "HIGH" and state["ips_to_block"]:
@@ -205,6 +213,17 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
             return "report"
 
     def report(state: Alerts) -> dict:
+        proposed = state.get("ips_to_block") or []
+        reasons = state.get("block_reasons") or {}
+        actions = state.get("actions") or []
+        proposed_text = "\n".join(f"              {ip}: {reasons.get(ip, '(no reason given)')}" for ip in proposed) or "              None"
+        if actions:
+            outcome = "\n".join(actions)
+        elif proposed:
+            # approve always records an action, so proposed IPs with no actions never reached it
+            outcome = f"Not actioned: severity {state['severity']}; blocking needs HIGH severity and human approval."
+        else:
+            outcome = "No actions taken."        
         report = f"""
             ## Alert
             {state["alert"]}
@@ -215,11 +234,12 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
             ## Assessment
             Severity: {state["severity"]}
             Reason: {state["reason"]}
-            IPs to block: {', '.join(state["ips_to_block"]) if state["ips_to_block"] else 'None'}
-            Rejected IPs: {'; '.join(state["rejected_ips"]) if state["rejected_ips"] else 'None'}
+            Proposed blocks:
+{proposed_text}
+            Dropped by IP checks: {'; '.join(state["rejected_ips"]) if state["rejected_ips"] else 'None'}
 
             ## Actions
-            {'\n'.join(state["actions"]) if state["actions"] else 'No actions taken.'}
+            {outcome}
         """
         return {"report": report}
 
@@ -245,7 +265,6 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
     builder.add_edge("web_investigate", "assess")
     builder.add_edge("benign", "assess")
     builder.add_edge("assess", "check_ips")
-    builder.add_edge("approve", "act")
     builder.add_edge("act", "report")
     
 
