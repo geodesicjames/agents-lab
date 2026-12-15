@@ -309,7 +309,7 @@ async def main():
         AsyncPostgresSaver.from_conn_string(PG_CONNECTION_URI) as saver,
     ):
         tools = await load_mcp_tools(session)
-        await saver.setup()appro
+        await saver.setup()
         graph = build_graph(tools, checkpointer=saver)
         
         print(f"Loaded tools: {[t.name for t in tools]}")
