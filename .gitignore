@@ -5,3 +5,4 @@ __pycache__/
 .ipynb_checkpoints/
 .langgraph_api/
 03-MCP/data/blocklist.txt
+.fastembed_cache/
