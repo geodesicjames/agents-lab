@@ -25,6 +25,7 @@ from langgraph.config import get_stream_writer
 from langchain_core.messages import AIMessageChunk
 from langchain_mcp_adapters.tools import load_mcp_tools
 from pydantic import BaseModel, Field
+from contextlib import asynccontextmanager
 
 load_dotenv()
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
@@ -274,6 +275,22 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
     graph = builder.compile(checkpointer=checkpointer)  
     return graph
 
+MCP_SERVERS = {
+    "ops": {
+        "transport": "stdio",
+        "command": sys.executable,
+        "args": [str(Path(__file__).parent.parent / "03-MCP" / "server.py")],
+    },
+}
+
+
+@asynccontextmanager
+async def studio_graph():
+    """Graph factory for `langgraph dev`: the server enters this per use and keeps the MCP session open until it exits."""
+    # No checkpointer: the dev server supplies its own and refuses a graph that brings one.
+    async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
+        yield build_graph(await load_mcp_tools(session), checkpointer=None)
+
 async def stream_run(graph, graph_input, config) -> dict | None:
     """Stream one run, subgraphs included; return the interrupt payload if the graph paused, else None."""
     paused = None
@@ -312,14 +329,7 @@ async def stream_run(graph, graph_input, config) -> dict | None:
     return paused
 
 async def main():
-    # One entry per server; the server provides all of its tools.
-    client = MultiServerMCPClient({
-        "ops": {
-            "transport": "stdio",
-            "command": sys.executable,
-            "args": [str(Path(__file__).parent.parent / "03-MCP" / "server.py")],
-        },
-    })
+    client = MultiServerMCPClient(MCP_SERVERS)
 
     # One session for the whole run: client.get_tools() would start a new server process per tool call.
     # Like the saver, the session must stay open while the graph runs, so the loop lives inside this block.
