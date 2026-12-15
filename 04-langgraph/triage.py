@@ -14,9 +14,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel
 import uuid
 
-from langchain.tools import tool
 from langchain.agents import create_agent
-from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import ToolRetryMiddleware
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.graph import StateGraph, START, END
@@ -24,6 +22,8 @@ from langchain.chat_models import init_chat_model
 from langgraph.types import Command, interrupt
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver 
 from langgraph.config import get_stream_writer
+from langchain_core.messages import AIMessageChunk
+from langchain_mcp_adapters.tools import load_mcp_tools
 
 load_dotenv()
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
@@ -61,9 +61,16 @@ class Alerts(TypedDict):
 def block_ip(ip: str, reason: str) -> str:
     """Block an IPv4 address at the firewall. 
     Use only for IPs with clear evidence of malicious activity. Requires human approval."""
-    with open(DATA / "blocklist.txt", "a") as f:
+    blocklist = DATA / "blocklist.txt"
+    # idempotent: act re-runs on replays, forks and retries, so blocking an already-blocked IP must change nothing
+    # shortcut: read-then-append races if two runs block at once; use a unique DB key or the firewall's own API if this goes multi-user
+    if blocklist.exists():
+        blocked = {line.partition(": ")[0].strip() for line in blocklist.read_text().splitlines()}
+        if ip in blocked:
+            return f"IP {ip} already blocked; no change"
+    with open(blocklist, "a") as f:
         f.write(f"{ip}: {reason}\n")
-    return f"IP {ip} blocked for reason: {reason}"    
+    return f"IP {ip} blocked for reason: {reason}"
 
 WEB_SYSTEM = """You investigate web server alerts. Use the tools to find suspicious
 requests in sample.log (nginx lines) and check the reputation of the source IPs.
@@ -249,17 +256,40 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
     return graph
 
 async def stream_run(graph, graph_input, config) -> dict | None:
-    """Stream one run, printing progress; return the interrupt payload if the graph paused, else None."""
+    """Stream one run, subgraphs included; return the interrupt payload if the graph paused, else None."""
     paused = None
-    async for mode, chunk in graph.astream(graph_input, config, stream_mode=["updates", "custom"]):
+    typing = False  # True while the inner agent's answer is being printed token by token
+    async for ns, mode, chunk in graph.astream(
+        graph_input, config, stream_mode=["updates", "custom", "messages"], subgraphs=True
+    ):
+        indent = "  " * (len(ns) + 1)  # ns == () is this graph; ("web_investigate:<id>",) is the agent inside it
+        if mode == "messages":
+            token, meta = chunk
+            # only the inner agent's prose: root-level tokens are structured-output JSON, tool-call chunks are arg fragments
+            if ns and meta["langgraph_node"] == "model" and isinstance(token, AIMessageChunk) and token.text:
+                if not typing:
+                    print(f"{indent}  ", end="")
+                print(token.text.replace("\n", f"\n{indent}  "), end="", flush=True)
+                typing = True
+            continue
+        if typing:
+            print()
+            typing = False
         if mode == "custom":
-            print(f"    … {chunk}")
+            print(f"{indent}  … {chunk}")
             continue
         for node, update in chunk.items():
             if node == "__interrupt__":
-                paused = update[0].value  # don't return here: let the stream finish cleanly
+                if not ns:  # only this graph's own approval interrupt
+                    paused = update[0].value
+            elif ns:  # inner agent step: show what it called and what came back
+                for msg in update.get("messages", []) if isinstance(update, dict) else []:
+                    for call in getattr(msg, "tool_calls", []):
+                        print(f"{indent}→ {call['name']}({call['args']})")
+                    if msg.type == "tool":
+                        print(f"{indent}← {msg.name}: {msg.text[:70].replace(chr(10), ' ')}")
             else:
-                print(f"  ✓ {node}: {', '.join(update) if update else '(no changes)'}")
+                print(f"{indent}✓ {node}: {', '.join(update) if update else '(no changes)'}")
     return paused
 
 async def main():
@@ -272,10 +302,14 @@ async def main():
         },
     })
 
-    tools = await client.get_tools()
-
-    async with AsyncPostgresSaver.from_conn_string(PG_CONNECTION_URI) as saver:
-        await saver.setup()                      # idempotent, fine every run
+    # One session for the whole run: client.get_tools() would start a new server process per tool call.
+    # Like the saver, the session must stay open while the graph runs, so the loop lives inside this block.
+    async with (
+        client.session("ops") as session,
+        AsyncPostgresSaver.from_conn_string(PG_CONNECTION_URI) as saver,
+    ):
+        tools = await load_mcp_tools(session)
+        await saver.setup()
         graph = build_graph(tools, checkpointer=saver)
         
         print(f"Loaded tools: {[t.name for t in tools]}")
