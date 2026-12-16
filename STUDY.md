@@ -6,14 +6,15 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
 
 ## 1. Big picture
 
-- **What it does:** A security-alert triage assistant, built up one layer per week of the learning plan. The domain is fixed throughout: one sample auth/nginx log (`sample.log`), a small threat-intel file (`ip_intel.json`) and a three-rule SSH runbook (`runbook.md`). Week 1 investigates that log with a hand-written tool loop against the Anthropic SDK. Week 2 rebuilds it with LangChain's `create_agent` plus middleware (human approval, retries, summarization). Week 3 moves the log/IP tools into **ops-mcp**, a FastMCP server, and loads them into an agent over stdio via `langchain-mcp-adapters`. Week 4 replaces the free-form agent with an explicit **LangGraph triage graph**: classify the alert → investigate (fixed tool calls for SSH, a nested `create_agent` for web, nothing for benign) → assess against the runbook with structured output → validate the IPs in code → pause for human approval → block → report. State is checkpointed in Postgres, so threads can be inspected (`history.py`) and forked (`fork.py`). Week 5 (in progress) adds **agentic RAG**: MITRE ATT&CK techniques embedded locally into an in-memory vector store, searched with hybrid vector + BM25 retrieval, and exposed as a `search_mitre_attack` tool that an agent calls on demand. The planned supervisor with researcher and writer subagents doesn't exist yet.
+- **What it does:** A security-alert triage assistant, built up one layer per week of the learning plan. The domain is fixed throughout: one sample auth/nginx log (`sample.log`), a small threat-intel file (`ip_intel.json`) and a three-rule SSH runbook (`runbook.md`). Week 1 investigates that log with a hand-written tool loop against the Anthropic SDK. Week 2 rebuilds it with LangChain's `create_agent` plus middleware (human approval, retries, summarization). Week 3 moves the log/IP tools into **ops-mcp**, a FastMCP server, and loads them into an agent over stdio via `langchain-mcp-adapters`. Week 4 replaces the free-form agent with an explicit **LangGraph triage graph**: classify the alert → investigate (fixed tool calls for SSH, a nested `create_agent` for web, nothing for benign) → assess against the runbook with structured output → validate the IPs in code → pause for human approval → block → report. State is checkpointed in Postgres, so threads can be inspected (`history.py`) and forked (`fork.py`). Week 5 (in progress) adds **agentic RAG**: MITRE ATT&CK techniques embedded locally into an in-memory vector store, searched with hybrid vector + BM25 retrieval, and exposed as a `search_mitre_attack` tool that a triage agent calls on demand. A separate **correlation sweep** agent reviews the whole log once per batch of alerts, and its incidents are merged into each report as "Other activity". A multi-run **eval** (`eval.py`, 7 cases) measures the whole pipeline. The planned supervisor with researcher and writer subagents doesn't exist yet.
 - **How to run it:** `uv run langgraph dev` (Studio), `npx @modelcontextprotocol/inspector` (MCP). Postgres checkpointer via `POSTGRES_URI`; tracing in LangSmith. Per component, from the repo root:
   - `uv run python 00-setup/check_env.py`: packages, keys, one traced model call
   - `uv run python 01-raw-loop/agent.py "question"` / `02-create-agent/agent.py` / `03-MCP/agent.py`
   - `uv run python 04-langgraph/triage.py`: runs the 3 sample alerts, each in its own thread, and prompts for approval
   - `uv run python 04-langgraph/history.py <thread_id>` and `fork.py <thread_id> <step> <as_node> '<json>'`
   - `uv run python 05-multi-agent/attack.py`: builds or loads the ATT&CK index and checks retrieval quality. `tools.py` and `embeddings.py` self-test the same way. `agent.py` runs the RAG agent (`agent.py --selfcheck` tests only the grounding check)
-  - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running each alert N times and printing citation frequencies (about 50 s for 10 runs). `--selfcheck` tests only the scoring
+  - `uv run python 05-multi-agent/correlate.py`: self-test of the merge step (no model calls); the sweep itself runs inside `agent.py` and `eval.py`
+  - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running N batches of 1 sweep + every case and printing citation frequencies (about 50 s for 10 runs). `--selfcheck` tests only the scoring
 - **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock`: langchain 1.5.2, langchain-core 1.8.4, langgraph 1.2.24, langchain-anthropic 1.7.12, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.16.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-sonnet-5-5`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
 
 ```mermaid
@@ -36,7 +37,11 @@ flowchart LR
     MCP --> Data[03-MCP/data<br/>sample.log, ip_intel.json, runbook.md]
     Graph -->|assess reads| Data
 
-    Eval([05 eval.py<br/>N runs per alert]) --> RAG
+    Eval([05 eval.py<br/>N batches: 1 sweep + 7 alerts]) --> RAG
+    Eval --> Corr
+    RAG --> Corr[correlation sweep<br/>correlate.py, once per batch]
+    Corr -->|stdio| MCP
+    Corr -->|incidents → Other activity| Merge[merge<br/>with_other_activity]
     RAG --> Search[search_mitre_attack tool]
     Search --> Hyb[HybridSearch<br/>RRF + ID/name lookup]
     Hyb --> VS[(InMemoryVectorStore<br/>attack-index-20.1.json)]
@@ -84,15 +89,17 @@ flowchart LR
 | `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:287-292` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
 | Embeddings | Text → vector; queries and documents can be embedded differently | `05-multi-agent/embeddings.py:9-21` | [Embeddings](https://docs.langchain.com/oss/python/integrations/text_embedding), [FastEmbed](https://qdrant.github.io/fastembed/) |
 | Vector store | Stores (vector, Document) pairs; similarity search with scores | `05-multi-agent/attack.py:61-67` | [Vector stores](https://docs.langchain.com/oss/python/integrations/vectorstores) |
-| Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:74-80` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
+| Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:87-96` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | BM25 | Keyword ranking: term frequency × rarity (IDF), normalized for document length | `05-multi-agent/hybrid.py:24-43` | [Okapi BM25](https://en.wikipedia.org/wiki/Okapi_BM25) |
 | Hybrid search + RRF | Fuse vector and keyword *rankings* with Σ 1/(60 + rank); no score calibration needed | `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval), [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) |
+| Correlation step | A separate agent sweeps the whole log once per batch; code merges its incidents into every report | `05-multi-agent/correlate.py`, `05-multi-agent/agent.py:87-96` | [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
+| Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:21-36` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
-| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:51-60` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:52-61` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Eval-driven iteration | Eval → read a failing trace → fix at the layer that caused it (retrieval, tool description, prompt, eval) → rerun every case | STUDY.md §3.9, `05-multi-agent/eval.py` | [Evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
-| Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:38`, `05-multi-agent/eval.py:51-54` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
+| Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:39`, `05-multi-agent/eval.py:55-58` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 
 ## 3. Walkthrough by component
 
@@ -424,9 +431,9 @@ def search(self, query, k, min_score):
 - The `__main__` self-test pins the three queries that vector search alone got wrong, and checks that raw log lines still miss.
 
 The agent and the grounding check, `05-multi-agent/agent.py`:
-- `build_agent()` (`:81-82`) and `main()` (`:85-91`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. `eval.py` uses the same `build_agent`, so it measures the same agent. The system prompt (`:28-38`) asks for ATT&CK IDs with source links, forbids recommending a response for now, limits mapping to the alert's own indicators (its IP, account or event) plus the steps that directly led to it or followed from it, treats a named host as where to look rather than the scope, maps nothing if the indicators aren't in the logs, and puts anything else in a one-line "Other activity" note, sets one mapping rule (sudo to root by a compromised account = T1548.003), and ends the report with a `TECHNIQUES: …` line for scoring.
-- `grounding()` (`:51-60`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:95-106`) unit-tests this with handmade messages.
-- `run()` (`:62-78`) streams with `stream_mode="updates"` and prints each tool call and the first line of its result.
+- `build_agent()` (`:83-84`) and `main()` (`:87-96`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. `eval.py` uses the same `build_agent`, so it measures the same agent. `main()` first runs **one correlation sweep** for all alerts (see "Correlation sweep" below), then triages each alert and prints that alert's "Other activity" section. The system prompt (`:29-39`) asks for ATT&CK IDs with source links, forbids recommending a response for now, limits mapping to the alert's own indicators (its IP, account or event) plus the steps that directly led to it or followed from it, treats a named host as where to look rather than the scope, maps nothing if the indicators aren't in the logs, reports only the alert's own activity (the sweep covers the rest of the log), sets one mapping rule (sudo to root by a compromised account = T1548.003), and ends the report with a `TECHNIQUES: …` line for scoring.
+- `grounding()` (`:52-61`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:100-111`) unit-tests this with handmade messages.
+- `run()` (`:63-80`) streams with `stream_mode="updates"`, prints each tool call and the first line of its result, and returns the messages so `main()` can attach the sweep's section.
 
 **Why this way.**
 - **Agentic RAG vs a fixed retrieve-then-generate pipeline:** the agent first works out *what happened* with the log/IP tools, then searches with behaviour descriptions. A fixed pipeline would have to search on the raw alert text, which is exactly the "bad" query above.
@@ -455,6 +462,61 @@ The agent and the grounding check, `05-multi-agent/agent.py`:
 - Bump `ATTACK_VERSION` deliberately: it changes the corpus and the index file name.
 - `05-multi-agent/data/` and `.fastembed_cache/` are gitignored, so the first run downloads about 50 MB of STIX data and the model.
 
+#### Correlation sweep (`05-multi-agent/correlate.py`)
+
+**Purpose.** Each triage report should mention any real incident in the log, even one unrelated to the alert. The triage agent can't do this reliably: on web alerts it never greps db01 (§3.9 example 6). Asking it to sweep the whole log every time would also undo its scoping. So covering the log is a **separate step**: one agent sweeps the whole log **once per batch of alerts**, and plain code merges its incidents into every report.
+
+```mermaid
+flowchart LR
+    Log[(sample.log)] --> Sweep[correlation agent<br/>once per batch]
+    Sweep -->|"Sweep(incidents=[...])"| M
+    A1[alert 1] --> T1[triage agent] --> M[with_other_activity<br/>plain code]
+    A2[alert 2] --> T2[triage agent] --> M
+    M --> R1[report 1 + Other activity]
+    M --> R2[report 2 + Other activity]
+```
+
+**Key code.**
+```python
+class Incident(BaseModel):                                          # :21-25
+    ip: str; host: str; summary: str; severity: Literal["LOW", "MEDIUM", "HIGH"]
+class Sweep(BaseModel):                                             # :28-29
+    incidents: list[Incident]
+
+def build_correlator(model_name, tools):                             # :32-35
+    log_tools = [t for t in tools if t.name != "search_mitre_attack"]   # behaviour only, no mapping
+    return create_agent(init_chat_model(model_name, ...), log_tools,
+                        system_prompt=SWEEP_SYSTEM, response_format=Sweep)
+
+async def sweep(correlator) -> list[Incident]:                      # :43-44
+    return (await run_sweep(correlator))["structured_response"].incidents
+
+def other_activity(report, incidents) -> str:                       # :50-61
+    # every incident, most severe first; "(covered above)" if the report already names the IP
+def with_other_activity(report, incidents) -> str:                  # :64-72
+    # insert that section before the report's last TECHNIQUES: line
+```
+
+- **Structured output from an agent:** `response_format=Sweep` makes `create_agent` end with a validated `Sweep` object in `result["structured_response"]`, alongside the usual messages. The merge step needs fields (IP, severity), not prose, so it can sort and mark incidents without parsing text.
+- **Why once per batch:** the sweep's answer doesn't depend on the alert, so one sweep serves every alert in the batch. With 7 alerts that's 1 sweep instead of 7 extra log investigations.
+- **Why the merge is code, not an LLM:** it's a join plus formatting. Code is deterministic, free and unit-tested (`correlate.py`'s `__main__` block).
+- **List everything, mark what's covered:** an incident whose IP already appears in the triage report is marked "(covered above)" rather than dropped. Dropping on any mention would hide the db01 compromise whenever a web report mentions "198.51.100.7 had 2 failed logins" in passing.
+- **Separation of duties:** the sweep has no ATT&CK tool and is told not to name techniques. Mapping stays the triage agent's job, scoped to the alert. The triage prompt now says "report only the alert's own activity: a separate correlation sweep covers the rest of the log".
+
+**Why this way.** It's the smallest multi-agent split: two single-purpose agents and a code join, with no supervisor yet. Each agent's prompt stays short and focused, and each can be evaluated separately (the eval reports sweep stats on their own).
+
+**Alternatives.**
+- Tell the triage agent to sweep every time. That's 7× the log work, and it risks the example 4 regression, where it started mapping unrelated activity.
+- A deterministic sweep: regex rules such as "failed then accepted from the same IP" or "sudo + curl". Cheaper and fully predictable, but it only finds what you wrote rules for. Real SIEM correlation rules work like this.
+- A LangGraph graph with `triage` and `sweep` as parallel nodes and a `merge` node. The same shape, with checkpointing and Studio; a natural step toward the Week 5 supervisor.
+- An LLM merge that decides which incidents relate to the alert. More judgment, less predictability, and another thing to evaluate.
+
+**Gotchas.**
+- `TECHNIQUES_LINE` uses `[^\w\n]*`, not `\W*`. With `re.MULTILINE`, `^\W*` can start on the *previous* blank line, because `\n` is a non-word character, and the insert then swallows a blank line. The self-test checks this.
+- One sweep per batch means one bad sweep affects every report in the batch. The eval reports how often the sweep found the compromise, on its own line.
+- The "(covered above)" check is a plain substring match on the IP: `10.0.4.1` would match inside `10.0.4.12`. That's fine for this log; use a word-boundary match if IPs could be prefixes of each other.
+- The `Other activity` heading is a contract between `correlate.py` (writes it) and `eval.py` (parses it). Rename both together.
+
 #### Multi-run eval (`05-multi-agent/eval.py`)
 
 **Purpose.** One run is one sample: the web report cited T1595.002 in one run and not the next. The eval runs each alert N times and reports *rates*, so a prompt or retrieval change can be judged by numbers rather than by one lucky or unlucky run.
@@ -470,12 +532,14 @@ def other_activity_ips(report):      # :61-64  IPs after the last "Other activit
 def families_found(ids, expected):   # :67-68  T1110.001 counts for T1110
 def unexpected(ids, expected):       # :71-73  cited IDs outside every expected family
 
-async def one_run(agent, alert_text, alert, run, sem):   # :109-127
+async def one_run(agent, alert_text, alert, run, incidents, sem):   # :113-133
     async with sem:
         result = await agent.ainvoke({...}, config={"tags": ["eval"], "metadata": {"alert": alert, "run": run}})
-    return {"cited": cited(...), "ungrounded": ..., "searches": ..., "tokens": ...}
+    report = with_other_activity(result["messages"][-1].text, incidents)   # score what a reader gets
+    return {"cited": cited(report), "flagged": other_activity_ips(report), "ungrounded": ..., "searches": ..., "tokens": ...}
 
-results = await asyncio.gather(*jobs, return_exceptions=True)   # :130-145
+async def one_batch(agent, correlator, run, sem):   # :136-146  one sweep, then every case against it
+batches = await asyncio.gather(*(one_batch(...) for r in range(runs)), return_exceptions=True)   # :149-173
 ```
 `CASES` is the eval's own dataset, separate from `agent.ALERTS`: the demo can change without silently changing what's measured. The first two cases copy the demo alerts word for word. Each case is a behaviour to test, not just another input:
 
@@ -497,6 +561,7 @@ Per alert it prints how often each technique was cited (flagged if expected), ho
 
 - **Scoring needs a machine-readable answer.** Reports mention rejected techniques ("I did not map T1083"), so pulling every ID out of the prose would overcount. The prompt asks for a final `TECHNIQUES:` line; a run without one counts as a format failure, not as zero citations.
 - **Expected = technique *families*:** citing T1595.002 or T1595.003 both count as finding T1595. Which sub-technique is right is a judgment call, and the per-ID counts still show the spread.
+- **Batches mirror production:** each of the N runs is a *batch*, with one correlation sweep and then all 7 cases against it, the way `agent.py` runs. The semaphore is held only around each model run, so a batch's sweep and its cases don't deadlock each other. Sweep stats are printed separately: how often it found the compromise, incidents per sweep, IPs seen, tokens.
 - **Concurrency:** an `asyncio.Semaphore(3)` limits runs in flight. All runs share one MCP stdio session, which handles concurrent requests because JSON-RPC matches responses to requests by id. `return_exceptions=True` keeps one failed run (say, a rate limit) from sinking the others.
 - **Traces:** each run is tagged `eval` with `alert`/`run` metadata, so you can filter the eval's traces in LangSmith and open the worst run.
 
@@ -546,6 +611,19 @@ The two failures were the same open question: **what is "the activity the alert 
 - `EXPECTED` is your opinion encoded as a test. A "miss" may mean the expected set is wrong.
 - **A prompt fix for one input can change behaviour on another.** Always rerun *every* alert, not just the one you were fixing. The sudo regression first showed up only as unmarked rows under `cited:`. The eval now has a `runs citing outside expected` line, which would have read `10/10 {T1110.001, T1078, T1548.003, T1105}` for the web alert.
 - **First flag-check run** (10 runs each): `ssh-bruteforce-failed`, `benign-deploy`, `no-evidence` 10/10; **`web-probe` 7/10, `misleading-sqli` 3/10**. The misses are an investigation-coverage gap (the agent never greps db01 on web alerts), not a parser error; see §3.9 example 6. Mapping stayed clean: every case all expected 10/10, 0/10 outside expected. One `ssh-bruteforce-failed` report named T1110.003 without searching for it, counted as ungrounded.
+- **After the correlation step** (10 batches = 10 sweeps + 70 triage runs, 2026-12-16):
+
+  | Case | All expected | Outside expected | Flags 198.51.100.7 (before → after) |
+  | --- | --- | --- | --- |
+  | ssh-compromise | 10/10 | 0/10 | n/a |
+  | web-probe | 10/10 | 0/10 | 7/10 → **10/10** |
+  | ssh-bruteforce-failed | 10/10 | 0/10 | 10/10 → 10/10 |
+  | download-only | 10/10 | 0/10 | n/a |
+  | benign-deploy | 10/10 | 0/10 | 10/10 → 10/10 |
+  | misleading-sqli | 10/10 | 0/10 | 3/10 → **10/10** |
+  | no-evidence | 10/10 | 0/10 | 10/10 → 10/10 |
+
+  Sweeps: 10/10 found 198.51.100.7, every sweep returned the same 3 incidents (198.51.100.7, 203.0.113.45, 192.0.2.88), averaging about 4.8k tokens per sweep, so about 0.7k per alert in a 7-alert batch. Per-alert triage tokens dropped a little on the web and no-evidence cases (e.g. misleading-sqli 11.2k → 8.9k) now that triage doesn't look around the log. Ungrounded mentions remain (T1078 in 3 runs, T1190 in 1): "I did not map X" asides without a search, not citations.
 - **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
@@ -652,6 +730,7 @@ flowchart TD
 | 5 new cases | eval | download-only 10/10 and no-evidence 8/10 outside expected |
 | indicator scope rule + expected set | system prompt + eval | both → 0/10; all 7 cases clean |
 | "Other activity" flag check | eval | first scored run: 5 cases 10/10 on mapping; flags 10/10 on 3 cases, **web-probe 7/10, misleading-sqli 3/10** (example 6) |
+| correlation step: sweep once per batch, code merge, triage reports only the alert | architecture | flags web-probe 7/10 → 10/10, misleading-sqli 3/10 → 10/10; mapping unchanged (all clean); sweep 10/10 stable |
 
 **Example 6: a new check finds a new failure; check the measurement before blaming the agent (layer: undecided).**
 - *Symptom:* the first run of the `must_flag` check: `web-probe` flagged 198.51.100.7 in 7/10 runs, `misleading-sqli` in only 3/10. The three non-web cases were 10/10.
@@ -661,6 +740,7 @@ flowchart TD
   - Tell the agent to sweep: one more grep per alert, but it risks pulling unrelated activity back into scope, which is the example 4 regression again.
   - Relax the rule: require flags only where the investigation touched the host. A weaker check.
   - Move the sweep out of the per-alert agent into its own step or subagent: a correlation job, which is the kind of split Week 5's supervisor is for.
+- *Decision:* move the sweep into a separate correlation step (`correlate.py`, above), run once per batch and merged into every report by code. Results are under "After the correlation step" in the eval subsection.
 - *Lesson:* every new metric is also a new bug surface. Rule out the measurement (parser, regex, heading name) before changing the agent. Here one `list_runs` query answered it.
 
 **Cost and time.** One 7 × 10 eval is 70 agent runs: about 5 minutes at 3 in flight, and about 800k tokens. Query replays against the store and the `--selfcheck` flags cost nothing, so test retrieval and scoring ideas those ways first.
@@ -763,6 +843,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Correlation step: `correlate.py` agent sweeps the whole log once per batch (`response_format=Sweep`), and `with_other_activity()` merges its incidents into every report. The triage prompt reports only the alert's own activity. `agent.py` and `eval.py` run 1 sweep + N alerts per batch. 10 batches: every flag case 10/10 (web-probe was 7/10, misleading-sqli 3/10), mapping clean, sweep stable | Splitting a job across agents by responsibility; agent structured output; deterministic merge | `05-multi-agent/correlate.py` (new), `05-multi-agent/agent.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Move the log-wide sweep into a separate correlation step" (see `git log`) |
 | 2026-12-16 | `eval.py`: `must_flag` per case + `other_activity_ips()`. Rule: the db01 compromise (198.51.100.7) must be flagged under "Other activity" in every report not about it. First run: flags 10/10 on 3 cases, web-probe 7/10, misleading-sqli 3/10 (the agent never looks at db01 on web alerts). Mapping unchanged and clean. STUDY §3.9 written: the eval-driven loop with 6 worked examples | Scoring behaviour that mapping can't see; check the measurement before the agent; investigation coverage as a design question | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: score Other activity flags; document the eval-driven loop" (see `git log`) |
 | 2026-12-16 | Agent prompt scope rule: the alert's own indicators (IP, account, event) plus the steps that directly led to or followed from them; a named host is where to look, not the scope; absent indicators → map nothing. `download-only` expected set now includes T1110, T1078. 7×10 eval: every case 0/10 outside expected (no-evidence was 8/10), all expected 10/10 | Scoping an agent's task by the alert's indicators; prompt rule and expected set changed together | `05-multi-agent/agent.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Scope mapping to the alert's indicators" (see `git log`) |
 | 2026-12-16 | `eval.py`: own `CASES` dataset (name, alert, expected) with 5 new cases: failed brute force, download-only, benign, misleading SQLi, no evidence. 10-run results: 5 clean; download-only 10/10 and no-evidence 8/10 cite outside expected (alert scope) | Eval cases as behaviours to test; scope ambiguity shows up as a precision failure | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: 7 cases covering benign, misleading and no-evidence alerts" (see `git log`) |
@@ -1006,6 +1087,18 @@ Retrieval: no reasonable query returns the right technique, or it ranks below a 
 <details><summary>Answer</summary>
 
 Whether the *measurement* was wrong: did the missed reports have an "Other activity" section, did 198.51.100.7 appear anywhere, did any tool result contain the db01 lines? All 10 misses had the section, none mentioned the IP, and none had seen db01 in tool output. So it was real: the agent never investigated db01 on web alerts. Whether it *should* is a design decision about investigation scope, not a parser fix.
+</details>
+
+35. Why does the correlation sweep run once per batch instead of inside each triage run, and why is the merge plain code rather than another LLM call?
+<details><summary>Answer</summary>
+
+The sweep's result doesn't depend on the alert, so one sweep (about 4.8k tokens) serves every alert in the batch. Putting it inside triage would repeat the work per alert, and it pulled unrelated activity into the mapping before (the sudo-rule regression). The merge is a join and formatting step: as code it's deterministic, free and unit-tested. It lists every incident and marks ones the report already covers, rather than dropping them, so a passing mention can't hide a compromise.
+</details>
+
+36. What does `create_agent(..., response_format=Sweep)` give you that a prompt asking for a list doesn't?
+<details><summary>Answer</summary>
+
+A validated Pydantic object in `result["structured_response"]` (here `Sweep.incidents`, each with `ip`, `host`, `summary` and `severity`), so the merge code can sort by severity and match IPs without parsing prose. A malformed answer fails validation instead of slipping through as text.
 </details>
 
 ## 7. Ideas for the product version

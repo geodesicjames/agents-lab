@@ -1,4 +1,4 @@
-"""Week 5 step 1: one agent with ops-mcp tools + ATT&CK retrieval, to watch how it uses search."""
+"""Week 5: a triage agent (ops-mcp tools + ATT&CK retrieval) per alert, plus one log-wide correlation sweep."""
 import asyncio
 import os
 import sys
@@ -12,6 +12,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
 
 from attack import load_attack_store
+from correlate import build_correlator, other_activity, sweep
 from tools import make_attack_tool
 
 load_dotenv(Path(__file__).parent.parent / ".env")
@@ -32,7 +33,7 @@ with a one-line justification and its source link. Do not recommend blocking or 
 Scope: map only the activity tied to the alert's own indicators (the IP, account or event it names), plus the steps
 that directly led to it or followed from it. A host named in the alert is where to look, not the scope.
 If the alert's indicators don't appear in the logs, say so and map nothing.
-Mention any other suspicious activity, even on the same host, in one line under "Other activity" without mapping it.
+Report only the alert's own activity: a separate correlation sweep covers the rest of the log.
 Mapping rule: a compromised account using sudo to run commands as root counts as T1548.003 (Sudo and Sudo Caching),
 even if the log shows no sudoers tampering or caching abuse.
 End with one line listing only the technique IDs you mapped, e.g. `TECHNIQUES: T1110.001, T1105` (or `TECHNIQUES: none`)."""
@@ -59,7 +60,7 @@ def grounding(messages: list) -> dict[str, set[str]]:
         "unretrieved_ids": set(TECHNIQUE_ID.findall(report)) - set(TECHNIQUE_ID.findall(retrieved)),
     }
 
-async def run(agent, alert: str) -> None:
+async def run(agent, alert: str) -> list:
     print(f"\n=== {alert[:70]}…")
     messages = []
     async for update in agent.astream({"messages": [{"role": "user", "content": alert}]}, stream_mode="updates"):
@@ -76,6 +77,7 @@ async def run(agent, alert: str) -> None:
     check = grounding(messages)
     print(f"\n[grounding] unsourced links: {sorted(check['unsourced_links']) or 'none'}")
     print(f"[grounding] IDs never retrieved: {sorted(check['unretrieved_ids']) or 'none'}")
+    return messages
 
 
 def build_agent(tools):
@@ -87,8 +89,11 @@ async def main():
     async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
         tools = [*await load_mcp_tools(session), attack_tool]
         agent = build_agent(tools)
+        print("=== correlation sweep (once for all alerts)")
+        incidents = await sweep(build_correlator(MODEL, tools))
         for alert in ALERTS:
-            await run(agent, alert)
+            messages = await run(agent, alert)
+            print("\n" + other_activity(messages[-1].text, incidents))
 
 
 if __name__ == "__main__":
