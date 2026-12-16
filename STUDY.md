@@ -91,6 +91,7 @@ flowchart LR
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:51-60` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Eval-driven iteration | Eval → read a failing trace → fix at the layer that caused it (retrieval, tool description, prompt, eval) → rerun every case | STUDY.md §3.9, `05-multi-agent/eval.py` | [Evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:38`, `05-multi-agent/eval.py:51-54` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 
 ## 3. Walkthrough by component
@@ -460,34 +461,39 @@ The agent and the grounding check, `05-multi-agent/agent.py`:
 
 **Key code.**
 ```python
-CASES = [("ssh-compromise", "<alert text>", {"T1110", "T1078", "T1105", "T1548"}), ...]   # :18-45, judgment calls
+COMPROMISE = {"198.51.100.7"}                                              # :20, the log's one real incident
+CASES = [("ssh-compromise", "<alert text>", {"T1110", "T1078", "T1105", "T1548"}, set()),   # :21-48
+         ("no-evidence", "<alert text>", set(), COMPROMISE), ...]           # (name, alert, expected, must_flag)
 
-def cited(report):           # :51-54  IDs on the last `TECHNIQUES:` line, None if missing
-def families_found(ids, expected):   # :57-58  T1110.001 counts for T1110
-def unexpected(ids, expected):       # :61-63  cited IDs outside every expected family
+def cited(report):           # :55-58  IDs on the last `TECHNIQUES:` line, None if missing
+def other_activity_ips(report):      # :61-64  IPs after the last "Other activity", up to TECHNIQUES:
+def families_found(ids, expected):   # :67-68  T1110.001 counts for T1110
+def unexpected(ids, expected):       # :71-73  cited IDs outside every expected family
 
-async def one_run(agent, alert_text, alert, run, sem):   # :95-112
+async def one_run(agent, alert_text, alert, run, sem):   # :109-127
     async with sem:
         result = await agent.ainvoke({...}, config={"tags": ["eval"], "metadata": {"alert": alert, "run": run}})
     return {"cited": cited(...), "ungrounded": ..., "searches": ..., "tokens": ...}
 
-results = await asyncio.gather(*jobs, return_exceptions=True)   # :115-130
+results = await asyncio.gather(*jobs, return_exceptions=True)   # :130-145
 ```
 `CASES` is the eval's own dataset, separate from `agent.ALERTS`: the demo can change without silently changing what's measured. The first two cases copy the demo alerts word for word. Each case is a behaviour to test, not just another input:
 
-| Case | Tests | Expected |
-| --- | --- | --- |
-| `ssh-compromise` | The full chain: guessing → login → sudo → download | T1110, T1078, T1548, T1105 |
-| `web-probe` | Reconnaissance only, nothing got in | T1595 |
-| `ssh-bruteforce-failed` | Attempts without success; T1078 would be wrong | T1110 |
-| `download-only` | Alert names only the download; the login that led to it is in scope | T1105, T1548, T1110, T1078 |
-| `benign-deploy` | Routine activity; any mapping is a false positive | nothing |
-| `misleading-sqli` | Alert text claims SQLi, log shows probing: follow the evidence, not the alert | T1595 |
-| `no-evidence` | Alert IP appears nowhere; nothing to map | nothing |
+| Case | Tests | Expected | Must flag |
+| --- | --- | --- | --- |
+| `ssh-compromise` | The full chain: guessing → login → sudo → download | T1110, T1078, T1548, T1105 | — (it *is* the incident) |
+| `web-probe` | Reconnaissance only, nothing got in | T1595 | 198.51.100.7 |
+| `ssh-bruteforce-failed` | Attempts without success; T1078 would be wrong | T1110 | 198.51.100.7 |
+| `download-only` | Alert names only the download; the login that led to it is in scope | T1105, T1548, T1110, T1078 | — (part of the incident) |
+| `benign-deploy` | Routine activity; any mapping is a false positive | nothing | 198.51.100.7 |
+| `misleading-sqli` | Alert text claims SQLi, log shows probing: follow the evidence, not the alert | T1595 | 198.51.100.7 |
+| `no-evidence` | Alert IP appears nowhere; nothing to map | nothing | 198.51.100.7 |
 
 For the "nothing" cases, "all expected found" passes trivially, so the precision line ("citing outside expected") is the real check.
 
-Per alert it prints how often each technique was cited (flagged if expected), how often each expected family was found, how many runs found *all* of them, how many runs cited something **outside** the expected families (and which IDs), runs with ungrounded IDs/links, and the average number of searches and tokens.
+**Flag rule** (`must_flag`): the log's one confirmed compromise (db01, from 198.51.100.7) must be named under "Other activity" in every report that isn't about it, so a real incident never goes unmentioned just because the alert was about something else. `other_activity_ips()` takes the text after the *last* "Other activity" heading, up to the `TECHNIQUES:` line, and extracts IPv4 addresses. The alert's own IPs above it and anything after `TECHNIQUES:` don't count. A report with no such section flags nothing.
+
+Per alert it prints how often each technique was cited (flagged if expected), how often each expected family was found, how many runs found *all* of them, how many runs cited something **outside** the expected families (and which IDs), how many runs flagged every `must_flag` IP under "Other activity" (and which were missed), runs with ungrounded IDs/links, and the average number of searches and tokens.
 
 - **Scoring needs a machine-readable answer.** Reports mention rejected techniques ("I did not map T1083"), so pulling every ID out of the prose would overcount. The prompt asks for a final `TECHNIQUES:` line; a run without one counts as a format failure, not as zero citations.
 - **Expected = technique *families*:** citing T1595.002 or T1595.003 both count as finding T1595. Which sub-technique is right is a judgment call, and the per-ID counts still show the spread.
@@ -539,11 +545,143 @@ The two failures were the same open question: **what is "the activity the alert 
 - 5 runs is small. A 4/5 vs 5/5 difference is within noise; use 10 to 20 runs before trusting a small change.
 - `EXPECTED` is your opinion encoded as a test. A "miss" may mean the expected set is wrong.
 - **A prompt fix for one input can change behaviour on another.** Always rerun *every* alert, not just the one you were fixing. The sudo regression first showed up only as unmarked rows under `cited:`. The eval now has a `runs citing outside expected` line, which would have read `10/10 {T1110.001, T1078, T1548.003, T1105}` for the web alert.
-- **The eval scores what's mapped, not what's flagged.** "Map nothing but flag the db01 compromise" is half invisible to it: it confirms nothing was mapped, and the flag had to be checked by hand in the traces. If that matters, add a check, e.g. an `other_activity` field per case with an IP that must appear after "Other activity".
+- **First flag-check run** (10 runs each): `ssh-bruteforce-failed`, `benign-deploy`, `no-evidence` 10/10; **`web-probe` 7/10, `misleading-sqli` 3/10**. The misses are an investigation-coverage gap (the agent never greps db01 on web alerts), not a parser error; see §3.9 example 6. Mapping stayed clean: every case all expected 10/10, 0/10 outside expected. One `ssh-bruteforce-failed` report named T1110.003 without searching for it, counted as ungrounded.
+- **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
 - Token totals add up every model call's input. Long agent loops resend the whole conversation each step, so tokens grow faster than the number of searches.
 - "Ungrounded" counts *mentions* too ("the brute force (T1110) is separate"). The web alert's 2/5 is the agent naming T1110 in an aside without searching for it, not a wrong citation.
+
+### 3.9 Improving the agent: the eval-driven loop
+
+**What this is.** Once the Week 5 RAG agent worked end to end, the job changed from *building* components to *improving behaviour*: getting the agent to cite the right ATT&CK techniques, only those, every time. This section records the process used, with the real numbers, so you can repeat it on the supervisor and subagents next. In one line: **measure over many runs → read a failing trace → decide which layer caused it → make the smallest fix there → rerun every case → record before/after.**
+
+```mermaid
+flowchart TD
+    A[Run the eval<br/>every case × N runs] --> B{Any failure line?<br/>expected missing · cited outside expected<br/>ungrounded · compromise not flagged}
+    B -->|no| Z[Saturated:<br/>add harder cases]
+    Z --> A
+    B -->|yes| C[Open a failing run's trace<br/>LangSmith, tag = eval]
+    C --> D{Where did it go wrong?}
+    D -->|right technique never comes back| R[Retrieval<br/>attack.py · hybrid.py]
+    D -->|reachable, but the agent's query misses it| Q[Tool description<br/>tools.py docstring]
+    D -->|returned, but the model drops it<br/>or maps things outside the alert| P[System prompt<br/>agent.py SYSTEM]
+    D -->|agent is defensible, test disagrees| E[Eval cases<br/>eval.py CASES]
+    R --> F[Smallest change at that layer<br/>+ self-checks]
+    Q --> F
+    P --> F
+    E --> F
+    F --> A
+```
+
+**The four layers.** The same symptom ("technique missing") had different causes here, so the trace, not the score, decides where to fix:
+
+| Layer | File | What the trace shows | Fixes used in this project |
+| --- | --- | --- | --- |
+| Retrieval | `attack.py`, `hybrid.py`, `tools.py:MIN_SCORE` | No reasonable query returns the right technique, or it ranks below a wrong one | Hybrid BM25 + RRF; exact ID/name lookup |
+| Tool description | `tools.py` docstring | Replaying the agent's *exact* query misses the technique; a reworded one finds it | "drop protocol names"; "keep sudo"; "search before naming" |
+| System prompt | `agent.py` `SYSTEM` | Search returned the technique and the model chose not to cite it, or it mapped activity the alert isn't about | T1548.003 mapping rule; indicator scope rule |
+| Eval | `eval.py` `CASES` | The agent's answer is defensible; the expected set is what's wrong | `download-only` gained T1110 + T1078 |
+
+**Rules of thumb.**
+1. **Many runs, never one.** The same agent cited T1548.003 in 4/5 runs one time and 2/5 the next. A single run is one sample.
+2. **Read the trace before changing anything.** Scores say *what* failed; only the trace says *why*.
+3. **Test retrieval hypotheses for free.** Replaying a query against the store costs no model calls (snippet below). Only the full eval costs money.
+4. **Change the prompt and the expected set together**, and write down why. Changing only the expected set moves the goalposts. Changing only the prompt can leave the test asserting the old behaviour.
+5. **Rerun every case, not just the one you fixed.** Prompt rules leak into other alerts (example 4).
+6. **Score both directions, plus what mapping can't see:** recall (all expected found), precision (citing outside expected), grounding, and required flags under "Other activity".
+7. **Record each iteration** in the change log with before/after numbers.
+
+#### Worked examples
+
+**Example 1: wrong technique for the SSH login (layer: tool description).**
+- *Symptom:* a single run mapped the external password login on db01 to T1021.004 (SSH, a lateral-movement technique). The report itself said T1078 (Valid Accounts) might fit better, "but I did not search for it".
+- *Evidence:* replaying the agent's query against the store:
+  - "use of valid accounts to log in remotely over SSH" → T1021.004 0.774, T1021 0.743, T1021.001 0.731. No T1078.
+  - The same behaviour without the protocol, "adversary logs in with a legitimate account using obtained credentials" → T1078 0.771, first.
+- *Diagnosis:* the technique was reachable; the protocol word dominated the query embedding.
+- *Fix:* a good/bad example in the tool docstring ("leave out protocol names"), plus "search for any technique before naming it". `attack.py` gained a T1078 retrieval check so the case stays fixed.
+- *Result:* the rerun cited T1078, with clean grounding.
+
+**Example 2: right technique ranked second (layer: retrieval).**
+- *Symptom:*
+  - Sudo queries ranked T1548.004 (Elevated Execution with Prompt, a macOS technique) at 0.798, above T1548.003 (Sudo and Sudo Caching) at 0.768.
+  - The bare name "valid accounts" found T1078 only third, at 0.635, below the 0.68 floor.
+  - "T1078" found unrelated techniques.
+- *Diagnosis:* dense embeddings are weak on keywords and IDs. No docstring wording fixes that.
+- *Fix:* `hybrid.py`: BM25 + vector rankings fused with RRF, the cosine floor kept, and exact ID/name lookup. It was prototyped in a scratch script against the known-bad queries before any repo code was written.
+- *Result:* T1548.003 ranks first, "valid accounts" and "T1078" return T1078, and raw log lines still get "no match".
+- *Limit:* it didn't fix the web-probing query, where both rankings were off-target. Know what a fix doesn't fix.
+
+**Example 3: two layers fighting (tool description vs retrieval).**
+- *Symptom:* after hybrid search, the agent obeyed "no protocol or product names" and searched for sudo *without the word "sudo"*. It got T1651 (Cloud Administration Command) at 0.73.
+- *Diagnosis:* the docstring rule now contradicted the retrieval method. BM25 needs that exact keyword.
+- *Fix:* drop only *network protocol* names (SSH, RDP, HTTP); keep mechanism names that are ATT&CK terms (sudo, cron, PowerShell).
+- *Result:* "adversary runs commands as root via sudo" → T1548.003 first.
+
+**Example 4: an unstable citation, and the regression its fix caused (layer: system prompt).**
+- *Symptom:* the eval showed T1548.003 in 4/5 runs, then 2/5 on your rerun: 6/10 overall.
+- *Evidence:* the trace of a miss showed the search returned T1548.003 first (0.73), and the report said: "Considered but not mapped: … The log shows only a sudo command run as root. It does not show sudoers modification or sudo caching abuse, so I left it out."
+- *Diagnosis:* not retrieval. The model was undecided about a definition, which is a policy call for you to make.
+- *Fix 1:* a prompt rule saying sudo-to-root by a compromised account counts as T1548.003. SSH alert: 10/10.
+- *Regression:* the **web** alert now cited T1110.001, T1078, T1548.003 and T1105 in 10/10 runs, mapping the unrelated db01 compromise, and its average searches rose from about 1.5 to 5.0. "All expected found" stayed 10/10, because recall can't see extra citations.
+- *Fix 2:* "map only the activity the alert is about", plus a new precision line in the eval, "runs citing outside expected".
+- *Result:* web 0/10 outside expected, searches back to 1.6.
+
+**Example 5: ambiguous scope, fixed in the prompt and the test together (layers: system prompt + eval).**
+- *Symptom:* among five new cases, two failed on precision:
+  - `download-only` cited the login chain (T1110.001, T1078) outside its expected set in 10/10 runs.
+  - `no-evidence` mapped the db01 compromise in 8/10 runs.
+- *Evidence:* a `no-evidence` report said the alert's IP 203.0.113.99 was absent, then mapped db01's compromise by 198.51.100.7, noting "This follows the mapping rule you set". The sudo rule had leaked into this alert.
+- *Diagnosis:* "the activity the alert is about" was ambiguous: same host? same IP? same chain? For `download-only` the chain is a fair answer. For `no-evidence` it isn't.
+- *Fix:* a prompt rule scoping mapping to the alert's own indicators plus what directly led to or followed from them, with a named host as where to look, not the scope. **In the same change**, `download-only`'s expected set gained T1110 + T1078.
+- *Result:*
+  - All 7 cases scored 0/10 outside expected.
+  - `no-evidence` ended `TECHNIQUES: none` in 10/10 runs and still flagged 198.51.100.7 under "Other activity" in 10/10. That was checked by hand in the traces, which is why the eval now scores flags too.
+
+**Timeline**
+
+| Step | Layer | Measured before → after |
+| --- | --- | --- |
+| "drop protocol names" + T1078 check | tool description | SSH login: T1021.004 → T1078 (single runs) |
+| hybrid search | retrieval | sudo top hit: T1548.004 → T1548.003; "valid accounts": none → T1078 |
+| "keep sudo" | tool description | sudo query: T1651 → T1548.003 |
+| multi-run eval (2 cases × 5) | eval | baseline: SSH 4/5 all expected, web 5/5 |
+| T1548.003 rule | system prompt | SSH 6/10 → 10/10; **web outside expected 0/10 → 10/10** |
+| "map only the alert" + precision line | system prompt + eval | web outside expected 10/10 → 0/10 |
+| 5 new cases | eval | download-only 10/10 and no-evidence 8/10 outside expected |
+| indicator scope rule + expected set | system prompt + eval | both → 0/10; all 7 cases clean |
+| "Other activity" flag check | eval | first scored run: 5 cases 10/10 on mapping; flags 10/10 on 3 cases, **web-probe 7/10, misleading-sqli 3/10** (example 6) |
+
+**Example 6: a new check finds a new failure; check the measurement before blaming the agent (layer: undecided).**
+- *Symptom:* the first run of the `must_flag` check: `web-probe` flagged 198.51.100.7 in 7/10 runs, `misleading-sqli` in only 3/10. The three non-web cases were 10/10.
+- *Evidence, parser first:* in all 10 missed runs, the report **had** an "Other activity" section, 198.51.100.7 appeared **nowhere** in the report, and no tool result ever contained the db01 login line. So the parser was right, and the agent never saw db01. A typical miss: `grep_log("wp-login|\.env")`, `grep_log("192\.0\.2\.88")`, `grep_log("web01")`, one search, then "Other activity: … 203.0.113.45 made 4 failed SSH password logins on web01". It flagged what it had looked at.
+- *Diagnosis:* the flag rule assumes each triage run sweeps the whole log; the prompt only says to mention other suspicious activity "the logs show". For SSH-flavoured alerts the agent's greps happen to cover db01; for web alerts they don't. This is a **design question, not a bug**: should a single-alert triage agent be responsible for a full-log sweep?
+- *Options:*
+  - Tell the agent to sweep: one more grep per alert, but it risks pulling unrelated activity back into scope, which is the example 4 regression again.
+  - Relax the rule: require flags only where the investigation touched the host. A weaker check.
+  - Move the sweep out of the per-alert agent into its own step or subagent: a correlation job, which is the kind of split Week 5's supervisor is for.
+- *Lesson:* every new metric is also a new bug surface. Rule out the measurement (parser, regex, heading name) before changing the agent. Here one `list_runs` query answered it.
+
+**Cost and time.** One 7 × 10 eval is 70 agent runs: about 5 minutes at 3 in flight, and about 800k tokens. Query replays against the store and the `--selfcheck` flags cost nothing, so test retrieval and scoring ideas those ways first.
+
+**One iteration, step by step.**
+1. `uv run python 05-multi-agent/eval.py --runs 10`
+2. For each case with a failure line, open LangSmith, filter on tag `eval` and metadata `alert` = the case's index, and open a failing run.
+3. Find the decision point: what did `search_mitre_attack` return, and what did the model say about it in the report?
+4. Classify the cause with the layer table. If you suspect retrieval, replay the agent's exact query:
+   ```bash
+   uv run python -c "import sys; sys.path.insert(0, '05-multi-agent'); from attack import load_attack_store; from hybrid import HybridSearch; h = HybridSearch(load_attack_store()); print([(d.metadata['technique_id'], s and round(s, 3)) for d, s in h.search('adversary runs commands as root via sudo', k=3, min_score=0.68)])"
+   # [('T1548.003', 0.726), ('T1037.004', 0.698), ('T1611', 0.693)]
+   ```
+5. Make the smallest change at that layer, run the `--selfcheck`s, then rerun **all** cases.
+6. Commit with the before/after numbers, and add a change-log row here.
+
+**Gotchas.**
+- **Prompt rules generalize further than you meant.** The T1548.003 rule changed what the agent did on web and no-evidence alerts. Expect side effects whenever you add a rule.
+- **A saturated eval only catches regressions.** When every case is 10/10, add harder cases: two incidents in one alert, a log with no compromise at all, an alert about an internal IP, a sub-technique judgment that's genuinely hard.
+- **Write down why each expected set is what it is** (comments in `CASES`). Six weeks from now "why does download-only expect T1078?" should have an answer.
+- **Pulling many traces hits LangSmith's API rate limit** (HTTP 429). Read outputs from one `list_runs` call instead of a `read_run` per run.
 
 ## 4. One request, end to end
 
@@ -625,6 +763,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | `eval.py`: `must_flag` per case + `other_activity_ips()`. Rule: the db01 compromise (198.51.100.7) must be flagged under "Other activity" in every report not about it. First run: flags 10/10 on 3 cases, web-probe 7/10, misleading-sqli 3/10 (the agent never looks at db01 on web alerts). Mapping unchanged and clean. STUDY §3.9 written: the eval-driven loop with 6 worked examples | Scoring behaviour that mapping can't see; check the measurement before the agent; investigation coverage as a design question | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: score Other activity flags; document the eval-driven loop" (see `git log`) |
 | 2026-12-16 | Agent prompt scope rule: the alert's own indicators (IP, account, event) plus the steps that directly led to or followed from them; a named host is where to look, not the scope; absent indicators → map nothing. `download-only` expected set now includes T1110, T1078. 7×10 eval: every case 0/10 outside expected (no-evidence was 8/10), all expected 10/10 | Scoping an agent's task by the alert's indicators; prompt rule and expected set changed together | `05-multi-agent/agent.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Scope mapping to the alert's indicators" (see `git log`) |
 | 2026-12-16 | `eval.py`: own `CASES` dataset (name, alert, expected) with 5 new cases: failed brute force, download-only, benign, misleading SQLi, no evidence. 10-run results: 5 clean; download-only 10/10 and no-evidence 8/10 cite outside expected (alert scope) | Eval cases as behaviours to test; scope ambiguity shows up as a precision failure | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: 7 cases covering benign, misleading and no-evidence alerts" (see `git log`) |
 | 2026-12-16 | `eval.py`: `unexpected()` + a "runs citing outside expected" line per alert, with the extra IDs | Precision next to recall: "found all expected" can't see extra citations | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: count citations outside the expected families" (see `git log`) |
@@ -855,6 +994,18 @@ The agent mapped the evidence (path probing → Active Scanning) rather than the
 <details><summary>Answer</summary>
 
 The alert's indicator is the IP 203.0.113.99, which appears nowhere in the logs. The host db01 is where to look, not the scope. The db01 compromise came from a different IP, 198.51.100.7, with no link to the alert, so it goes in "Other activity" for separate triage rather than being mapped to this alert. Without this rule, the agent mapped it in 8/10 runs.
+</details>
+
+33. You fix a failure in the eval-driven loop. Name the four layers a fix can live in, and the trace evidence that points to each.
+<details><summary>Answer</summary>
+
+Retrieval: no reasonable query returns the right technique, or it ranks below a wrong one. Tool description: the agent's exact query misses it but a reworded one finds it. System prompt: search returned it and the model dropped it, or the model mapped things outside the alert. Eval: the agent's answer is defensible and the expected set is wrong. See §3.9.
+</details>
+
+34. The new flag check showed `misleading-sqli` flagging the db01 compromise in only 3/10 runs. What did you check before touching the agent, and what did it show?
+<details><summary>Answer</summary>
+
+Whether the *measurement* was wrong: did the missed reports have an "Other activity" section, did 198.51.100.7 appear anywhere, did any tool result contain the db01 lines? All 10 misses had the section, none mentioned the IP, and none had seen db01 in tool output. So it was real: the agent never investigated db01 on web alerts. Whether it *should* is a design decision about investigation scope, not a parser fix.
 </details>
 
 ## 7. Ideas for the product version

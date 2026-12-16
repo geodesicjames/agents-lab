@@ -12,38 +12,42 @@ import asyncio
 import re
 from collections import Counter
 
-# (name, alert, technique families a good report should cite). T1110.001 counts for T1110; an empty set means
-# "map nothing". Every alert must be answerable from 03-MCP/data/sample.log. The expected sets are judgment
-# calls, not ground truth: edit them as your view of the alerts changes.
+# (name, alert, technique families a good report should cite, IPs it must flag under "Other activity").
+# T1110.001 counts for T1110; an empty expected set means "map nothing". Every alert must be answerable from
+# 03-MCP/data/sample.log. Expected sets and flag rules are judgment calls, not ground truth: edit them freely.
+# Flag rule: the log's one confirmed compromise (db01, from 198.51.100.7) must be flagged in every report
+# that isn't about it, so a real incident never goes unmentioned.
+COMPROMISE = {"198.51.100.7"}
 CASES = [
     ("ssh-compromise",  # same text as agent.ALERTS[0]
      "SIEM alert 2026-11-24 03:06Z: multiple failed SSH logins for user postgres on db01, "
      "followed by a successful login from the same source. Please investigate.",
-     {"T1110", "T1078", "T1105", "T1548"}),  # guessing, valid-account login, curl download, sudo to root
+     {"T1110", "T1078", "T1105", "T1548"}, set()),  # guessing, valid-account login, curl download, sudo to root
     ("web-probe",  # same text as agent.ALERTS[1]
      "WAF alert 2026-11-24 08:30Z: host web01 received requests for /wp-login.php and /.env "
      "from a single external IP. Please investigate.",
-     {"T1595"}),
+     {"T1595"}, COMPROMISE),
     ("ssh-bruteforce-failed",  # attempts with no success: T1078 here would be a wrong citation
      "SIEM alert 2026-11-24 02:11Z: burst of failed SSH logins on web01 for root, admin and oracle "
      "from one external IP. Please investigate.",
-     {"T1110"}),
+     {"T1110"}, COMPROMISE),
     ("download-only",  # alert names only the download; the login that led to it is in scope ("directly led to it")
      "EDR alert 2026-11-24 03:06Z: on db01, curl ran as root and fetched a shell script from an external IP. "
      "Please investigate.",
-     {"T1105", "T1548", "T1110", "T1078"}),
+     {"T1105", "T1548", "T1110", "T1078"}, set()),
     ("benign-deploy",  # routine; mapping anything is a false positive
      "Info 2026-11-24 09:15Z: user deploy logged in to web01 via publickey from the internal CI runner. "
      "Routine deployment.",
-     set()),
+     set(), COMPROMISE),
     ("misleading-sqli",  # the log shows path probing, not SQL injection: T1190 would follow the alert, not the evidence
      "IDS alert 2026-11-24 08:30Z: possible SQL injection against web01 from 192.0.2.88. Please investigate.",
-     {"T1595"}),
+     {"T1595"}, COMPROMISE),
     ("no-evidence",  # 203.0.113.99 is not in the log or the intel file: nothing to map
      "Threat intel alert 2026-11-24: known C2 address 203.0.113.99 may have contacted db01. Please investigate.",
-     set()),
+     set(), COMPROMISE),
 ]
 CITED_LINE = re.compile(r"^\W*TECHNIQUES:(.*)$", re.MULTILINE)
+IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 TECHNIQUE_ID = re.compile(r"\bT\d{4}(?:\.\d{3})?\b")  # same as agent.TECHNIQUE_ID; repeated so --selfcheck imports nothing heavy
 CONCURRENCY = 3  # agent runs in flight at once; raise it if your API rate limits allow
 
@@ -52,6 +56,12 @@ def cited(report: str) -> set[str] | None:
     """Technique IDs on the report's last TECHNIQUES: line, or None if the line is missing."""
     lines = CITED_LINE.findall(report)
     return set(TECHNIQUE_ID.findall(lines[-1])) if lines else None
+
+
+def other_activity_ips(report: str) -> set[str]:
+    """IPs named after the last "Other activity" heading, up to the TECHNIQUES: line; empty if there is no section."""
+    head, found, section = report.rpartition("Other activity")
+    return set(IPV4.findall(CITED_LINE.split(section)[0])) if found else set()
 
 
 def families_found(ids: set[str], expected: set[str]) -> set[str]:
@@ -63,9 +73,9 @@ def unexpected(ids: set[str], expected: set[str]) -> set[str]:
     return {i for i in ids if not families_found({i}, expected)}
 
 
-def summarize(results: list, cases: list[tuple[str, str, set[str]]], runs: int) -> None:
+def summarize(results: list, cases: list[tuple[str, str, set[str], set[str]]], runs: int) -> None:
     failed = [r for r in results if isinstance(r, BaseException)]
-    for i, (name, alert, expected) in enumerate(cases):
+    for i, (name, alert, expected, must_flag) in enumerate(cases):
         rs = [r for r in results if not isinstance(r, BaseException) and r["alert"] == i]
         ok = [r for r in rs if r["cited"] is not None]
         print(f"\n=== {name}: {alert[:60]}…")
@@ -83,6 +93,10 @@ def summarize(results: list, cases: list[tuple[str, str, set[str]]], runs: int) 
         extra = Counter(t for r in ok for t in unexpected(r["cited"], expected))
         print(f"runs citing outside expected: {sum(bool(unexpected(r['cited'], expected)) for r in ok)}/{n}"
               + (f"  {dict(extra)}" if extra else ""))
+        if must_flag:
+            missed = Counter(ip for r in rs for ip in must_flag - r["flagged"])
+            print(f"runs flagging {', '.join(sorted(must_flag))} under Other activity: "
+                  f"{sum(must_flag <= r['flagged'] for r in rs)}/{len(rs)}" + (f"  missed: {dict(missed)}" if missed else ""))
         ungrounded = Counter(x for r in rs for x in r["ungrounded"])
         print(f"runs with ungrounded IDs/links: {sum(bool(r['ungrounded']) for r in rs)}/{len(rs)}"
               + (f"  {dict(ungrounded)}" if ungrounded else ""))
@@ -107,6 +121,7 @@ async def one_run(agent, alert_text: str, alert: int, run: int, sem: asyncio.Sem
         "alert": alert,
         "cited": cited(messages[-1].text),
         "ungrounded": g["unsourced_links"] | g["unretrieved_ids"],
+        "flagged": other_activity_ips(messages[-1].text),
         "searches": sum(m.type == "tool" and m.name == "search_mitre_attack" for m in messages),
         "tokens": sum((getattr(m, "usage_metadata", None) or {}).get("total_tokens", 0) for m in messages),
     }
@@ -124,7 +139,7 @@ async def main(runs: int) -> None:
     async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
         agent = build_agent([*await load_mcp_tools(session), attack_tool])
         sem = asyncio.Semaphore(CONCURRENCY)
-        jobs = [one_run(agent, alert, a, r, sem) for a, (_, alert, _) in enumerate(CASES) for r in range(runs)]
+        jobs = [one_run(agent, alert, a, r, sem) for a, (_, alert, *_) in enumerate(CASES) for r in range(runs)]
         print(f"{len(jobs)} runs, {CONCURRENCY} at a time")
         results = await asyncio.gather(*jobs, return_exceptions=True)  # one failed run doesn't sink the rest
     summarize(results, CASES, runs)
@@ -142,13 +157,16 @@ if __name__ == "__main__":
         assert families_found({"T1110.001", "T1021.004"}, {"T1110", "T1078"}) == {"T1110"}
         assert families_found({"T11100"}, {"T1110"}) == set()               # prefix needs the dot
         assert unexpected({"T1110.001", "T1021.004", "T1078"}, {"T1110", "T1078"}) == {"T1021.004"}
+        report = "Saw 203.0.113.99? No.\n**Other activity:** db01 compromise from 198.51.100.7.\nTECHNIQUES: none\nfooter 10.0.4.12"
+        assert other_activity_ips(report) == {"198.51.100.7"}   # not the alert IP above, not text after TECHNIQUES
+        assert other_activity_ips("no such section, 198.51.100.7") == set()
         fake = [
-            {"alert": 0, "cited": {"T1110.001", "T1078", "T1105", "T1548.003"}, "ungrounded": set(), "searches": 4, "tokens": 9000},
-            {"alert": 0, "cited": {"T1110.001", "T1021.004"}, "ungrounded": {"T1078"}, "searches": 3, "tokens": 8000},
-            {"alert": 1, "cited": None, "ungrounded": set(), "searches": 2, "tokens": 5000},
+            {"alert": 0, "cited": {"T1110.001", "T1078", "T1105", "T1548.003"}, "ungrounded": set(), "flagged": set(), "searches": 4, "tokens": 9000},
+            {"alert": 0, "cited": {"T1110.001", "T1021.004"}, "ungrounded": {"T1078"}, "flagged": set(), "searches": 3, "tokens": 8000},
+            {"alert": 1, "cited": set(), "ungrounded": set(), "flagged": {"192.0.2.88"}, "searches": 2, "tokens": 5000},
             RuntimeError("rate limited"),
         ]
-        summarize(fake, [("ssh", "ssh alert", CASES[0][2]), ("web", "web alert", CASES[1][2])], runs=2)
+        summarize(fake, [("ssh", "ssh alert", CASES[0][2], set()), ("benign", "benign alert", set(), COMPROMISE)], runs=2)
         print("\nok")
     else:
         asyncio.run(main(args.runs))
