@@ -65,7 +65,7 @@ flowchart LR
 | Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:28-29,47`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
 | `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:33`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
 | `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:41-79` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:81-104`, `04-langgraph/triage.py:101-111`, `05-multi-agent/agent.py:63-66` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
+| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:81-104`, `04-langgraph/triage.py:101-111`, `05-multi-agent/agent.py:65-68` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
 | Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:85-102` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:86-89,113-125` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
 | ToolRetryMiddleware | Retries failing calls to named tools | `02-create-agent/agent.py:90-94` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
@@ -91,7 +91,7 @@ flowchart LR
 | `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:289-294` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
 | Embeddings | Text → vector; queries and documents can be embedded differently | `05-multi-agent/embeddings.py:9-21` | [Embeddings](https://docs.langchain.com/oss/python/integrations/text_embedding), [FastEmbed](https://qdrant.github.io/fastembed/) |
 | Vector store | Stores (vector, Document) pairs; similarity search with scores | `05-multi-agent/attack.py:61-67` | [Vector stores](https://docs.langchain.com/oss/python/integrations/vectorstores) |
-| Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:63-66` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
+| Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:65-68` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | BM25 | Keyword ranking: term frequency × rarity (IDF), normalized for document length | `05-multi-agent/hybrid.py:24-43` | [Okapi BM25](https://en.wikipedia.org/wiki/Okapi_BM25) |
 | Hybrid search + RRF | Fuse vector and keyword *rankings* with Σ 1/(60 + rank); no score calibration needed | `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval), [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) |
 | Correlation step | A separate agent sweeps the whole log once per batch; code merges its incidents into every report | `05-multi-agent/correlate.py`, `05-multi-agent/pipeline.py:60-66` | [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
@@ -100,14 +100,14 @@ flowchart LR
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
 | `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:156` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:63-66`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:59`, `04-langgraph/triage.py:109`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:59`, `04-langgraph/triage.py:109`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
-| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:52-61` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:54-63` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Eval-driven iteration | Eval → read a failing trace → fix at the layer that caused it (retrieval, tool description, prompt, eval) → rerun every case | STUDY.md §3.9, `05-multi-agent/eval.py` | [Evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
-| Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:39`, `05-multi-agent/eval.py:55-58` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
+| Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:41`, `05-multi-agent/eval.py:55-58` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 
 ## 3. Walkthrough by component
 
@@ -441,9 +441,9 @@ def search(self, query, k, min_score):
 - The `__main__` self-test pins the three queries that vector search alone got wrong, and checks that raw log lines still miss.
 
 The agent and the grounding check, `05-multi-agent/agent.py`:
-- `build_agent()` (`:63-66`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer. Its only middleware is prompt caching (see "Prompt caching" below). The pipeline graph (see "Pipeline graph" below) runs it once per alert, and `eval.py` runs that same graph, so the eval measures what the demo runs. The system prompt (`:24-39`) asks for ATT&CK IDs with source links, forbids recommending a response for now, limits mapping to the alert's own indicators (its IP, account or event) plus the steps that directly led to it or followed from it, treats a named host as where to look rather than the scope, maps nothing if the indicators aren't in the logs, reports only the alert's own activity (the sweep covers the rest of the log), sets one mapping rule (sudo to root by a compromised account = T1548.003), maps a failed attempt (a 404, a rejected password) as the attempt itself rather than its goal, allows a technique ID only if `search_mitre_attack` returned it (ruled-out techniques without a search are described in words), and ends the report with a `TECHNIQUES: …` line for scoring.
-- `grounding()` (`:52-61`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:69-81`) unit-tests this with handmade messages.
-- The old `run()`/`main()` are gone: running `agent.py` without flags now calls `pipeline.main()` (`:82-84`).
+- `build_agent()` (`:65-68`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer. Its only middleware is prompt caching (see "Prompt caching" below). The pipeline graph (see "Pipeline graph" below) runs it once per alert, and `eval.py` runs that same graph, so the eval measures what the demo runs. The system prompt (`:24-41`) asks for ATT&CK IDs with source links, forbids recommending a response for now, limits mapping to the alert's own indicators (its IP, account or event) plus the steps that directly led to it or followed from it, treats a named host as where to look rather than the scope, maps nothing if the indicators aren't in the logs, reports only the alert's own activity (the sweep covers the rest of the log), sets one mapping rule (sudo to root by a compromised account = T1548.003), maps a failed attempt (a 404, a rejected password) as the attempt itself rather than its goal, maps only attacker activity (a legitimate login or deployment is `TECHNIQUES: none`), allows a technique ID only if `search_mitre_attack` returned it (ruled-out techniques without a search are described in words), and ends the report with a `TECHNIQUES: …` line for scoring.
+- `grounding()` (`:54-63`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:71-83`) unit-tests this with handmade messages.
+- The old `run()`/`main()` are gone: running `agent.py` without flags now calls `pipeline.main()` (`:84-86`).
 
 **Why this way.**
 - **Agentic RAG vs a fixed retrieve-then-generate pipeline:** the agent first works out *what happened* with the log/IP tools, then searches with behaviour descriptions. A fixed pipeline would have to search on the raw alert text, which is exactly the "bad" query above.
@@ -599,7 +599,7 @@ builder.add_edge("triage", "merge"); builder.add_edge("sweep", "merge")         
 **Key code.**
 ```python
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
-create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCachingMiddleware()])   # agent.py:63-66, correlate.py:33-37
+create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCachingMiddleware()])   # agent.py:65-68, correlate.py:33-37
 ```
 The same middleware is the last entry in `02-create-agent/agent.py:100`, `03-MCP/agent.py:59` and the 04 web agent (`04-langgraph/triage.py:109`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
 
@@ -762,7 +762,7 @@ The two failures were the same open question: **what is "the activity the alert 
 
   Haiku did the scored job as well, at about **1/12 of the cost**. The difference is grounding discipline: it names techniques it never searched for ("not password spraying (T1110.003)", "no evidence of Valid Accounts (T1078)") in 18 of 70 reports. None of those reached a `TECHNIQUES:` line, so they're asides rather than wrong mappings, but they break the tool docstring's "search before naming any technique" rule. Options: use Haiku for iteration and confirm on Sonnet; tighten the prompt ("don't name techniques you didn't search for, even to rule them out") and re-measure Haiku; or score asides separately from citations in `grounding()`.
   The two runs don't share a cache: caches are per model, so Haiku's first calls wrote their own entries (161k write tokens vs Sonnet's 97k, also because Haiku took more steps).
-- **Haiku + "only write IDs you searched for"** (10 batches, 2026-12-16). The rule, at `agent.py:37-38`: write a technique ID only if `search_mitre_attack` returned it, including ruled-out ones; otherwise describe the behaviour in words.
+- **Haiku + "only write IDs you searched for"** (10 batches, 2026-12-16). The rule, at `agent.py:39-40`: write a technique ID only if `search_mitre_attack` returned it, including ruled-out ones; otherwise describe the behaviour in words.
 
   | | Haiku before | Haiku + rule |
   | --- | --- | --- |
@@ -782,6 +782,17 @@ The two failures were the same open question: **what is "the activity the alert 
   | Cost / wall time | ~$0.10 / 265 s | ~$0.10 / 245 s |
 
   The target is fixed: failed probes map to reconnaissance again. `ssh-bruteforce-failed` still maps T1110.001 10/10, because the wording keeps "password guessing" as the attempt itself. The one new miss shows how a rule's wording can be read: a benign-deploy report mapped T1078 "only to describe the login… not evidence of misuse". "Don't map valid account use unless the log shows it succeeded" can be read as "map it when the login succeeded". It's 1/10, so it could be noise. A next rule would say that only attacker activity is mapped, and a legitimate login is not a technique. The benign case exists to catch exactly this kind of over-mapping.
+- **Haiku + the attacker-only rule** (10 batches, 2026-12-16). The rule, at `agent.py:37-38`: map only attacker activity; a legitimate action (expected login, routine deployment) is not a technique, even when it succeeded and even just to describe it; if nothing malicious happened, `TECHNIQUES: none`. It names the exact excuse from the failing trace ("only to describe the login").
+
+  | Haiku 5.5, 10 batches | Start (no new rules) | + ID rule | + failed-attempt rule | + attacker-only rule | Sonnet 5.5 (no new rules) |
+  | --- | --- | --- | --- | --- | --- |
+  | Runs citing outside expected (of 70) | 0 | 4 | 1 | **0** | 0 |
+  | Runs with ungrounded IDs (of 70) | 18 | 7 | 7 | **2** (T1110 asides in web-probe) | 2 |
+  | All expected / flags / sweep | all 10/10 | all 10/10 | all 10/10 | all 10/10 | all 10/10 |
+  | Cost of the eval | ~$0.09 | ~$0.10 | ~$0.10 | **~$0.09** | ~$1.08 |
+
+  With three prompt rules, Haiku matches Sonnet's baseline on every check at about 1/12 of the cost. The SSH cases still map the attacker's successful login to T1078 10/10, so "attacker only" didn't suppress real Valid Accounts use. Each rule came from reading one failing trace, and each rerun exposed the next side effect (more searching → T1552.001; "unless it succeeded" → T1078 for the deploy login), until a run came back clean.
+  > NOTE: Sonnet has not been rerun with the three new rules. Before switching the default `MODEL` to Haiku, run one Sonnet eval to confirm the rules don't hurt it, and rerun Haiku a second time: 10 batches can't separate 0/70 from 1/70.
 - **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
@@ -891,6 +902,7 @@ flowchart TD
 | correlation step: sweep once per batch, code merge, triage reports only the alert | architecture | flags web-probe 7/10 → 10/10, misleading-sqli 3/10 → 10/10; mapping unchanged (all clean); sweep 10/10 stable |
 | "write an ID only if search returned it" (Haiku) | system prompt | Haiku ungrounded 18/70 → 7/70; **outside expected 0 → 4/70** (T1552.001 for a 404 `/.env` probe, T1021); more searches |
 | failed-attempt rule: map the attempt, not its goal (Haiku) | system prompt | outside expected 4/70 → 1/70; web-probe T1552.001 3/10 → 0/10; new: 1/10 benign-deploy maps T1078 (rule wording read as "map successful logins") |
+| attacker-only rule: legitimate actions are not techniques (Haiku) | system prompt | outside expected 1/70 → 0/70; ungrounded 7/70 → 2/70; Haiku now matches Sonnet's baseline at ~1/12 the cost |
 | pipeline as a LangGraph graph (`Send` fan-out, parallel sweep, merge node) | architecture (no behaviour change intended) | 3 batches before the API credit ran out: all clean, the same as before (a check that the refactor changed nothing) |
 
 **Example 6: a new check finds a new failure; check the measurement before blaming the agent (layer: undecided).**
@@ -1004,6 +1016,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Triage prompt: map only attacker activity; a legitimate login or deployment is `TECHNIQUES: none`, even just to describe it. Haiku 10 batches: every check clean (0/70 outside expected, 2/70 ungrounded), ~$0.09; matches Sonnet's baseline. Sonnet not rerun with the new rules | Closing a loophole by naming the model's own excuse; iterate on a cheap model, confirm on the production one | `05-multi-agent/agent.py`, `STUDY.md` | "Prompt: map only attacker activity; Haiku eval now clean" (see `git log`) |
 | 2026-12-16 | Triage prompt: failed attempts map to the attempt (scanning, password guessing), not the goal (credential access, valid accounts) unless it succeeded. Haiku 10 batches: outside expected 4/70 → 1/70, T1552.001 gone; one benign-deploy run mapped T1078 for the legitimate login | Mapping attempts vs outcomes; a rule's wording can license the opposite mistake | `05-multi-agent/agent.py`, `STUDY.md` | "Prompt: map failed attempts as the attempt, not the goal" (see `git log`) |
 | 2026-12-16 | Triage prompt: write a technique ID only if `search_mitre_attack` returned it, even to rule it out. Haiku 10 batches: ungrounded 18/70 → 7/70, but 4/70 now cite outside expected (T1552.001 for a failed `/.env` probe), because Haiku searches more and maps what it finds. Sonnet not rerun | A prompt fix changes behaviour, not just wording; the eval catches the side effect | `05-multi-agent/agent.py`, `STUDY.md` | "Prompt: name only searched techniques; Haiku rerun shows a mapping regression" (see `git log`) |
 | 2026-12-16 | `eval.py`: `usage()` splits tokens into uncached input / cache read / cache write / output and prints whole-run totals with model and wall time (reads cache writes from LangChain's per-TTL keys). Live results: caching ~halves Sonnet's eval cost (~$1.08 vs ~$2.08); Haiku 5.5 matches Sonnet on every scored check at ~$0.09 but names unsearched techniques in 18/70 reports | Pricing an agent run by token class; model choice measured by the eval, not guessed | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: price a run by token class; compare Sonnet 5.5 and Haiku 5.5" (see `git log`) |
@@ -1322,6 +1335,12 @@ To rule things out without breaking the rule, Haiku searched more (1.3 → 2.3 s
 <details><summary>Answer</summary>
 
 "Unless it succeeded" can be read in reverse: the deploy login *did* succeed, so the model mapped Valid Accounts "only to describe the login". The rule spoke about attempts vs outcomes but never said that mapping is for attacker activity only. A rule fixes the case it names and can license the opposite mistake elsewhere; the benign case in the eval is there to catch that over-mapping.
+</details>
+
+46. Three prompt rules brought Haiku to the same scores as Sonnet. Before making Haiku the default, what two runs are still missing, and why?
+<details><summary>Answer</summary>
+
+A Sonnet eval with the three new rules, because they were tuned only on Haiku and could change Sonnet's behaviour (each rule here caused a side effect somewhere). And a second Haiku eval, because 10 batches is one sample: 0/70 vs 1/70 citing outside expected is within noise, and the last rule was written after seeing a single failing run.
 </details>
 
 ## 7. Ideas for the product version

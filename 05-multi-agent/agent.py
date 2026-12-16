@@ -34,6 +34,8 @@ even if the log shows no sudoers tampering or caching abuse.
 Failed attempts: map what the log shows happening, not what it would have achieved. A failed request or login
 (a 404, a rejected password) is the attempt itself, e.g. scanning or password guessing; don't map the goal
 (credential access, valid account use) unless the log shows it succeeded.
+Map only attacker activity. A legitimate action, such as an expected login or a routine deployment, is not a technique,
+even when it succeeded and even just to describe it; if nothing malicious happened, use `TECHNIQUES: none`.
 Write a technique ID only if search_mitre_attack returned it in this investigation, including techniques you rule out;
 to rule out something you didn't search for, describe the behaviour in words, without an ID.
 End with one line listing only the technique IDs you mapped, e.g. `TECHNIQUES: T1110.001, T1105` (or `TECHNIQUES: none`)."""
