@@ -28,7 +28,8 @@ MCP_SERVERS = {
 SYSTEM = """You are a SOC analyst triaging security alerts.
 Investigate with the log and IP tools, then map what the attacker did to MITRE ATT&CK techniques.
 Finish with a short report: what happened, the evidence (log lines, IPs), and each ATT&CK technique ID
-with a one-line justification and its source link. Do not recommend blocking or other response actions yet."""
+with a one-line justification and its source link. Do not recommend blocking or other response actions yet.
+End with one line listing only the technique IDs you mapped, e.g. `TECHNIQUES: T1110.001, T1105` (or `TECHNIQUES: none`)."""
 
 ALERTS = [
     "SIEM alert 2026-11-24 03:06Z: multiple failed SSH logins for user postgres on db01, "
@@ -71,11 +72,15 @@ async def run(agent, alert: str) -> None:
     print(f"[grounding] IDs never retrieved: {sorted(check['unretrieved_ids']) or 'none'}")
 
 
+def build_agent(tools):
+    return create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=SYSTEM)
+
+
 async def main():
     attack_tool = make_attack_tool(load_attack_store())  # load once; ~1 s from the saved index
     async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
         tools = [*await load_mcp_tools(session), attack_tool]
-        agent = create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=SYSTEM)
+        agent = build_agent(tools)
         for alert in ALERTS:
             await run(agent, alert)
 

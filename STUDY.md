@@ -13,6 +13,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 04-langgraph/triage.py`: runs the 3 sample alerts, each in its own thread, and prompts for approval
   - `uv run python 04-langgraph/history.py <thread_id>` and `fork.py <thread_id> <step> <as_node> '<json>'`
   - `uv run python 05-multi-agent/attack.py`: builds or loads the ATT&CK index and checks retrieval quality. `tools.py` and `embeddings.py` self-test the same way. `agent.py` runs the RAG agent (`agent.py --selfcheck` tests only the grounding check)
+  - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running each alert N times and printing citation frequencies (about 50 s for 10 runs). `--selfcheck` tests only the scoring
 - **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock`: langchain 1.5.2, langchain-core 1.8.4, langgraph 1.2.24, langchain-anthropic 1.7.12, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.16.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-sonnet-5-5`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
 
 ```mermaid
@@ -35,6 +36,7 @@ flowchart LR
     MCP --> Data[03-MCP/data<br/>sample.log, ip_intel.json, runbook.md]
     Graph -->|assess reads| Data
 
+    Eval([05 eval.py<br/>N runs per alert]) --> RAG
     RAG --> Search[search_mitre_attack tool]
     Search --> Hyb[HybridSearch<br/>RRF + ID/name lookup]
     Hyb --> VS[(InMemoryVectorStore<br/>attack-index-20.1.json)]
@@ -87,7 +89,9 @@ flowchart LR
 | Hybrid search + RRF | Fuse vector and keyword *rankings* with Σ 1/(60 + rank); no score calibration needed | `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval), [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
-| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:44-53` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:45-54` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:32`, `05-multi-agent/eval.py:26-29` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 
 ## 3. Walkthrough by component
 
@@ -419,9 +423,9 @@ def search(self, query, k, min_score):
 - The `__main__` self-test pins the three queries that vector search alone got wrong, and checks that raw log lines still miss.
 
 The agent and the grounding check, `05-multi-agent/agent.py`:
-- `main()` (`:74-80`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. The system prompt (`:28-31`) asks for ATT&CK IDs with source links and forbids recommending a response for now.
-- `grounding()` (`:44-53`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:84-95`) unit-tests this with handmade messages.
-- `run()` (`:55-71`) streams with `stream_mode="updates"` and prints each tool call and the first line of its result.
+- `build_agent()` (`:75-76`) and `main()` (`:79-85`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. `eval.py` uses the same `build_agent`, so it measures the same agent. The system prompt (`:28-32`) asks for ATT&CK IDs with source links, forbids recommending a response for now, and ends the report with a `TECHNIQUES: …` line for scoring.
+- `grounding()` (`:45-54`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:89-100`) unit-tests this with handmade messages.
+- `run()` (`:56-72`) streams with `stream_mode="updates"` and prints each tool call and the first line of its result.
 
 **Why this way.**
 - **Agentic RAG vs a fixed retrieve-then-generate pipeline:** the agent first works out *what happened* with the log/IP tools, then searches with behaviour descriptions. A fixed pipeline would have to search on the raw alert text, which is exactly the "bad" query above.
@@ -449,6 +453,51 @@ The agent and the grounding check, `05-multi-agent/agent.py`:
 - Scores depend on the embedding model; changing the model invalidates both the index file and the threshold.
 - Bump `ATTACK_VERSION` deliberately: it changes the corpus and the index file name.
 - `05-multi-agent/data/` and `.fastembed_cache/` are gitignored, so the first run downloads about 50 MB of STIX data and the model.
+
+#### Multi-run eval (`05-multi-agent/eval.py`)
+
+**Purpose.** One run is one sample: the web report cited T1595.002 in one run and not the next. The eval runs each alert N times and reports *rates*, so a prompt or retrieval change can be judged by numbers rather than by one lucky or unlucky run.
+
+**Key code.**
+```python
+EXPECTED = [{"T1110", "T1078", "T1105", "T1548"}, {"T1595"}]   # :17-21, per alert, judgment calls
+
+def cited(report):           # :26-29  IDs on the last `TECHNIQUES:` line, None if missing
+def families_found(ids, expected):   # :32-33  T1110.001 counts for T1110
+
+async def one_run(agent, alerts, alert, run, sem):   # :62-79
+    async with sem:
+        result = await agent.ainvoke({...}, config={"tags": ["eval"], "metadata": {"alert": alert, "run": run}})
+    return {"cited": cited(...), "ungrounded": ..., "searches": ..., "tokens": ...}
+
+results = await asyncio.gather(*jobs, return_exceptions=True)   # :82-97
+```
+Per alert it prints how often each technique was cited (flagged if expected), how often each expected family was found, how many runs found *all* of them, runs with ungrounded IDs/links, and the average number of searches and tokens.
+
+- **Scoring needs a machine-readable answer.** Reports mention rejected techniques ("I did not map T1083"), so pulling every ID out of the prose would overcount. The prompt asks for a final `TECHNIQUES:` line; a run without one counts as a format failure, not as zero citations.
+- **Expected = technique *families*:** citing T1595.002 or T1595.003 both count as finding T1595. Which sub-technique is right is a judgment call, and the per-ID counts still show the spread.
+- **Concurrency:** an `asyncio.Semaphore(3)` limits runs in flight. All runs share one MCP stdio session, which handles concurrent requests because JSON-RPC matches responses to requests by id. `return_exceptions=True` keeps one failed run (say, a rate limit) from sinking the others.
+- **Traces:** each run is tagged `eval` with `alert`/`run` metadata, so you can filter the eval's traces in LangSmith and open the worst run.
+
+**First results** (5 runs per alert, 2026-12-16):
+
+| Alert | All expected found | Per-ID citations | Ungrounded | Avg searches / tokens |
+| --- | --- | --- | --- | --- |
+| SSH | 4/5 | T1078, T1105, T1110.001: 5/5; T1548.003: 4/5 | 0/5 | 4.0 / ~10.9k |
+| Web | 5/5 (T1595 family) | T1595.002: 4/5; T1595.003: 3/5 | 2/5 (T1110 mentioned, not searched) | 1.8 / ~12.0k |
+
+**Why this way.** A plain script with a hand-written expected set is the smallest eval that answers "did this change help?". It reuses `build_agent` and `grounding` from `agent.py`.
+
+**Alternatives.**
+- A LangSmith dataset + `evaluate()` with these checks as evaluators: results stored and compared across experiments in the UI. That's the natural next step once there are more alerts.
+- `create_agent(response_format=...)` for a structured citation list instead of a text line. It's more robust, but it changes the agent you're measuring.
+- An LLM-as-judge evaluator for the quality of each justification, which counting IDs can't measure.
+
+**Gotchas.**
+- 5 runs is small. A 4/5 vs 5/5 difference is within noise; use 10 to 20 runs before trusting a small change.
+- `EXPECTED` is your opinion encoded as a test. A "miss" may mean the expected set is wrong.
+- Token totals add up every model call's input. Long agent loops resend the whole conversation each step, so tokens grow faster than the number of searches.
+- "Ungrounded" counts *mentions* too ("the brute force (T1110) is separate"). The web alert's 2/5 is the agent naming T1110 in an aside without searching for it, not a wrong citation.
 
 ## 4. One request, end to end
 
@@ -530,6 +579,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Multi-run eval `eval.py`: N runs per alert, citation frequencies vs expected technique families, grounding failures, searches and tokens. The agent prompt ends the report with a `TECHNIQUES:` line; `build_agent()` is shared. First results: SSH 4/5 runs find all expected, web 5/5 | Evaluating a nondeterministic agent by rates; machine-readable output for scoring | `05-multi-agent/eval.py` (new), `05-multi-agent/agent.py`, `STUDY.md` | "Add multi-run eval for the RAG agent" (see `git log`) |
 | 2026-12-16 | `search_mitre_attack` docstring: drop only network protocol names; keep mechanism names that are ATT&CK terms (sudo, cron, PowerShell). Rerun: the sudo query uses "sudo" and gets T1548.003 first; grounding clean | Query rules must suit the retrieval method: with BM25 in the mix, keywords help | `05-multi-agent/tools.py`, `STUDY.md` | "Keep ATT&CK mechanism names in search queries" (see `git log`) |
 | 2026-12-16 | Hybrid search for `search_mitre_attack`: BM25 by hand + vector ranks fused with RRF, cosine floor kept, exact ID/name lookup. Sudo now ranks T1548.003 first; "valid accounts" and "T1078" return T1078 | BM25; hybrid retrieval; reciprocal rank fusion; exact lookup beside fuzzy search | `05-multi-agent/hybrid.py` (new), `05-multi-agent/tools.py`, `STUDY.md` | "Add hybrid search (vector + BM25, RRF) with exact ID/name lookup" (see `git log`) |
 | 2026-12-16 | `search_mitre_attack` docstring: leave protocol/product names out of queries, search before naming a technique. Added a T1078 retrieval check to `attack.py`. A rerun maps the SSH login to T1078 instead of T1021.004, with a clean grounding check | Query phrasing steers dense retrieval; the tool description is the retrieval prompt; retrieval regression tests | `05-multi-agent/tools.py`, `05-multi-agent/attack.py`, `STUDY.md` | "Steer ATT&CK queries away from protocol names; add T1078 retrieval check" (see `git log`) |
@@ -713,6 +763,18 @@ BM25 scores term frequency and rarity, not whether the words form a technique's 
 <details><summary>Answer</summary>
 
 "SSH" names a transport, and in the vector space it pulls results toward T1021.004 (SSH, lateral movement) even when the behaviour is a login with valid credentials. "sudo" is the mechanism *and* a technique name (T1548.003), so it's the best keyword BM25 can match. Dropping it sent the search to T1651.
+</details>
+
+26. Why does `eval.py` score the final `TECHNIQUES:` line rather than every technique ID in the report?
+<details><summary>Answer</summary>
+
+Reports also name techniques they *rejected* ("I did not map T1083…"), so pulling all IDs from the prose counts rejections as citations. A dedicated line separates what was mapped from what was discussed. A missing line is counted as a format failure rather than silently scored as zero.
+</details>
+
+27. The SSH alert found all expected families in 4/5 runs before a change and 5/5 after. Is that evidence the change helped?
+<details><summary>Answer</summary>
+
+No. With 5 runs, one run either way is within noise. Use more runs (10–20), look at *which* technique was missing in the failing run and why (open its trace via the `eval` tag), and check that the expected set itself is right.
 </details>
 
 ## 7. Ideas for the product version
