@@ -195,7 +195,7 @@ TOOLS = [
 @traceable(name="raw_agent")
 def run(question: str) -> str:
     messages = [{"role": "user", "content": question}]
-    total_in = total_out = 0
+    total_in = total_out = cached = 0
 
     for step in range(1, MAX_STEPS + 1):
         if step == MAX_STEPS:
@@ -206,13 +206,16 @@ def run(question: str) -> str:
         resp = client.messages.create(
             model=MODEL, max_tokens=2048, system=SYSTEM, tools=TOOLS,
             messages=messages, tool_choice=tool_choice,
+            # auto-caching: marks the last block, so the next step reads tools + system + history so far from cache
+            cache_control={"type": "ephemeral"},
         )
-        total_in += resp.usage.input_tokens
+        total_in += resp.usage.input_tokens  # raw API: uncached input only; cache reads are counted separately
         total_out += resp.usage.output_tokens
+        cached += resp.usage.cache_read_input_tokens or 0
         messages.append({"role": "assistant", "content": resp.content})
 
         if resp.stop_reason != "tool_use":
-            print(f"[{step} steps, {total_in} in / {total_out} out tokens]", file=sys.stderr)
+            print(f"[{step} steps, {total_in} in / {cached} cache read / {total_out} out tokens]", file=sys.stderr)
             return "".join(b.text for b in resp.content if b.type == "text")
 
         results = []
@@ -225,7 +228,7 @@ def run(question: str) -> str:
             except Exception as e:  # errors go back to the model so it can recover
                 output, is_error = f"Error: {e}", True
             if block.name == "submit_report" and not is_error:
-                print(f"[{step} steps, {total_in} in / {total_out} out tokens]", file=sys.stderr)
+                print(f"[{step} steps, {total_in} in / {cached} cache read / {total_out} out tokens]", file=sys.stderr)
                 return output
             results.append({
                 "type": "tool_result", "tool_use_id": block.id,
