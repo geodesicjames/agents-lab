@@ -31,6 +31,8 @@ If the alert's indicators don't appear in the logs, say so and map nothing.
 Report only the alert's own activity: a separate correlation sweep covers the rest of the log.
 Mapping rule: a compromised account using sudo to run commands as root counts as T1548.003 (Sudo and Sudo Caching),
 even if the log shows no sudoers tampering or caching abuse.
+Write a technique ID only if search_mitre_attack returned it in this investigation, including techniques you rule out;
+to rule out something you didn't search for, describe the behaviour in words, without an ID.
 End with one line listing only the technique IDs you mapped, e.g. `TECHNIQUES: T1110.001, T1105` (or `TECHNIQUES: none`)."""
 
 ALERTS = [
