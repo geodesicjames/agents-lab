@@ -20,10 +20,12 @@ def make_attack_tool(store: InMemoryVectorStore) -> BaseTool:
         Write the query as attacker behaviour in ATT&CK terms, not as raw log lines:
           good: "brute force password guessing against SSH accounts"
           bad:  "sshd Failed password for root from 203.0.113.45"
-        Describe the behaviour without protocol or product names, which pull results toward
+        Leave out network protocol names (SSH, RDP, HTTP), which pull results toward
         protocol-specific techniques:
           good: "adversary logs in with a legitimate account using obtained credentials"
           bad:  "use of valid accounts to log in remotely over SSH"
+        Keep mechanism names that are ATT&CK terms themselves (sudo, cron, PowerShell):
+          good: "adversary runs commands as root via sudo"
         Search once per distinct behaviour. If nothing comes back, or the results don't fit,
         rephrase with different ATT&CK wording before concluding there is no match.
         Search for any technique before naming it in your answer, even one you think fits.

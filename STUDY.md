@@ -399,7 +399,7 @@ def make_attack_tool(store) -> BaseTool:
 - The docstring is the retrieval prompt. It says *when* to use the tool (to name the technique, not to decide the response), *how* to phrase the query (ATT&CK vocabulary, not raw log lines), and what to do on a miss (rephrase).
 - The **score threshold** turns "the closest 3 vectors, however bad" into an honest "no match", with a hint on how to retry.
 - Each result includes `Source: <url>` so the agent can cite it.
-- The docstring also says to **leave protocol and product names out of queries** and to **search before naming any technique**, and that an ID or exact name can be searched to check a technique. These came from real runs (see gotchas).
+- The docstring also says to **leave network protocol names out of queries, but keep ATT&CK mechanism names like sudo**, and to **search before naming any technique**, and that an ID or exact name can be searched to check a technique. These came from real runs (see gotchas).
 
 Hybrid search, `05-multi-agent/hybrid.py`:
 ```python
@@ -444,7 +444,7 @@ The agent and the grounding check, `05-multi-agent/agent.py`:
 - **The top hit can be wrong while the right one is second.** Sudo queries rank T1548.004 (Elevated Execution with Prompt, a macOS technique) above T1548.003 (Sudo and Sudo Caching). The agent picked .003 because the tool returns 3 hits, not 1. Returning only the top hit would have produced a wrong citation. The same happened with web probing: T1189 (Drive-by Compromise) and T1083 (File and Directory Discovery) came first, and the agent rephrased past them.
 - **BM25 alone doesn't fix short keyword queries.** "valid accounts" appears in dozens of technique descriptions, so BM25 ranks T1087 (Account Discovery) first. Only the exact-name lookup returns T1078. Plain keyword search is not exact-match search.
 - **Hybrid fixes ranking, not off-topic results.** For the sudo query, fusion puts T1548.003 above the macOS T1548.004, because BM25 strongly matches "sudo". For "probes victim web infrastructure…", both rankings were off-target and fusion couldn't help; the agent still has to rephrase.
-- **Docstring advice can conflict with the search engine.** "No product names" led the agent to search for sudo without the word "sudo" and get T1651 (Cloud Administration Command). It recovered with an ID lookup, `"T1548.003"`, taken from its own memory but verified by the tool, which the grounding check counts as retrieved. A sharper rule: drop *transport protocol* names (SSH, RDP, HTTP) but keep mechanism names that are themselves ATT&CK terms (sudo, cron, PowerShell).
+- **Docstring advice can conflict with the search engine.** An earlier "no protocol or product names" rule led the agent to search for sudo without the word "sudo" and get T1651 (Cloud Administration Command). It recovered with an ID lookup taken from its own memory. The rule now drops only *network protocol* names (SSH, RDP, HTTP) and keeps mechanism names that are ATT&CK terms themselves (sudo, cron, PowerShell). On the rerun the agent searched "adversary runs commands as root via sudo" and got T1548.003 first. Keep the query rules and the retrieval method in step.
 - `MIN_SCORE = 0.68` was tuned on about six queries; see the `shortcut:` comment at `tools.py:6`. Re-check it against real agent queries in LangSmith.
 - Scores depend on the embedding model; changing the model invalidates both the index file and the threshold.
 - Bump `ATTACK_VERSION` deliberately: it changes the corpus and the index file name.
@@ -530,6 +530,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | `search_mitre_attack` docstring: drop only network protocol names; keep mechanism names that are ATT&CK terms (sudo, cron, PowerShell). Rerun: the sudo query uses "sudo" and gets T1548.003 first; grounding clean | Query rules must suit the retrieval method: with BM25 in the mix, keywords help | `05-multi-agent/tools.py`, `STUDY.md` | "Keep ATT&CK mechanism names in search queries" (see `git log`) |
 | 2026-12-16 | Hybrid search for `search_mitre_attack`: BM25 by hand + vector ranks fused with RRF, cosine floor kept, exact ID/name lookup. Sudo now ranks T1548.003 first; "valid accounts" and "T1078" return T1078 | BM25; hybrid retrieval; reciprocal rank fusion; exact lookup beside fuzzy search | `05-multi-agent/hybrid.py` (new), `05-multi-agent/tools.py`, `STUDY.md` | "Add hybrid search (vector + BM25, RRF) with exact ID/name lookup" (see `git log`) |
 | 2026-12-16 | `search_mitre_attack` docstring: leave protocol/product names out of queries, search before naming a technique. Added a T1078 retrieval check to `attack.py`. A rerun maps the SSH login to T1078 instead of T1021.004, with a clean grounding check | Query phrasing steers dense retrieval; the tool description is the retrieval prompt; retrieval regression tests | `05-multi-agent/tools.py`, `05-multi-agent/attack.py`, `STUDY.md` | "Steer ATT&CK queries away from protocol names; add T1078 retrieval check" (see `git log`) |
 | 2026-12-16 | Added the Week 5 RAG agent: ops-mcp tools + `search_mitre_attack` in one `create_agent`, plus a grounding check on cited technique IDs/links (`--selfcheck`) | Agentic RAG; checking that citations come from retrieval | `05-multi-agent/agent.py` | "Add Week 5 RAG agent with ATT&CK grounding check" (see `git log`) |
@@ -706,6 +707,12 @@ Cosine scores (about 0.5–0.8) and BM25 scores (unbounded, query-dependent) are
 <details><summary>Answer</summary>
 
 BM25 scores term frequency and rarity, not whether the words form a technique's name. "valid" and "accounts" appear in many techniques' descriptions (lots of them cite Valid Accounts), so T1087 (Account Discovery) outscores T1078. Matching a name exactly takes an exact lookup, or a boosted name field.
+</details>
+
+25. Why does the tool tell the agent to drop "SSH" from queries but keep "sudo"?
+<details><summary>Answer</summary>
+
+"SSH" names a transport, and in the vector space it pulls results toward T1021.004 (SSH, lateral movement) even when the behaviour is a login with valid credentials. "sudo" is the mechanism *and* a technique name (T1548.003), so it's the best keyword BM25 can match. Dropping it sent the search to T1651.
 </details>
 
 ## 7. Ideas for the product version
