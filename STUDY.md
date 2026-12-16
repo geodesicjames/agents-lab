@@ -2,7 +2,7 @@
 
 A detailed guide to this whole project, kept up to date by Claude Code with every change (rules in CLAUDE.md). Read top to bottom for the big picture, or jump to a component.
 
-> NOTE: Sections 1–4 and 6 were filled from the code as of commit `e811e45` plus the uncommitted `05-multi-agent/agent.py`. Doc links point to the LangChain/LangGraph 1.x docs at docs.langchain.com and were not checked one by one: if a link 404s, search the page title there.
+> NOTE: Sections 1–4 and 6 were filled from the code as of commit `e811e45` plus `05-multi-agent/agent.py`. Doc links point to the LangChain/LangGraph 1.x docs at docs.langchain.com and were not checked one by one: if a link 404s, search the page title there.
 
 ## 1. Big picture
 
@@ -418,7 +418,6 @@ The agent and the grounding check, `05-multi-agent/agent.py`:
 - Scores depend on the embedding model; changing the model invalidates both the index file and the threshold.
 - Bump `ATTACK_VERSION` deliberately: it changes the corpus and the index file name.
 - `05-multi-agent/data/` and `.fastembed_cache/` are gitignored, so the first run downloads about 50 MB of STIX data and the model.
-> NOTE: `05-multi-agent/agent.py` is not committed yet.
 
 ## 4. One request, end to end
 
@@ -500,6 +499,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Added the Week 5 RAG agent: ops-mcp tools + `search_mitre_attack` in one `create_agent`, plus a grounding check on cited technique IDs/links (`--selfcheck`) | Agentic RAG; checking that citations come from retrieval | `05-multi-agent/agent.py` | "Add Week 5 RAG agent with ATT&CK grounding check" (see `git log`) |
 | 2026-12-16 | Removed the stray `02-create-agent/data` uv package (it depended on `deepagents`) and the Windows `:Zone.Identifier` files; `uv.lock` re-locked | Housekeeping: a data folder shouldn't be a package | `pyproject.toml`, `uv.lock`, `02-create-agent/data/` | "Remove stray uv package from 02-create-agent/data" (see `git log`) |
 | 2026-12-16 | Fixed Week 1–2 bugs. 01: one model call per step, `submit_report` checked after the tool runs, string-only tool results, fixed the failed-login summary. 02: removed the unused client and `submit_report` from the prompt, `MODEL` default, HITL `interrupt_on` names a real tool, `edit` fails closed | Tool-result contract; final-answer tool; HITL needs one decision per action request; the prompt must match the tools | `01-raw-loop/agent.py`, `02-create-agent/agent.py`, `STUDY.md` | "Fix Week 1–2 agent bugs" (see `git log`) |
 

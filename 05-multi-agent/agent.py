@@ -1,0 +1,97 @@
+"""Week 5 step 1: one agent with ops-mcp tools + ATT&CK retrieval, to watch how it uses search."""
+import asyncio
+import os
+import sys
+from pathlib import Path
+import re
+
+from dotenv import load_dotenv
+from langchain.agents import create_agent
+from langchain.chat_models import init_chat_model
+from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_mcp_adapters.tools import load_mcp_tools
+
+from attack import load_attack_store
+from tools import make_attack_tool
+
+load_dotenv(Path(__file__).parent.parent / ".env")
+MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
+
+MCP_SERVERS = {
+    "ops": {
+        "transport": "stdio",
+        "command": sys.executable,
+        "args": [str(Path(__file__).parent.parent / "03-MCP" / "server.py")],
+    },
+}
+
+SYSTEM = """You are a SOC analyst triaging security alerts.
+Investigate with the log and IP tools, then map what the attacker did to MITRE ATT&CK techniques.
+Finish with a short report: what happened, the evidence (log lines, IPs), and each ATT&CK technique ID
+with a one-line justification and its source link. Do not recommend blocking or other response actions yet."""
+
+ALERTS = [
+    "SIEM alert 2026-11-24 03:06Z: multiple failed SSH logins for user postgres on db01, "
+    "followed by a successful login from the same source. Please investigate.",
+    "WAF alert 2026-11-24 08:30Z: host web01 received requests for /wp-login.php and /.env "
+    "from a single external IP. Please investigate.",
+]
+
+TECHNIQUE_ID = re.compile(r"\bT\d{4}(?:\.\d{3})?\b")
+TECHNIQUE_URL = re.compile(r"https://attack\.mitre\.org/techniques/T\d{4}(?:/\d{3})?/")
+
+
+def grounding(messages: list) -> dict[str, set[str]]:
+    """Compare what the final report cites against what search_mitre_attack actually returned."""
+    retrieved = " ".join(m.text for m in messages if m.type == "tool" and m.name == "search_mitre_attack")
+    report = messages[-1].text
+    return {
+        # a source link the tool never returned: the model presented memory as a lookup
+        "unsourced_links": set(TECHNIQUE_URL.findall(report)) - set(TECHNIQUE_URL.findall(retrieved)),
+        # any ID never retrieved, including ones only mentioned (e.g. "considered and left out")
+        "unretrieved_ids": set(TECHNIQUE_ID.findall(report)) - set(TECHNIQUE_ID.findall(retrieved)),
+    }
+
+async def run(agent, alert: str) -> None:
+    print(f"\n=== {alert[:70]}…")
+    messages = []
+    async for update in agent.astream({"messages": [{"role": "user", "content": alert}]}, stream_mode="updates"):
+        for node, data in update.items():
+            for msg in data.get("messages", []):
+                messages.append(msg)
+                for call in getattr(msg, "tool_calls", []):
+                    print(f"  → {call['name']}({call['args']})")
+                if msg.type == "tool":
+                    first = msg.text.splitlines()[0] if msg.text else ""
+                    print(f"  ← {msg.name}: {first[:90]}")
+                elif node == "model" and not getattr(msg, "tool_calls", None):
+                    print("\n" + msg.text)
+    check = grounding(messages)
+    print(f"\n[grounding] unsourced links: {sorted(check['unsourced_links']) or 'none'}")
+    print(f"[grounding] IDs never retrieved: {sorted(check['unretrieved_ids']) or 'none'}")
+
+
+async def main():
+    attack_tool = make_attack_tool(load_attack_store())  # load once; ~1 s from the saved index
+    async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
+        tools = [*await load_mcp_tools(session), attack_tool]
+        agent = create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=SYSTEM)
+        for alert in ALERTS:
+            await run(agent, alert)
+
+
+if __name__ == "__main__":
+    if "--selfcheck" in sys.argv:
+        from langchain_core.messages import AIMessage, ToolMessage
+        msgs = [
+            ToolMessage("T1110.001 Password Guessing\nSource: https://attack.mitre.org/techniques/T1110/001/",
+                        name="search_mitre_attack", tool_call_id="1"),
+            AIMessage("T1110.001 https://attack.mitre.org/techniques/T1110/001/ and "
+                      "T1078 https://attack.mitre.org/techniques/T1078/; left out T1190"),
+        ]
+        got = grounding(msgs)
+        assert got["unsourced_links"] == {"https://attack.mitre.org/techniques/T1078/"}, got
+        assert got["unretrieved_ids"] == {"T1078", "T1190"}, got
+        print("ok")
+    else:
+        asyncio.run(main())
