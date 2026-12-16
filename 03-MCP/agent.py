@@ -7,6 +7,7 @@ from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddleware, SummarizationMiddleware
 from langgraph.types import Command
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 import asyncio
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -54,7 +55,8 @@ def build_agent(mcp_tools):
                 MODEL,
                 trigger=[("messages", 10), ("tokens",10000)],
                 keep=("messages", 4),
-            )
+            ),
+            AnthropicPromptCachingMiddleware(),  # each step resends tools + system + history: read them from cache
 
         ],
         checkpointer=InMemorySaver(),

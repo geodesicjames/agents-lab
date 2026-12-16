@@ -14,6 +14,7 @@ from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddleware, SummarizationMiddleware
 from langgraph.types import Command
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 from dotenv import load_dotenv
 
@@ -95,7 +96,8 @@ agent = create_agent(
             MODEL,
             trigger=[("messages", 10), ("tokens",2000)],
             keep=("messages", 4),
-        )
+        ),
+        AnthropicPromptCachingMiddleware(),  # each step resends tools + system + history: read them from cache
 
     ],
     checkpointer=InMemorySaver(),

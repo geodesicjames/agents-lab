@@ -16,6 +16,7 @@ import uuid
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import ToolRetryMiddleware
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.graph import StateGraph, START, END
 from langchain.chat_models import init_chat_model
@@ -105,6 +106,7 @@ def build_web_agent(mcp_tools):
         system_prompt=WEB_SYSTEM,
         middleware=[
             ToolRetryMiddleware(max_retries=2, tools=["lookup_ip"], on_failure="continue"),
+            AnthropicPromptCachingMiddleware(),  # classify/assess are single short calls: nothing to reuse, so not cached
         ],
     )
 
