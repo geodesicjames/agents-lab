@@ -13,7 +13,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 04-langgraph/triage.py`: runs the 3 sample alerts, each in its own thread, and prompts for approval
   - `uv run python 04-langgraph/history.py <thread_id>` and `fork.py <thread_id> <step> <as_node> '<json>'`
   - `uv run python 05-multi-agent/attack.py`: builds or loads the ATT&CK index and checks retrieval quality. `tools.py` and `embeddings.py` self-test the same way. `agent.py` runs the RAG agent (`agent.py --selfcheck` tests only the grounding check)
-- **Tech stack:** Python 3.13, uv (workspace, `uv run`). Locked versions from `uv.lock`: langchain 1.5.2, langchain-core 1.8.4, langgraph 1.2.24, langchain-anthropic 1.7.12, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.16.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-sonnet-5-5`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
+- **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock`: langchain 1.5.2, langchain-core 1.8.4, langgraph 1.2.24, langchain-anthropic 1.7.12, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.16.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-sonnet-5-5`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
 
 ```mermaid
 flowchart LR
@@ -176,7 +176,6 @@ while result.interrupts:
 - **One decision per action request.** The resume loop must append a decision for every `action_requests` entry, or the middleware rejects the resume. Anything other than approve/reject is currently treated as a reject, to fail closed (`:111-123`). Writing the real `edit` (`{"type": "edit", "edited_action": {"name": ..., "args": {...}}}`) is left as an exercise.
 - **The prompt must match the tools.** `SYSTEM` used to say "call submit_report", a tool this agent doesn't have. Prompts copied from Week 1 can point at tools that no longer exist.
 - **Summarization can erase evidence.** In a test run the 2,000-token trigger fired mid-investigation, and the summary claimed no logs had been examined. The agent recovered because the tool messages stayed in the kept window, but a summary like that is a silent failure. Raise the trigger, or summarize only conversations that run longer.
-> NOTE: `02-create-agent/data/` is also a uv workspace member, with its own `pyproject.toml` that depends on `deepagents`, and it has Windows `:Zone.Identifier` files. This looks accidental.
 
 ### 3.4 ops-mcp server (`03-MCP/`)
 
@@ -501,6 +500,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Removed the stray `02-create-agent/data` uv package (it depended on `deepagents`) and the Windows `:Zone.Identifier` files; `uv.lock` re-locked | Housekeeping: a data folder shouldn't be a package | `pyproject.toml`, `uv.lock`, `02-create-agent/data/` | "Remove stray uv package from 02-create-agent/data" (see `git log`) |
 | 2026-12-16 | Fixed Week 1–2 bugs. 01: one model call per step, `submit_report` checked after the tool runs, string-only tool results, fixed the failed-login summary. 02: removed the unused client and `submit_report` from the prompt, `MODEL` default, HITL `interrupt_on` names a real tool, `edit` fails closed | Tool-result contract; final-answer tool; HITL needs one decision per action request; the prompt must match the tools | `01-raw-loop/agent.py`, `02-create-agent/agent.py`, `STUDY.md` | "Fix Week 1–2 agent bugs" (see `git log`) |
 
 ## 6. Test yourself
