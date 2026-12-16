@@ -6,7 +6,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
 
 ## 1. Big picture
 
-- **What it does:** A security-alert triage assistant, built up one layer per week of the learning plan. The domain is fixed throughout: one sample auth/nginx log (`sample.log`), a small threat-intel file (`ip_intel.json`) and a three-rule SSH runbook (`runbook.md`). Week 1 investigates that log with a hand-written tool loop against the Anthropic SDK. Week 2 rebuilds it with LangChain's `create_agent` plus middleware (human approval, retries, summarization). Week 3 moves the log/IP tools into **ops-mcp**, a FastMCP server, and loads them into an agent over stdio via `langchain-mcp-adapters`. Week 4 replaces the free-form agent with an explicit **LangGraph triage graph**: classify the alert → investigate (fixed tool calls for SSH, a nested `create_agent` for web, nothing for benign) → assess against the runbook with structured output → validate the IPs in code → pause for human approval → block → report. State is checkpointed in Postgres, so threads can be inspected (`history.py`) and forked (`fork.py`). Week 5 (in progress) adds **agentic RAG**: MITRE ATT&CK techniques embedded locally into an in-memory vector store and exposed as a `search_mitre_attack` tool that an agent calls on demand. The planned supervisor with researcher and writer subagents doesn't exist yet.
+- **What it does:** A security-alert triage assistant, built up one layer per week of the learning plan. The domain is fixed throughout: one sample auth/nginx log (`sample.log`), a small threat-intel file (`ip_intel.json`) and a three-rule SSH runbook (`runbook.md`). Week 1 investigates that log with a hand-written tool loop against the Anthropic SDK. Week 2 rebuilds it with LangChain's `create_agent` plus middleware (human approval, retries, summarization). Week 3 moves the log/IP tools into **ops-mcp**, a FastMCP server, and loads them into an agent over stdio via `langchain-mcp-adapters`. Week 4 replaces the free-form agent with an explicit **LangGraph triage graph**: classify the alert → investigate (fixed tool calls for SSH, a nested `create_agent` for web, nothing for benign) → assess against the runbook with structured output → validate the IPs in code → pause for human approval → block → report. State is checkpointed in Postgres, so threads can be inspected (`history.py`) and forked (`fork.py`). Week 5 (in progress) adds **agentic RAG**: MITRE ATT&CK techniques embedded locally into an in-memory vector store, searched with hybrid vector + BM25 retrieval, and exposed as a `search_mitre_attack` tool that an agent calls on demand. The planned supervisor with researcher and writer subagents doesn't exist yet.
 - **How to run it:** `uv run langgraph dev` (Studio), `npx @modelcontextprotocol/inspector` (MCP). Postgres checkpointer via `POSTGRES_URI`; tracing in LangSmith. Per component, from the repo root:
   - `uv run python 00-setup/check_env.py`: packages, keys, one traced model call
   - `uv run python 01-raw-loop/agent.py "question"` / `02-create-agent/agent.py` / `03-MCP/agent.py`
@@ -36,7 +36,9 @@ flowchart LR
     Graph -->|assess reads| Data
 
     RAG --> Search[search_mitre_attack tool]
-    Search --> VS[(InMemoryVectorStore<br/>attack-index-20.1.json)]
+    Search --> Hyb[HybridSearch<br/>RRF + ID/name lookup]
+    Hyb --> VS[(InMemoryVectorStore<br/>attack-index-20.1.json)]
+    Hyb --> BM[BM25<br/>built at startup]
     VS --> Emb[FastEmbed<br/>bge-small]
 
     Raw & CA & MA & Graph & RAG -.traces.-> LS[(LangSmith)]
@@ -80,8 +82,11 @@ flowchart LR
 | `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:287-292` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
 | Embeddings | Text → vector; queries and documents can be embedded differently | `05-multi-agent/embeddings.py:9-21` | [Embeddings](https://docs.langchain.com/oss/python/integrations/text_embedding), [FastEmbed](https://qdrant.github.io/fastembed/) |
 | Vector store | Stores (vector, Document) pairs; similarity search with scores | `05-multi-agent/attack.py:61-67` | [Vector stores](https://docs.langchain.com/oss/python/integrations/vectorstores) |
-| Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:9-34`, `05-multi-agent/agent.py:74-80` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
-| Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6,23-25` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
+| Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:74-80` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
+| BM25 | Keyword ranking: term frequency × rarity (IDF), normalized for document length | `05-multi-agent/hybrid.py:24-43` | [Okapi BM25](https://en.wikipedia.org/wiki/Okapi_BM25) |
+| Hybrid search + RRF | Fuse vector and keyword *rankings* with Σ 1/(60 + rank); no score calibration needed | `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval), [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) |
+| Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
+| Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:44-53` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 
 ## 3. Walkthrough by component
@@ -375,16 +380,17 @@ Corpus and index, `05-multi-agent/attack.py`:
 - `load_attack_store()` (`:61-67`) embeds once (about a minute), then `dump`s vectors and text to `data/attack-index-20.1.json`. Later runs `load` in about a second.
 - The `__main__` block (`:70-85`) is a tiny **retrieval eval**: four behaviour queries, each of which must find its expected technique in the top 3. Each one is a regression test for a retrieval case that once went wrong or nearly did; the T1078 case is described in the gotchas below.
 
-The tool, `05-multi-agent/tools.py:9-34`:
+The tool, `05-multi-agent/tools.py:10-43`:
 ```python
 MIN_SCORE = 0.68
 def make_attack_tool(store) -> BaseTool:
+    hybrid = HybridSearch(store)          # BM25 index built once, here
     @tool
     def search_mitre_attack(query: str) -> str:
         """Look up MITRE ATT&CK techniques that match observed attacker behaviour. ...
           good: "brute force password guessing against SSH accounts"
           bad:  "sshd Failed password for root from 203.0.113.45" ..."""
-        hits = [(d, s) for d, s in store.similarity_search_with_score(query, k=3) if s >= MIN_SCORE]
+        hits = hybrid.search(query, k=3, min_score=MIN_SCORE)   # (doc, cosine or None for exact)
         if not hits:
             return f"No ATT&CK technique scored above {MIN_SCORE} ... Rephrase as attacker behaviour."
         return "\n\n".join(f"{id} {name} [tactics] (score)\n{description[:500]}\nSource: {url}" ...)
@@ -393,7 +399,24 @@ def make_attack_tool(store) -> BaseTool:
 - The docstring is the retrieval prompt. It says *when* to use the tool (to name the technique, not to decide the response), *how* to phrase the query (ATT&CK vocabulary, not raw log lines), and what to do on a miss (rephrase).
 - The **score threshold** turns "the closest 3 vectors, however bad" into an honest "no match", with a hint on how to retry.
 - Each result includes `Source: <url>` so the agent can cite it.
-- The docstring also says to **leave protocol and product names out of queries** and to **search before naming any technique**. Both came from a real run (see gotchas).
+- The docstring also says to **leave protocol and product names out of queries** and to **search before naming any technique**, and that an ID or exact name can be searched to check a technique. These came from real runs (see gotchas).
+
+Hybrid search, `05-multi-agent/hybrid.py`:
+```python
+def search(self, query, k, min_score):
+    exact = self.lookup(query)                       # IDs in the query, or query == a technique name
+    by_vector = self.store.similarity_search_with_score(query, k=len(self.docs))   # all ~700, with cosine
+    rankings = [vector top 50, self.bm25.rank(query, 50)]
+    for ranking in rankings:
+        for rank, tid in enumerate(ranking):
+            fused[tid] += 1 / (RRF_K + rank)         # reciprocal rank fusion
+    ranked = [tid for tid in fused by score if cosine[tid] >= min_score and tid not in exact]
+    return (exact hits with score None + ranked)[:k]
+```
+- **Three jobs, three mechanisms.** *Ranking*: RRF of the vector and BM25 rankings. *Relevance floor*: cosine ≥ `MIN_SCORE`, unchanged, so raw log lines still get "no match". *Keywords that must hit*: exact ID/name lookup, which skips the floor.
+- **Why RRF and not a weighted score sum:** cosine (about 0.5–0.8) and BM25 (unbounded, depends on the query) are on different scales. RRF uses only ranks, so there's nothing to calibrate. `RRF_K = 60` is the usual constant from the paper.
+- **BM25 by hand (`:24-43`)**, about 15 lines of standard-library Python, instead of adding `rank-bm25` or `langchain-community` (`BM25Retriever` + `EnsembleRetriever`). The tokenizer keeps `t1110.001` as one token so IDs match exactly. The IDF uses the `log(1 + …)` form, which never goes negative for common words like "adversary".
+- The `__main__` self-test pins the three queries that vector search alone got wrong, and checks that raw log lines still miss.
 
 The agent and the grounding check, `05-multi-agent/agent.py`:
 - `main()` (`:74-80`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. The system prompt (`:28-31`) asks for ATT&CK IDs with source links and forbids recommending a response for now.
@@ -409,7 +432,9 @@ The agent and the grounding check, `05-multi-agent/agent.py`:
 **Alternatives.**
 - pgvector in the Postgres you already run.
 - Chroma or Qdrant.
-- Hybrid BM25 + vector search: technique IDs and names are exact keywords.
+- The vector DB's built-in hybrid search (pgvector + Postgres full-text `tsvector`, Qdrant sparse vectors) once the corpus outgrows scoring every document per query; see the `shortcut:` comment in `hybrid.py`.
+- `langchain-community`'s `BM25Retriever` + `EnsembleRetriever` (weighted RRF). These are two more dependencies for what is 15 lines here.
+- BM25 with a boosted name field, instead of exact-name lookup.
 - Chunking long descriptions, using `langchain-text-splitters`, which is installed but unused.
 - A reranker.
 - `sentence-transformers` / `langchain-huggingface`, which are installed but unused for now.
@@ -417,6 +442,9 @@ The agent and the grounding check, `05-multi-agent/agent.py`:
 **Gotchas.**
 - **Specific words in a query dominate the embedding.** "use of valid accounts to log in remotely over SSH" returned only T1021.* (Remote Services: SSH, RDP). T1078 Valid Accounts, the right technique for an external login with a guessed password, didn't make the top 3. Dropping the protocol ("adversary logs in with a legitimate account using obtained credentials") ranks T1078 first at 0.77. The bare name "valid accounts" scores only 0.64, below the cutoff: dense embeddings handle short keyword queries badly, which is the usual argument for hybrid (BM25 + vector) search.
 - **The top hit can be wrong while the right one is second.** Sudo queries rank T1548.004 (Elevated Execution with Prompt, a macOS technique) above T1548.003 (Sudo and Sudo Caching). The agent picked .003 because the tool returns 3 hits, not 1. Returning only the top hit would have produced a wrong citation. The same happened with web probing: T1189 (Drive-by Compromise) and T1083 (File and Directory Discovery) came first, and the agent rephrased past them.
+- **BM25 alone doesn't fix short keyword queries.** "valid accounts" appears in dozens of technique descriptions, so BM25 ranks T1087 (Account Discovery) first. Only the exact-name lookup returns T1078. Plain keyword search is not exact-match search.
+- **Hybrid fixes ranking, not off-topic results.** For the sudo query, fusion puts T1548.003 above the macOS T1548.004, because BM25 strongly matches "sudo". For "probes victim web infrastructure…", both rankings were off-target and fusion couldn't help; the agent still has to rephrase.
+- **Docstring advice can conflict with the search engine.** "No product names" led the agent to search for sudo without the word "sudo" and get T1651 (Cloud Administration Command). It recovered with an ID lookup, `"T1548.003"`, taken from its own memory but verified by the tool, which the grounding check counts as retrieved. A sharper rule: drop *transport protocol* names (SSH, RDP, HTTP) but keep mechanism names that are themselves ATT&CK terms (sudo, cron, PowerShell).
 - `MIN_SCORE = 0.68` was tuned on about six queries; see the `shortcut:` comment at `tools.py:6`. Re-check it against real agent queries in LangSmith.
 - Scores depend on the embedding model; changing the model invalidates both the index file and the threshold.
 - Bump `ATTACK_VERSION` deliberately: it changes the corpus and the index file name.
@@ -502,6 +530,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Hybrid search for `search_mitre_attack`: BM25 by hand + vector ranks fused with RRF, cosine floor kept, exact ID/name lookup. Sudo now ranks T1548.003 first; "valid accounts" and "T1078" return T1078 | BM25; hybrid retrieval; reciprocal rank fusion; exact lookup beside fuzzy search | `05-multi-agent/hybrid.py` (new), `05-multi-agent/tools.py`, `STUDY.md` | "Add hybrid search (vector + BM25, RRF) with exact ID/name lookup" (see `git log`) |
 | 2026-12-16 | `search_mitre_attack` docstring: leave protocol/product names out of queries, search before naming a technique. Added a T1078 retrieval check to `attack.py`. A rerun maps the SSH login to T1078 instead of T1021.004, with a clean grounding check | Query phrasing steers dense retrieval; the tool description is the retrieval prompt; retrieval regression tests | `05-multi-agent/tools.py`, `05-multi-agent/attack.py`, `STUDY.md` | "Steer ATT&CK queries away from protocol names; add T1078 retrieval check" (see `git log`) |
 | 2026-12-16 | Added the Week 5 RAG agent: ops-mcp tools + `search_mitre_attack` in one `create_agent`, plus a grounding check on cited technique IDs/links (`--selfcheck`) | Agentic RAG; checking that citations come from retrieval | `05-multi-agent/agent.py` | "Add Week 5 RAG agent with ATT&CK grounding check" (see `git log`) |
 | 2026-12-16 | Removed the stray `02-create-agent/data` uv package (it depended on `deepagents`) and the Windows `:Zone.Identifier` files; `uv.lock` re-locked | Housekeeping: a data folder shouldn't be a package | `pyproject.toml`, `uv.lock`, `02-create-agent/data/` | "Remove stray uv package from 02-create-agent/data" (see `git log`) |
@@ -665,6 +694,18 @@ Technique IDs and ATT&CK URLs in the final report that never appeared in any `se
 <details><summary>Answer</summary>
 
 The best-scoring hit is often wrong in ways an LLM can spot. For sudo, T1548.004 (macOS) ranks above T1548.003 (Sudo and Sudo Caching). With 3 hits plus descriptions, the agent can choose the right one or reject them all and rephrase. With 1 hit, it would cite the wrong technique.
+</details>
+
+23. Hybrid search fuses vector and BM25 results with reciprocal rank fusion rather than adding their scores. Why? And which part of `HybridSearch.search` still decides whether a query gets "no match"?
+<details><summary>Answer</summary>
+
+Cosine scores (about 0.5–0.8) and BM25 scores (unbounded, query-dependent) aren't comparable, and a weighted sum would need tuning per query type. RRF uses only ranks: Σ 1/(60 + rank). The cosine floor (`min_score`) still decides "no match"; fusion only reorders the hits that pass it. Exact ID/name lookups skip the floor.
+</details>
+
+24. BM25 is a keyword search, so why doesn't it return T1078 for the query "valid accounts"?
+<details><summary>Answer</summary>
+
+BM25 scores term frequency and rarity, not whether the words form a technique's name. "valid" and "accounts" appear in many techniques' descriptions (lots of them cite Valid Accounts), so T1087 (Account Discovery) outscores T1078. Matching a name exactly takes an exact lookup, or a boosted name field.
 </details>
 
 ## 7. Ideas for the product version
