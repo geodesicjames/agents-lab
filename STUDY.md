@@ -492,7 +492,7 @@ async def sweep(correlator) -> list[Incident]:                      # :43-44
     return (await run_sweep(correlator))["structured_response"].incidents
 
 def other_activity(report, incidents) -> str:                       # :50-61
-    # every incident, most severe first; "(covered above)" if the report already names the IP
+    # every incident, most severe first; "(also mentioned above)" if the report already names the IP
 def with_other_activity(report, incidents) -> str:                  # :64-72
     # insert that section before the report's last TECHNIQUES: line
 ```
@@ -500,7 +500,7 @@ def with_other_activity(report, incidents) -> str:                  # :64-72
 - **Structured output from an agent:** `response_format=Sweep` makes `create_agent` end with a validated `Sweep` object in `result["structured_response"]`, alongside the usual messages. The merge step needs fields (IP, severity), not prose, so it can sort and mark incidents without parsing text.
 - **Why once per batch:** the sweep's answer doesn't depend on the alert, so one sweep serves every alert in the batch. With 7 alerts that's 1 sweep instead of 7 extra log investigations.
 - **Why the merge is code, not an LLM:** it's a join plus formatting. Code is deterministic, free and unit-tested (`correlate.py`'s `__main__` block).
-- **List everything, mark what's covered:** an incident whose IP already appears in the triage report is marked "(covered above)" rather than dropped. Dropping on any mention would hide the db01 compromise whenever a web report mentions "198.51.100.7 had 2 failed logins" in passing.
+- **List everything, mark what's covered:** an incident whose IP already appears in the triage report is marked "(also mentioned above)" rather than dropped. Dropping on any mention would hide the db01 compromise whenever a web report mentions "198.51.100.7 had 2 failed logins" in passing.
 - **Separation of duties:** the sweep has no ATT&CK tool and is told not to name techniques. Mapping stays the triage agent's job, scoped to the alert. The triage prompt now says "report only the alert's own activity: a separate correlation sweep covers the rest of the log".
 
 **Why this way.** It's the smallest multi-agent split: two single-purpose agents and a code join, with no supervisor yet. Each agent's prompt stays short and focused, and each can be evaluated separately (the eval reports sweep stats on their own).
@@ -514,7 +514,8 @@ def with_other_activity(report, incidents) -> str:                  # :64-72
 **Gotchas.**
 - `TECHNIQUES_LINE` uses `[^\w\n]*`, not `\W*`. With `re.MULTILINE`, `^\W*` can start on the *previous* blank line, because `\n` is a non-word character, and the insert then swallows a blank line. The self-test checks this.
 - One sweep per batch means one bad sweep affects every report in the batch. The eval reports how often the sweep found the compromise, on its own line.
-- The "(covered above)" check is a plain substring match on the IP: `10.0.4.1` would match inside `10.0.4.12`. That's fine for this log; use a word-boundary match if IPs could be prefixes of each other.
+- **Label only what the code can know.** The first label was "(covered above)". In a live run, the web report's HIGH db01 incident got that label just because the web triage mentioned 198.51.100.7 in passing, so the label claimed analysis that never happened. Code can only tell that the report *names* the IP, so the label now says exactly that: "(also mentioned above)".
+- The "(also mentioned above)" check is a plain substring match on the IP: `10.0.4.1` would match inside `10.0.4.12`. That's fine for this log; use a word-boundary match if IPs could be prefixes of each other.
 - The `Other activity` heading is a contract between `correlate.py` (writes it) and `eval.py` (parses it). Rename both together.
 
 #### Multi-run eval (`05-multi-agent/eval.py`)

@@ -55,7 +55,7 @@ def other_activity(report: str, incidents: list[Incident]) -> str:
     the same as flagging a compromise.
     """
     lines = [
-        f"- [{i.severity}] {i.ip} on {i.host}: {i.summary}" + (" (covered above)" if i.ip in report else "")
+        f"- [{i.severity}] {i.ip} on {i.host}: {i.summary}" + (" (also mentioned above)" if i.ip in report else "")
         for i in sorted(incidents, key=lambda i: ("HIGH", "MEDIUM", "LOW").index(i.severity))
     ] or ["- none found"]
     return "**Other activity** (log-wide correlation sweep, not mapped):\n" + "\n".join(lines) + "\n\n"
@@ -83,8 +83,8 @@ if __name__ == "__main__":
     assert merged.rstrip().endswith("TECHNIQUES: T1595.002"), "TECHNIQUES line must stay last"
     assert "logins.\n\n**Other activity**" in merged, "blank line before the section is kept"
     assert merged.index("[HIGH] 198.51.100.7") < merged.index("[MEDIUM] 203.0.113.45"), "HIGH first"
-    assert "198.51.100.7 on db01: 2 failed logins, success, sudo curl x.sh (covered above)" in merged
-    assert "(covered above)" not in merged.split("203.0.113.45 on web01")[1].splitlines()[0]
+    assert "198.51.100.7 on db01: 2 failed logins, success, sudo curl x.sh (also mentioned above)" in merged
+    assert "(also mentioned above)" not in merged.split("203.0.113.45 on web01")[1].splitlines()[0]
     assert with_other_activity("no techniques line", []).endswith("- none found")
 
     import sys
