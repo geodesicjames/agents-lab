@@ -1,7 +1,10 @@
 {
-  "dependencies": ["."],
+  "dependencies": [
+    "."
+  ],
   "graphs": {
-    "triage": "./04-langgraph/triage.py:studio_graph"
+    "triage": "./04-langgraph/triage.py:studio_graph",
+    "soc_pipeline": "./05-multi-agent/pipeline.py:pipeline"
   },
   "env": ".env"
 }

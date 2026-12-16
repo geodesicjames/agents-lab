@@ -4,7 +4,7 @@ One run is an anecdote; the same prompt can cite different techniques run to run
 how often each technique is cited, how often each expected technique family is found, citations outside it,
 grounding failures, and the average number of searches and tokens.
 
-Usage: uv run python 05-multi-agent/eval.py [--runs N]     (default 5; each run = 1 correlation sweep + every case)
+Usage: uv run python 05-multi-agent/eval.py [--runs N]     (default 5; each run = one pipeline graph run over every case)
        uv run python 05-multi-agent/eval.py --selfcheck    (scoring logic only, no model calls)
 """
 import argparse
@@ -49,7 +49,7 @@ CASES = [
 CITED_LINE = re.compile(r"^\W*TECHNIQUES:(.*)$", re.MULTILINE)
 IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 TECHNIQUE_ID = re.compile(r"\bT\d{4}(?:\.\d{3})?\b")  # same as agent.TECHNIQUE_ID; repeated so --selfcheck imports nothing heavy
-CONCURRENCY = 3  # agent runs in flight at once; raise it if your API rate limits allow
+CONCURRENCY = 3  # graph branches (agent runs) in flight at once; raise it if your API rate limits allow
 
 
 def cited(report: str) -> set[str] | None:
@@ -110,19 +110,11 @@ def tokens(messages: list) -> int:
     return sum((getattr(m, "usage_metadata", None) or {}).get("total_tokens", 0) for m in messages)
 
 
-async def one_run(agent, alert_text: str, alert: int, run: int, incidents: list, sem: asyncio.Semaphore) -> dict:
+def score(alert: int, messages: list, report: str) -> dict:
+    """One alert's result: `messages` is the triage conversation, `report` what a reader gets (triage + sweep)."""
     from agent import grounding
-    from correlate import with_other_activity
 
-    async with sem:
-        result = await agent.ainvoke(
-            {"messages": [{"role": "user", "content": alert_text}]},
-            config={"tags": ["eval"], "metadata": {"alert": alert, "run": run}},  # filter these in LangSmith
-        )
-    messages = result["messages"]
     g = grounding(messages)
-    report = with_other_activity(messages[-1].text, incidents)  # what a reader gets: triage + this batch's sweep
-    print(f"  done: alert {alert} run {run}")
     return {
         "alert": alert,
         "cited": cited(report),
@@ -133,36 +125,31 @@ async def one_run(agent, alert_text: str, alert: int, run: int, incidents: list,
     }
 
 
-async def one_batch(agent, correlator, run: int, sem: asyncio.Semaphore) -> list:
-    """One sweep, then every case against it: how the pipeline runs in production for a batch of alerts."""
-    from correlate import run_sweep
-
-    async with sem:
-        result = await run_sweep(correlator, config={"tags": ["eval", "sweep"], "metadata": {"run": run}})
-    incidents = result["structured_response"].incidents
-    sweep_stats = {"sweep": run, "ips": {i.ip for i in incidents}, "incidents": len(incidents), "tokens": tokens(result["messages"])}
-    print(f"  done: sweep {run} ({len(incidents)} incidents)")
-    cases = [one_run(agent, alert, a, run, incidents, sem) for a, (_, alert, *_) in enumerate(CASES)]
-    return [sweep_stats, *await asyncio.gather(*cases, return_exceptions=True)]
+async def one_batch(graph, run: int) -> list:
+    """One pipeline run over every case: 1 sweep + a triage branch per alert, in parallel, as in production."""
+    state = await graph.ainvoke(
+        {"alerts": [alert for _, alert, *_ in CASES]},
+        config={"tags": ["eval"], "metadata": {"run": run}, "max_concurrency": CONCURRENCY},  # caps parallel branches
+    )
+    triaged = sorted(state["triaged"], key=lambda t: t["index"])
+    sweep_stats = {"sweep": run, "ips": {i.ip for i in state["incidents"]}, "incidents": len(state["incidents"]),
+                   "tokens": tokens(state["sweep_messages"])}
+    print(f"  done: batch {run} ({len(state['incidents'])} incidents)")
+    return [sweep_stats, *(score(t["index"], t["messages"], r) for t, r in zip(triaged, state["reports"]))]
 
 
 async def main(runs: int) -> None:
-    from langchain_mcp_adapters.client import MultiServerMCPClient
-    from langchain_mcp_adapters.tools import load_mcp_tools
+    from pipeline import pipeline
 
-    from agent import MCP_SERVERS, MODEL, build_agent
-    from correlate import build_correlator
-    from attack import load_attack_store
-    from tools import make_attack_tool
-
-    attack_tool = make_attack_tool(load_attack_store())
-    async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
-        tools = [*await load_mcp_tools(session), attack_tool]
-        agent, correlator = build_agent(tools), build_correlator(MODEL, tools)
-        sem = asyncio.Semaphore(CONCURRENCY)
-        print(f"{runs} batches of 1 sweep + {len(CASES)} alerts, {CONCURRENCY} model runs at a time")
-        batches = await asyncio.gather(*(one_batch(agent, correlator, r, sem) for r in range(runs)), return_exceptions=True)
-    results = [x for b in batches for x in (b if isinstance(b, list) else [b])]  # a failed sweep counts as one failure
+    async with pipeline() as graph:
+        print(f"{runs} batches of 1 sweep + {len(CASES)} alerts, {CONCURRENCY} branches at a time")
+        results = []
+        for r in range(runs):  # batches in sequence; parallelism is inside each graph run
+            try:
+                results += await one_batch(graph, r)
+            except Exception as e:  # one failed batch doesn't sink the rest
+                print(f"  batch {r} failed: {e!r}")
+                results.append(e)
     sweeps = [x for x in results if isinstance(x, dict) and "sweep" in x]
     summarize([x for x in results if x not in sweeps], CASES, runs)
     if sweeps:

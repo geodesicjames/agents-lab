@@ -1,4 +1,4 @@
-"""Week 5: a triage agent (ops-mcp tools + ATT&CK retrieval) per alert, plus one log-wide correlation sweep."""
+"""Week 5 triage agent: ops-mcp tools + ATT&CK retrieval, scoped to one alert. pipeline.py runs it per alert, in a graph."""
 import asyncio
 import os
 import sys
@@ -8,12 +8,6 @@ import re
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
-from langchain_mcp_adapters.client import MultiServerMCPClient
-from langchain_mcp_adapters.tools import load_mcp_tools
-
-from attack import load_attack_store
-from correlate import build_correlator, other_activity, sweep
-from tools import make_attack_tool
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
@@ -60,40 +54,8 @@ def grounding(messages: list) -> dict[str, set[str]]:
         "unretrieved_ids": set(TECHNIQUE_ID.findall(report)) - set(TECHNIQUE_ID.findall(retrieved)),
     }
 
-async def run(agent, alert: str) -> list:
-    print(f"\n=== {alert[:70]}…")
-    messages = []
-    async for update in agent.astream({"messages": [{"role": "user", "content": alert}]}, stream_mode="updates"):
-        for node, data in update.items():
-            for msg in data.get("messages", []):
-                messages.append(msg)
-                for call in getattr(msg, "tool_calls", []):
-                    print(f"  → {call['name']}({call['args']})")
-                if msg.type == "tool":
-                    first = msg.text.splitlines()[0] if msg.text else ""
-                    print(f"  ← {msg.name}: {first[:90]}")
-                elif node == "model" and not getattr(msg, "tool_calls", None):
-                    print("\n" + msg.text)
-    check = grounding(messages)
-    print(f"\n[grounding] unsourced links: {sorted(check['unsourced_links']) or 'none'}")
-    print(f"[grounding] IDs never retrieved: {sorted(check['unretrieved_ids']) or 'none'}")
-    return messages
-
-
 def build_agent(tools):
     return create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=SYSTEM)
-
-
-async def main():
-    attack_tool = make_attack_tool(load_attack_store())  # load once; ~1 s from the saved index
-    async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
-        tools = [*await load_mcp_tools(session), attack_tool]
-        agent = build_agent(tools)
-        print("=== correlation sweep (once for all alerts)")
-        incidents = await sweep(build_correlator(MODEL, tools))
-        for alert in ALERTS:
-            messages = await run(agent, alert)
-            print("\n" + other_activity(messages[-1].text, incidents))
 
 
 if __name__ == "__main__":
@@ -109,5 +71,6 @@ if __name__ == "__main__":
         assert got["unsourced_links"] == {"https://attack.mitre.org/techniques/T1078/"}, got
         assert got["unretrieved_ids"] == {"T1078", "T1190"}, got
         print("ok")
-    else:
+    else:  # the old entry point: run the demo alerts through the pipeline graph
+        from pipeline import main
         asyncio.run(main())
