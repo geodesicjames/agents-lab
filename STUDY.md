@@ -784,15 +784,16 @@ The two failures were the same open question: **what is "the activity the alert 
   The target is fixed: failed probes map to reconnaissance again. `ssh-bruteforce-failed` still maps T1110.001 10/10, because the wording keeps "password guessing" as the attempt itself. The one new miss shows how a rule's wording can be read: a benign-deploy report mapped T1078 "only to describe the login… not evidence of misuse". "Don't map valid account use unless the log shows it succeeded" can be read as "map it when the login succeeded". It's 1/10, so it could be noise. A next rule would say that only attacker activity is mapped, and a legitimate login is not a technique. The benign case exists to catch exactly this kind of over-mapping.
 - **Haiku + the attacker-only rule** (10 batches, 2026-12-16). The rule, at `agent.py:37-38`: map only attacker activity; a legitimate action (expected login, routine deployment) is not a technique, even when it succeeded and even just to describe it; if nothing malicious happened, `TECHNIQUES: none`. It names the exact excuse from the failing trace ("only to describe the login").
 
-  | Haiku 5.5, 10 batches | Start (no new rules) | + ID rule | + failed-attempt rule | + attacker-only rule | Sonnet 5.5 (no new rules) |
-  | --- | --- | --- | --- | --- | --- |
-  | Runs citing outside expected (of 70) | 0 | 4 | 1 | **0** | 0 |
-  | Runs with ungrounded IDs (of 70) | 18 | 7 | 7 | **2** (T1110 asides in web-probe) | 2 |
-  | All expected / flags / sweep | all 10/10 | all 10/10 | all 10/10 | all 10/10 | all 10/10 |
-  | Cost of the eval | ~$0.09 | ~$0.10 | ~$0.10 | **~$0.09** | ~$1.08 |
+  | Haiku 5.5, 10 batches | Start (no new rules) | + ID rule | + failed-attempt rule | + attacker-only rule | Sonnet 5.5 (no new rules) | Sonnet 5.5 + all 3 rules |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Runs citing outside expected (of 70) | 0 | 4 | 1 | **0** | 0 | **0** |
+  | Runs with ungrounded IDs (of 70) | 18 | 7 | 7 | **2** (T1110 asides in web-probe) | 2 | **0** |
+  | All expected / flags / sweep | all 10/10 | all 10/10 | all 10/10 | all 10/10 | all 10/10 | all 10/10 |
+  | Cost of the eval | ~$0.09 | ~$0.10 | ~$0.10 | **~$0.09** | ~$1.08 | ~$1.05 |
 
   With three prompt rules, Haiku matches Sonnet's baseline on every check at about 1/12 of the cost. The SSH cases still map the attacker's successful login to T1078 10/10, so "attacker only" didn't suppress real Valid Accounts use. Each rule came from reading one failing trace, and each rerun exposed the next side effect (more searching → T1552.001; "unless it succeeded" → T1078 for the deploy login), until a run came back clean.
-  > NOTE: Sonnet has not been rerun with the three new rules. Before switching the default `MODEL` to Haiku, run one Sonnet eval to confirm the rules don't hurt it, and rerun Haiku a second time: 10 batches can't separate 0/70 from 1/70.
+  **Sonnet with the rules** (10 batches, 2026-12-16): no regression, and its two ungrounded asides went to 0. The rules tuned on the cheap model carried over to the production model. One visible shift: web-probe now cites T1595.003 (Wordlist Scanning) 8/10 instead of T1595.002 (Vulnerability Scanning) 9/10 before. Both are in the expected family, and .003 arguably fits probing for `/wp-login.php` and `/.env` better. Tokens per eval: 634 uncached input / 110k cache writes / 548k cache reads / 72k output, 233 s.
+  > NOTE: Haiku has been measured once with all three rules. Rerun it before switching the default `MODEL`: 10 batches can't separate 0/70 from 1/70.
 - **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
@@ -903,6 +904,7 @@ flowchart TD
 | "write an ID only if search returned it" (Haiku) | system prompt | Haiku ungrounded 18/70 → 7/70; **outside expected 0 → 4/70** (T1552.001 for a 404 `/.env` probe, T1021); more searches |
 | failed-attempt rule: map the attempt, not its goal (Haiku) | system prompt | outside expected 4/70 → 1/70; web-probe T1552.001 3/10 → 0/10; new: 1/10 benign-deploy maps T1078 (rule wording read as "map successful logins") |
 | attacker-only rule: legitimate actions are not techniques (Haiku) | system prompt | outside expected 1/70 → 0/70; ungrounded 7/70 → 2/70; Haiku now matches Sonnet's baseline at ~1/12 the cost |
+| all three rules on Sonnet | system prompt (check on the production model) | outside expected 0/70, ungrounded 2/70 → 0/70; no regression |
 | pipeline as a LangGraph graph (`Send` fan-out, parallel sweep, merge node) | architecture (no behaviour change intended) | 3 batches before the API credit ran out: all clean, the same as before (a check that the refactor changed nothing) |
 
 **Example 6: a new check finds a new failure; check the measurement before blaming the agent (layer: undecided).**
@@ -1016,6 +1018,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Sonnet 5.5 eval with the three new prompt rules (10 batches, no code change): every check 10/10, 0/70 outside expected, 0/70 ungrounded (was 2/70), ~$1.05; web-probe shifts to T1595.003 | Confirm rules tuned on a cheap model on the production model | `STUDY.md` | "Eval: Sonnet with the new prompt rules is clean" (see `git log`) |
 | 2026-12-16 | Triage prompt: map only attacker activity; a legitimate login or deployment is `TECHNIQUES: none`, even just to describe it. Haiku 10 batches: every check clean (0/70 outside expected, 2/70 ungrounded), ~$0.09; matches Sonnet's baseline. Sonnet not rerun with the new rules | Closing a loophole by naming the model's own excuse; iterate on a cheap model, confirm on the production one | `05-multi-agent/agent.py`, `STUDY.md` | "Prompt: map only attacker activity; Haiku eval now clean" (see `git log`) |
 | 2026-12-16 | Triage prompt: failed attempts map to the attempt (scanning, password guessing), not the goal (credential access, valid accounts) unless it succeeded. Haiku 10 batches: outside expected 4/70 → 1/70, T1552.001 gone; one benign-deploy run mapped T1078 for the legitimate login | Mapping attempts vs outcomes; a rule's wording can license the opposite mistake | `05-multi-agent/agent.py`, `STUDY.md` | "Prompt: map failed attempts as the attempt, not the goal" (see `git log`) |
 | 2026-12-16 | Triage prompt: write a technique ID only if `search_mitre_attack` returned it, even to rule it out. Haiku 10 batches: ungrounded 18/70 → 7/70, but 4/70 now cite outside expected (T1552.001 for a failed `/.env` probe), because Haiku searches more and maps what it finds. Sonnet not rerun | A prompt fix changes behaviour, not just wording; the eval catches the side effect | `05-multi-agent/agent.py`, `STUDY.md` | "Prompt: name only searched techniques; Haiku rerun shows a mapping regression" (see `git log`) |
