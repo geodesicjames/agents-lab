@@ -57,10 +57,10 @@ flowchart LR
 
 | Concept | What it is (one line) | Where in the code | Docs |
 | --- | --- | --- | --- |
-| Agent loop | Call the model, run the tools it asks for, send results back, repeat until no tool call | `01-raw-loop/agent.py:195-239` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) |
+| Agent loop | Call the model, run the tools it asks for, send results back, repeat until no tool call | `01-raw-loop/agent.py:195-238` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) |
 | Tool schema = prompt | The model sees only name, description and JSON schema, so the description is the instruction | `01-raw-loop/agent.py:122-190`, `05-multi-agent/tools.py:11-22` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| Forced tool choice | `tool_choice={"type":"tool",...}` makes the model call one specific tool | `01-raw-loop/agent.py:201-204` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
-| Tool errors as results | Exceptions go back as `is_error` tool results so the model can recover | `01-raw-loop/agent.py:226-236` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
+| Forced tool choice (removed) | `tool_choice={"type":"tool",...}` used to make the model call one specific tool; current models (Sonnet 5.5, Opus 5.5) reject it with a 400, so 01 asks in a text block instead | `01-raw-loop/agent.py:201-204` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
+| Tool errors as results | Exceptions go back as `is_error` tool results so the model can recover | `01-raw-loop/agent.py:225-235` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
 | Path sandboxing | `_safe()` resolves paths and refuses anything outside `data/` | `03-MCP/server.py:23-28` | — |
 | Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:28-29,47`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
 | `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:33`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
@@ -100,7 +100,7 @@ flowchart LR
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
 | `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:140` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:58-61`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:208-210`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:59`, `04-langgraph/triage.py:109`, `05-multi-agent/eval.py:114-117` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:58-61`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:59`, `04-langgraph/triage.py:109`, `05-multi-agent/eval.py:114-117` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -134,11 +134,12 @@ reply = model.invoke("Reply with exactly: setup works")
 
 **Purpose.** Shows that an "agent" is just a loop: no framework, only the Anthropic SDK and hand-written JSON tool schemas.
 
-**Key code.** The loop, `01-raw-loop/agent.py:200-237` (condensed):
+**Key code.** The loop, `01-raw-loop/agent.py:200-236` (condensed):
 ```python
 for step in range(1, MAX_STEPS + 1):
-    tool_choice = {"type": "tool", "name": "submit_report"} if step == MAX_STEPS else {"type": "auto"}
-    resp = client.messages.create(model=MODEL, system=SYSTEM, tools=TOOLS, messages=messages, tool_choice=tool_choice)
+    if step == MAX_STEPS:   # ask for the report in text; forced tool_choice is a 400 on current models
+        messages[-1]["content"].append({"type": "text", "text": "Step limit reached: call submit_report now ..."})
+    resp = client.messages.create(model=MODEL, system=SYSTEM, tools=TOOLS, messages=messages, cache_control=...)
     messages.append({"role": "assistant", "content": resp.content})
     if resp.stop_reason != "tool_use":
         return text_of(resp)
@@ -147,7 +148,7 @@ for step in range(1, MAX_STEPS + 1):
 ```
 - Tool results go back in a **user** message, matched to each call by `tool_use_id`.
 - `stop_reason == "tool_use"` is the only signal that the model wants to keep going.
-- `MAX_STEPS` puts a hard limit on the loop. On the last step the forced `tool_choice` makes the model produce a report instead of stopping silently.
+- `MAX_STEPS` puts a hard limit on the loop. On the last step a text block after the tool results asks the model to call `submit_report`, so it produces a report instead of stopping silently. This is a request, not a guarantee: if the model calls another tool instead, the loop ends with "Stopped after 10 steps".
 - `submit_report` is a "final answer as a tool": it gives you structured output without a structured-output API.
 - `_safe()` (`:39-44`) resolves the path *before* checking it, so `../.env` and symlinks can't escape `data/`.
 - `wrap_anthropic(...)` plus `@traceable(run_type="tool")` produce a LangSmith trace with model spans and tool spans.
@@ -158,7 +159,8 @@ for step in range(1, MAX_STEPS + 1):
 
 **Gotchas.**
 - **One model call per step.** An earlier version called `messages.create` a second time without `tool_choice`, which silently undid the forced `submit_report` and doubled the cost.
-- **Run the tool, then check for the final-answer tool.** The `submit_report` early return (`:226-232`) must come *after* the tool runs, because it needs that call's `output` and `is_error`. Checking first read `is_error` before it was assigned.
+- **Forced `tool_choice` is gone on current models.** `{"type": "tool", "name": ...}` and `{"type": "any"}` return a 400 on Sonnet 5.5 and Opus 5.5 (the `MODEL` default is Sonnet 5.5), so any run that reached `MAX_STEPS` crashed instead of reporting. Replacements: ask in the prompt (done here), mark the tool `strict: true` for schema-valid arguments, or use structured outputs when you only need JSON back. The text block goes *after* the `tool_result` blocks: results must come first in that user message, and appending keeps the cached prefix intact (changing `tool_choice` would also have reset the message cache).
+- **Run the tool, then check for the final-answer tool.** The `submit_report` early return (`:225-231`) must come *after* the tool runs, because it needs that call's `output` and `is_error`. Checking first read `is_error` before it was assigned.
 - **`tool_result.content` must be a string (or content blocks).** `check_env_file` used to return a `bool`, which the API rejects. Frameworks hide this by converting tool output to a string for you.
 > NOTE: `lookup_failed_attempts_by_ip`'s description is still `"IP tool"` (`:158`), with the good one commented out above it. Its effect on tool choice is worth watching; in a test run the agent still called it on step 1.
 
@@ -601,7 +603,7 @@ create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCach
 ```
 The same middleware is the last entry in `02-create-agent/agent.py:100`, `03-MCP/agent.py:59` and the 04 web agent (`04-langgraph/triage.py:109`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
 
-Without LangChain, `01-raw-loop/agent.py:208-210` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
+Without LangChain, `01-raw-loop/agent.py:206-209` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
 The middleware wraps every model call and adds three `cache_control` breakpoints, checked offline by capturing the request payload:
 1. the **last tool definition**, which caches the whole tool list;
 2. the **system prompt**;
@@ -955,6 +957,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | 01 raw loop: removed the forced `tool_choice` on the last step (a 400 on Sonnet 5.5 / Opus 5.5) and appended a text block asking for `submit_report` after the tool results. Checked offline with a stubbed client | Forced tool use removed on current models; steering by prompt instead | `01-raw-loop/agent.py`, `STUDY.md` | "Raw loop: ask for submit_report instead of forcing tool_choice" (see `git log`) |
 | 2026-12-16 | 01 raw loop: top-level `cache_control` (automatic caching) on `messages.create`; the token line adds cache reads. Checked offline only | Prompt caching on the raw API; `input_tokens` excludes cache reads there, unlike LangChain's `usage_metadata` | `01-raw-loop/agent.py`, `STUDY.md` | "Cache the raw loop's prompts with automatic caching" (see `git log`) |
 | 2026-12-16 | Prompt caching middleware on the 02 and 03 agents and the 04 web agent (04 classify/assess are single calls, left uncached). Line refs for those files updated. Checked offline only | Caching in agents that also summarize: summarization resets the conversation cache | `02-create-agent/agent.py`, `03-MCP/agent.py`, `04-langgraph/triage.py`, `STUDY.md` | "Cache prompts in the 02, 03 and 04 agents too" (see `git log`) |
 | 2026-12-16 | Prompt caching: `AnthropicPromptCachingMiddleware` on the triage and sweep agents (breakpoints on tools, system and the conversation tail). `eval.py` reports the share of input read from cache. Checked offline only; no API credit to measure the saving | Prompt caching as a prefix match; cache reads hidden inside token totals | `05-multi-agent/agent.py`, `05-multi-agent/correlate.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Cache agent prompts: tools, system and conversation prefix" (see `git log`) |
@@ -982,7 +985,7 @@ _Questions to answer without looking at the code; answers in a collapsed `<detai
 1. In the raw loop, how does the code know the model wants another round, and where do tool results go in the message list?
 <details><summary>Answer</summary>
 
-`resp.stop_reason == "tool_use"`. Results are sent back as a **user** message holding `tool_result` blocks, each matched to its call by `tool_use_id` (`01-raw-loop/agent.py:217-237`).
+`resp.stop_reason == "tool_use"`. Results are sent back as a **user** message holding `tool_result` blocks, each matched to its call by `tool_use_id` (`01-raw-loop/agent.py:216-236`).
 </details>
 
 2. Why does `_safe()` call `.resolve()` before checking that the path is inside `data/`?
@@ -1245,6 +1248,12 @@ The middleware hooks into `create_agent` loops; `classify` and `assess` are sing
 <details><summary>Answer</summary>
 
 They count different things. The raw Anthropic API reports `usage.input_tokens` as **uncached** input only, with cache reads in `cache_read_input_tokens`, so 01's `in` number falls as caching kicks in. LangChain's `usage_metadata["input_tokens"]` is the **total** input including cache reads (broken out under `input_token_details`), so the eval's totals stay flat and the saving shows only in its "read from cache" percentage.
+</details>
+
+42. The raw loop used `tool_choice={"type": "tool", "name": "submit_report"}` on its last step. What happens with that on Sonnet 5.5, what replaced it, and what does the replacement not guarantee?
+<details><summary>Answer</summary>
+
+Sonnet 5.5 (and Opus 5.5) reject forced `tool` / `any` tool choice with a 400, so a run that hit `MAX_STEPS` crashed. Now the last request appends a text block after the tool results asking the model to call `submit_report`, with `tool_choice` left at the default `auto`. It's a request, not an enforcement: the model could still call another tool, and then the loop returns "Stopped after 10 steps". In exchange the request prefix stays identical, so the prompt cache still hits.
 </details>
 
 ## 7. Ideas for the product version

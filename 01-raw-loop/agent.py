@@ -199,13 +199,12 @@ def run(question: str) -> str:
 
     for step in range(1, MAX_STEPS + 1):
         if step == MAX_STEPS:
-            tool_choice = {"type": "tool", "name": "submit_report"}
-        else:
-            tool_choice = {"type": "auto"}
+            # forcing tool_choice={"type": "tool"} is a 400 on current models (Sonnet 5.5, Opus 5.5): ask instead.
+            # The ask goes after the tool results, so the cached prefix (tools, system, history) stays valid.
+            messages[-1]["content"].append({"type": "text", "text": "Step limit reached: call submit_report now with what you found."})
 
         resp = client.messages.create(
-            model=MODEL, max_tokens=2048, system=SYSTEM, tools=TOOLS,
-            messages=messages, tool_choice=tool_choice,
+            model=MODEL, max_tokens=2048, system=SYSTEM, tools=TOOLS, messages=messages,
             # auto-caching: marks the last block, so the next step reads tools + system + history so far from cache
             cache_control={"type": "ephemeral"},
         )
