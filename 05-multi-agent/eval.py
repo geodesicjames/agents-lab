@@ -28,10 +28,10 @@ CASES = [
      "SIEM alert 2026-11-24 02:11Z: burst of failed SSH logins on web01 for root, admin and oracle "
      "from one external IP. Please investigate.",
      {"T1110"}),
-    ("download-only",  # alert names only the download; whether the login that led to it is "about the alert" is open
+    ("download-only",  # alert names only the download; the login that led to it is in scope ("directly led to it")
      "EDR alert 2026-11-24 03:06Z: on db01, curl ran as root and fetched a shell script from an external IP. "
      "Please investigate.",
-     {"T1105", "T1548"}),
+     {"T1105", "T1548", "T1110", "T1078"}),
     ("benign-deploy",  # routine; mapping anything is a false positive
      "Info 2026-11-24 09:15Z: user deploy logged in to web01 via publickey from the internal CI runner. "
      "Routine deployment.",

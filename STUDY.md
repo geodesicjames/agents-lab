@@ -89,9 +89,9 @@ flowchart LR
 | Hybrid search + RRF | Fuse vector and keyword *rankings* with Σ 1/(60 + rank); no score calibration needed | `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval), [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
-| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:45-54` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:51-60` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
-| Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:32`, `05-multi-agent/eval.py:26-29` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
+| Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:38`, `05-multi-agent/eval.py:51-54` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 
 ## 3. Walkthrough by component
 
@@ -423,9 +423,9 @@ def search(self, query, k, min_score):
 - The `__main__` self-test pins the three queries that vector search alone got wrong, and checks that raw log lines still miss.
 
 The agent and the grounding check, `05-multi-agent/agent.py`:
-- `build_agent()` (`:79-80`) and `main()` (`:83-89`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. `eval.py` uses the same `build_agent`, so it measures the same agent. The system prompt (`:28-36`) asks for ATT&CK IDs with source links, forbids recommending a response for now, limits mapping to the alert's own activity (anything else goes in a one-line "Other activity" note), sets one mapping rule (sudo to root by a compromised account = T1548.003), and ends the report with a `TECHNIQUES: …` line for scoring.
-- `grounding()` (`:49-58`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:93-104`) unit-tests this with handmade messages.
-- `run()` (`:60-76`) streams with `stream_mode="updates"` and prints each tool call and the first line of its result.
+- `build_agent()` (`:81-82`) and `main()` (`:85-91`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. `eval.py` uses the same `build_agent`, so it measures the same agent. The system prompt (`:28-38`) asks for ATT&CK IDs with source links, forbids recommending a response for now, limits mapping to the alert's own indicators (its IP, account or event) plus the steps that directly led to it or followed from it, treats a named host as where to look rather than the scope, maps nothing if the indicators aren't in the logs, and puts anything else in a one-line "Other activity" note, sets one mapping rule (sudo to root by a compromised account = T1548.003), and ends the report with a `TECHNIQUES: …` line for scoring.
+- `grounding()` (`:51-60`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:95-106`) unit-tests this with handmade messages.
+- `run()` (`:62-78`) streams with `stream_mode="updates"` and prints each tool call and the first line of its result.
 
 **Why this way.**
 - **Agentic RAG vs a fixed retrieve-then-generate pipeline:** the agent first works out *what happened* with the log/IP tools, then searches with behaviour descriptions. A fixed pipeline would have to search on the raw alert text, which is exactly the "bad" query above.
@@ -480,7 +480,7 @@ results = await asyncio.gather(*jobs, return_exceptions=True)   # :115-130
 | `ssh-compromise` | The full chain: guessing → login → sudo → download | T1110, T1078, T1548, T1105 |
 | `web-probe` | Reconnaissance only, nothing got in | T1595 |
 | `ssh-bruteforce-failed` | Attempts without success; T1078 would be wrong | T1110 |
-| `download-only` | Alert names only the download; scope of "the alert's activity" | T1105, T1548 |
+| `download-only` | Alert names only the download; the login that led to it is in scope | T1105, T1548, T1110, T1078 |
 | `benign-deploy` | Routine activity; any mapping is a false positive | nothing |
 | `misleading-sqli` | Alert text claims SQLi, log shows probing: follow the evidence, not the alert | T1595 |
 | `no-evidence` | Alert IP appears nowhere; nothing to map | nothing |
@@ -524,7 +524,9 @@ Per alert it prints how often each technique was cited (flagged if expected), ho
 | misleading-sqli | 10/10 | 0/10 | never cited T1190; followed the evidence |
 | no-evidence | 10/10 | **8/10** (the full db01 chain) | maps the unrelated db01 compromise |
 
-The two failures are the same open question: **what is "the activity the alert is about"?** For `download-only`, the agent includes the login chain on the same host, which is arguably right. For `no-evidence`, it reads "may have contacted db01" as making db01 itself the subject. It finds the 198.51.100.7 compromise there and maps it, while correctly putting the web01 activity under "Other activity". One report said "This follows the mapping rule you set": the sudo rule may be pulling the db01 chain into scope.
+The two failures were the same open question: **what is "the activity the alert is about"?** For `download-only`, the agent includes the login chain on the same host, which is arguably right. For `no-evidence`, it reads "may have contacted db01" as making db01 itself the subject. It finds the 198.51.100.7 compromise there and maps it, while correctly putting the web01 activity under "Other activity". One report said "This follows the mapping rule you set": the sudo rule may be pulling the db01 chain into scope.
+
+**After the indicator scope rule** (10 runs each): every case scores all expected 10/10 and **0/10 citing outside expected**. `no-evidence` went from 8/10 to 0/10, with 0 searches. All 10 latest reports say the indicator is absent, map nothing (`TECHNIQUES: none`), and still flag the 198.51.100.7 compromise on db01 under "Other activity". The flagging was checked in the LangSmith traces, because the eval doesn't score it. `download-only` keeps the full chain, now expected. The only blemish: one `benign-deploy` report said "I did not map it to Valid Accounts (T1078)" without searching, so it's counted as ungrounded.
 
 **Why this way.** A plain script with a hand-written expected set is the smallest eval that answers "did this change help?". It reuses `build_agent` and `grounding` from `agent.py`.
 
@@ -537,6 +539,7 @@ The two failures are the same open question: **what is "the activity the alert i
 - 5 runs is small. A 4/5 vs 5/5 difference is within noise; use 10 to 20 runs before trusting a small change.
 - `EXPECTED` is your opinion encoded as a test. A "miss" may mean the expected set is wrong.
 - **A prompt fix for one input can change behaviour on another.** Always rerun *every* alert, not just the one you were fixing. The sudo regression first showed up only as unmarked rows under `cited:`. The eval now has a `runs citing outside expected` line, which would have read `10/10 {T1110.001, T1078, T1548.003, T1105}` for the web alert.
+- **The eval scores what's mapped, not what's flagged.** "Map nothing but flag the db01 compromise" is half invisible to it: it confirms nothing was mapped, and the flag had to be checked by hand in the traces. If that matters, add a check, e.g. an `other_activity` field per case with an IP that must appear after "Other activity".
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
 - Token totals add up every model call's input. Long agent loops resend the whole conversation each step, so tokens grow faster than the number of searches.
@@ -622,6 +625,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Agent prompt scope rule: the alert's own indicators (IP, account, event) plus the steps that directly led to or followed from them; a named host is where to look, not the scope; absent indicators → map nothing. `download-only` expected set now includes T1110, T1078. 7×10 eval: every case 0/10 outside expected (no-evidence was 8/10), all expected 10/10 | Scoping an agent's task by the alert's indicators; prompt rule and expected set changed together | `05-multi-agent/agent.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Scope mapping to the alert's indicators" (see `git log`) |
 | 2026-12-16 | `eval.py`: own `CASES` dataset (name, alert, expected) with 5 new cases: failed brute force, download-only, benign, misleading SQLi, no evidence. 10-run results: 5 clean; download-only 10/10 and no-evidence 8/10 cite outside expected (alert scope) | Eval cases as behaviours to test; scope ambiguity shows up as a precision failure | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: 7 cases covering benign, misleading and no-evidence alerts" (see `git log`) |
 | 2026-12-16 | `eval.py`: `unexpected()` + a "runs citing outside expected" line per alert, with the extra IDs | Precision next to recall: "found all expected" can't see extra citations | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: count citations outside the expected families" (see `git log`) |
 | 2026-12-16 | Agent prompt: mapping rule (sudo to root by a compromised account = T1548.003) and "map only the alert's activity". 10-run eval: SSH 10/10 all expected (T1548.003 was 6/10), web 10/10 with no off-alert citations | Fix by policy after reading a trace; catch prompt regressions with a multi-alert eval | `05-multi-agent/agent.py`, `STUDY.md` | "Map sudo-to-root as T1548.003; scope mapping to the alert" (see `git log`) |
@@ -845,6 +849,12 @@ An agent told to map ATT&CK techniques is biased toward mapping something. Cases
 <details><summary>Answer</summary>
 
 The agent mapped the evidence (path probing → Active Scanning) rather than the alert's claim (SQLi → Exploit Public-Facing Application). Alerts are often wrong, and an agent that just restates them adds nothing.
+</details>
+
+32. Under the indicator scope rule, the `no-evidence` alert names db01, and db01 really was compromised. Why does the agent map nothing, and where does the compromise go?
+<details><summary>Answer</summary>
+
+The alert's indicator is the IP 203.0.113.99, which appears nowhere in the logs. The host db01 is where to look, not the scope. The db01 compromise came from a different IP, 198.51.100.7, with no link to the alert, so it goes in "Other activity" for separate triage rather than being mapped to this alert. Without this rule, the agent mapped it in 8/10 runs.
 </details>
 
 ## 7. Ideas for the product version
