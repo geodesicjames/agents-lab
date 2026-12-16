@@ -57,7 +57,7 @@ def check_env_file(path: str = "../.env") -> str:
         safe = False
 
     print(f'is file "{path}" safe:  {str(safe).lower()}')
-    return safe
+    return str(safe).lower()  # tool_result content must be a string, not a bool
 
 @traceable(run_type="tool")
 def grep_log(pattern: str, file: str = "sample.log", max_lines: int = 50) -> str:
@@ -96,7 +96,7 @@ def lookup_failed_attempts_by_ip(file: str = "sample.log") -> str:
             matchCounter.update([ip_address])
     summary = []
     for ip, count in matchCounter.most_common():
-        summary.append( "\n".join(f"IP {ip} had {count} failed login attempts."))  
+        summary.append(f"IP {ip} had {count} failed login attempts.")
     return "\n".join(summary) or "no matches"
 
 
@@ -207,9 +207,6 @@ def run(question: str) -> str:
             model=MODEL, max_tokens=2048, system=SYSTEM, tools=TOOLS,
             messages=messages, tool_choice=tool_choice,
         )
-        resp = client.messages.create(
-            model=MODEL, max_tokens=2048, system=SYSTEM, tools=TOOLS, messages=messages
-        )
         total_in += resp.usage.input_tokens
         total_out += resp.usage.output_tokens
         messages.append({"role": "assistant", "content": resp.content})
@@ -223,13 +220,13 @@ def run(question: str) -> str:
             if block.type != "tool_use":
                 continue
             print(f"  step {step}: {block.name}({json.dumps(block.input)})", file=sys.stderr)
-            if block.name == "submit_report" and not is_error:
-                print(f"[{step} steps, {total_in} in / {total_out} out tokens]", file=sys.stderr)
-                return output            
             try:
                 output, is_error = TOOL_FUNCS[block.name](**block.input), False
             except Exception as e:  # errors go back to the model so it can recover
                 output, is_error = f"Error: {e}", True
+            if block.name == "submit_report" and not is_error:
+                print(f"[{step} steps, {total_in} in / {total_out} out tokens]", file=sys.stderr)
+                return output
             results.append({
                 "type": "tool_result", "tool_use_id": block.id,
                 "content": output, "is_error": is_error,

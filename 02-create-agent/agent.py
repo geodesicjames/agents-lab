@@ -1,4 +1,4 @@
-"""Week 2: k.
+"""Week 2: the Week 1 agent rebuilt with create_agent and middleware.
 
 It should do everything the Week 1 agent does, in about a third of the code, 
 plus a new block_ip tool that pauses for your approval before it runs.
@@ -15,22 +15,16 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddleware, SummarizationMiddleware
 from langgraph.types import Command
 
-import anthropic
 from dotenv import load_dotenv
-from langsmith.wrappers import wrap_anthropic
 
 load_dotenv()
 
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
 DATA = (Path(__file__).parent / "data").resolve()
-MAX_STEPS = 10
-
-# wrap_anthropic sends every model call to LangSmith as a trace span.
-client = wrap_anthropic(anthropic.Anthropic())
 
 SYSTEM = """You are a security analyst assistant. Investigate using the tools.
 Base every claim on tool output; cite log lines. If evidence is missing, say so.
-Finish with a calling submit_report function to generate a json report in json format : 
+Finish with a json report:
 {"verdict": ..., "severity": "LOW|MEDIUM|HIGH", "actions": [...]}"""
 
 
@@ -66,7 +60,7 @@ def check_env_file(path: str = "../.env") -> str:
         safe = False
 
     print(f'is file "{path}" safe:  {str(safe).lower()}')
-    return safe
+    return str(safe).lower()
 
 @tool
 def grep_log(pattern: str, file: str = "sample.log", max_lines: int = 50) -> str:
@@ -84,13 +78,13 @@ def lookup_ip(ip: str) -> str:
     return json.dumps(intel.get(ip, {"reputation": "unknown"}))
 
 agent = create_agent(
-    model=os.getenv("MODEL"),
+    model=MODEL,
     tools=[block_ip, read_file, grep_log, lookup_ip, check_env_file],
     system_prompt=SYSTEM,
     middleware=[
         HumanInTheLoopMiddleware(interrupt_on={
             "block_ip": {"allowed_decisions": ["approve", "edit", "reject"]},
-            "grep_log": False, "lookup_ip": False, "read_file": False, "count_by_ip": False,
+            "grep_log": False, "lookup_ip": False, "read_file": False, "check_env_file": False,
         }),
         ToolRetryMiddleware(
             max_retries=2, 
@@ -123,8 +117,8 @@ if __name__ == "__main__":
                 decisions.append({"type": "approve"})
             elif choice == "reject":
                 decisions.append({"type": "reject", "message": input("reason? > ")})
-            else:  # edit: exercise for you, e.g. prompt for a new IP
-                ...
+            else:  # edit not built yet (exercise: prompt for new args, send {"type": "edit", "edited_action": {...}}); fail closed
+                decisions.append({"type": "reject", "message": "Edit is not implemented yet."})
         result = agent.invoke(Command(resume={"decisions": decisions}),
                               config=config, version="v2")
 

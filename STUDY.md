@@ -46,19 +46,19 @@ flowchart LR
 
 | Concept | What it is (one line) | Where in the code | Docs |
 | --- | --- | --- | --- |
-| Agent loop | Call the model, run the tools it asks for, send results back, repeat until no tool call | `01-raw-loop/agent.py:195-239` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) |
+| Agent loop | Call the model, run the tools it asks for, send results back, repeat until no tool call | `01-raw-loop/agent.py:195-236` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) |
 | Tool schema = prompt | The model sees only name, description and JSON schema, so the description is the instruction | `01-raw-loop/agent.py:122-190`, `05-multi-agent/tools.py:11-22` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Forced tool choice | `tool_choice={"type":"tool",...}` makes the model call one specific tool | `01-raw-loop/agent.py:201-204` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
-| Tool errors as results | Exceptions go back as `is_error` tool results so the model can recover | `01-raw-loop/agent.py:229-236` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
+| Tool errors as results | Exceptions go back as `is_error` tool results so the model can recover | `01-raw-loop/agent.py:223-233` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
 | Path sandboxing | `_safe()` resolves paths and refuses anything outside `data/` | `03-MCP/server.py:23-28` | — |
 | Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:28-29,47`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
 | `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:32`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
-| `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:46-84` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:86-108`, `04-langgraph/triage.py:100-109`, `05-multi-agent/agent.py:78` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
-| Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:90-106` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
-| HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:91-94,117-129` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
-| ToolRetryMiddleware | Retries failing calls to named tools | `02-create-agent/agent.py:95-99` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
-| SummarizationMiddleware | Compresses old messages once a message/token threshold is hit | `02-create-agent/agent.py:100-104` | [Short-term memory](https://docs.langchain.com/oss/python/langchain/short-term-memory) |
+| `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:40-78` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
+| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:80-102`, `04-langgraph/triage.py:100-109`, `05-multi-agent/agent.py:78` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
+| Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:84-100` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:85-88,111-123` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
+| ToolRetryMiddleware | Retries failing calls to named tools | `02-create-agent/agent.py:89-93` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| SummarizationMiddleware | Compresses old messages once a message/token threshold is hit | `02-create-agent/agent.py:94-98` | [Short-term memory](https://docs.langchain.com/oss/python/langchain/short-term-memory) |
 | MCP server | Process that exposes tools/resources/prompts over the Model Context Protocol | `03-MCP/server.py` | [MCP architecture](https://modelcontextprotocol.io/docs/learn/architecture), [FastMCP](https://gofastmcp.com) |
 | MCP resource | Read-only data addressed by URI (`docs://runbook`), not a callable action | `03-MCP/server.py:18-21` | [MCP resources](https://modelcontextprotocol.io/docs/learn/server-concepts) |
 | stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:278-284` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
@@ -71,7 +71,7 @@ flowchart LR
 | Deterministic guardrail node | Plain code checks LLM output (valid IP, seen in evidence, not internal) | `04-langgraph/triage.py:114-136` | — |
 | Agent as a node (subgraph) | A `create_agent` graph invoked inside a node; it shows up as a subgraph in streams | `04-langgraph/triage.py:184-186` | [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
 | `interrupt()` | Pauses the graph inside a node; `Command(resume=...)` restarts that node with the value | `04-langgraph/triage.py:140-145,354` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
-| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:107`, `04-langgraph/triage.py:336-342` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:101`, `04-langgraph/triage.py:336-342` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
 | Threads | `config={"configurable": {"thread_id": ...}}` selects which saved conversation/run to continue | `04-langgraph/triage.py:345-348` | [Persistence: threads](https://docs.langchain.com/oss/python/langgraph/persistence#threads) |
 | Idempotent side effects | `block_ip` does nothing if the IP is already listed, because nodes re-run on resume/fork | `04-langgraph/triage.py:68-80` | [Durable execution](https://docs.langchain.com/oss/python/langgraph/durable-execution) |
 | Streaming modes | `updates`, `custom` (`get_stream_writer`), `messages` (tokens), `subgraphs=True` | `04-langgraph/triage.py:168-177,294-329` | [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming) |
@@ -109,7 +109,7 @@ reply = model.invoke("Reply with exactly: setup works")
 
 **Purpose.** Shows that an "agent" is just a loop: no framework, only the Anthropic SDK and hand-written JSON tool schemas.
 
-**Key code.** The loop, `01-raw-loop/agent.py:200-237` (condensed):
+**Key code.** The loop, `01-raw-loop/agent.py:200-234` (condensed):
 ```python
 for step in range(1, MAX_STEPS + 1):
     tool_choice = {"type": "tool", "name": "submit_report"} if step == MAX_STEPS else {"type": "auto"}
@@ -132,17 +132,16 @@ for step in range(1, MAX_STEPS + 1):
 **Alternatives.** The rest of the repo: `create_agent` (3.3) and an explicit graph (3.5).
 
 **Gotchas.**
-> NOTE: Known bugs in this file, left in as a record of what was learned:
-> - `client.messages.create` is called **twice** per step (`:206-212`). The second call drops the forced `tool_choice` and doubles the cost.
-> - `:226` reads `is_error` before it's assigned, so the first `submit_report` raises `UnboundLocalError`.
-> - `lookup_failed_attempts_by_ip` (`:99`) runs `"\n".join(...)` on a single string, which puts a newline between every character. The fixed version is in `03-MCP/server.py:68`.
-> - That tool's description is `"IP tool"` (`:158`). This was deliberate, to see how a vague description affects tool choice.
+- **One model call per step.** An earlier version called `messages.create` a second time without `tool_choice`, which silently undid the forced `submit_report` and doubled the cost.
+- **Run the tool, then check for the final-answer tool.** The `submit_report` early return (`:223-229`) must come *after* the tool runs, because it needs that call's `output` and `is_error`. Checking first read `is_error` before it was assigned.
+- **`tool_result.content` must be a string (or content blocks).** `check_env_file` used to return a `bool`, which the API rejects. Frameworks hide this by converting tool output to a string for you.
+> NOTE: `lookup_failed_attempts_by_ip`'s description is still `"IP tool"` (`:158`), with the good one commented out above it. Its effect on tool choice is worth watching; in a test run the agent still called it on step 1.
 
 ### 3.3 create_agent (`02-create-agent/`)
 
 **Purpose.** Rebuilds Week 1 with LangChain 1.x, in about a third of the code, and adds a `block_ip` tool that waits for human approval before it runs.
 
-**Key code.** `02-create-agent/agent.py:86-108`
+**Key code.** `02-create-agent/agent.py:80-102`
 ```python
 agent = create_agent(
     model=os.getenv("MODEL"),
@@ -156,7 +155,7 @@ agent = create_agent(
     checkpointer=InMemorySaver(),
 )
 ```
-Resume loop, `:114-129`:
+Resume loop, `:108-123`:
 ```python
 result = agent.invoke({"messages": [...]}, config=config, version="v2")
 while result.interrupts:
@@ -174,12 +173,10 @@ while result.interrupts:
 
 **Gotchas.**
 - Summarizing at 2,000 tokens is very aggressive. It was set low to watch summarization happen.
-> NOTE: Known issues:
-> - `interrupt_on` names `count_by_ip`, a tool that doesn't exist.
-> - The `edit` branch (`:126-127`) is `...`, so it adds no decision. A resume then has fewer decisions than action requests, and the middleware rejects it.
-> - `model=os.getenv("MODEL")` has no default.
-> - `client = wrap_anthropic(...)` is never used.
-> - `02-create-agent/data/` is also a uv workspace member, with its own `pyproject.toml` that depends on `deepagents`, and it has Windows `:Zone.Identifier` files. This looks accidental.
+- **One decision per action request.** The resume loop must append a decision for every `action_requests` entry, or the middleware rejects the resume. Anything other than approve/reject is currently treated as a reject, to fail closed (`:111-123`). Writing the real `edit` (`{"type": "edit", "edited_action": {"name": ..., "args": {...}}}`) is left as an exercise.
+- **The prompt must match the tools.** `SYSTEM` used to say "call submit_report", a tool this agent doesn't have. Prompts copied from Week 1 can point at tools that no longer exist.
+- **Summarization can erase evidence.** In a test run the 2,000-token trigger fired mid-investigation, and the summary claimed no logs had been examined. The agent recovered because the tool messages stayed in the kept window, but a summary like that is a silent failure. Raise the trigger, or summarize only conversations that run longer.
+> NOTE: `02-create-agent/data/` is also a uv workspace member, with its own `pyproject.toml` that depends on `deepagents`, and it has Windows `:Zone.Identifier` files. This looks accidental.
 
 ### 3.4 ops-mcp server (`03-MCP/`)
 
@@ -504,7 +501,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
-| | | | | |
+| 2026-12-16 | Fixed Week 1–2 bugs. 01: one model call per step, `submit_report` checked after the tool runs, string-only tool results, fixed the failed-login summary. 02: removed the unused client and `submit_report` from the prompt, `MODEL` default, HITL `interrupt_on` names a real tool, `edit` fails closed | Tool-result contract; final-answer tool; HITL needs one decision per action request; the prompt must match the tools | `01-raw-loop/agent.py`, `02-create-agent/agent.py`, `STUDY.md` | "Fix Week 1–2 agent bugs" (see `git log`) |
 
 ## 6. Test yourself
 
@@ -515,7 +512,7 @@ _Questions to answer without looking at the code; answers in a collapsed `<detai
 1. In the raw loop, how does the code know the model wants another round, and where do tool results go in the message list?
 <details><summary>Answer</summary>
 
-`resp.stop_reason == "tool_use"`. Results are sent back as a **user** message holding `tool_result` blocks, each matched to its call by `tool_use_id` (`01-raw-loop/agent.py:217-237`).
+`resp.stop_reason == "tool_use"`. Results are sent back as a **user** message holding `tool_result` blocks, each matched to its call by `tool_use_id` (`01-raw-loop/agent.py:214-234`).
 </details>
 
 2. Why does `_safe()` call `.resolve()` before checking that the path is inside `data/`?
@@ -524,10 +521,16 @@ _Questions to answer without looking at the code; answers in a collapsed `<detai
 A plain string or prefix check misses `../`, symlinks and paths like `data2/`. Resolving gives the real absolute path; then `DATA in path.parents` is a reliable containment test.
 </details>
 
-3. Two lines of `01-raw-loop/agent.py` make the forced `submit_report` on the last step ineffective, and also double the cost. Which two, and why?
+3. An earlier version of the raw loop called `messages.create` twice per step, the second time without `tool_choice`. What did that break?
 <details><summary>Answer</summary>
 
-`client.messages.create` is called twice per step (`:206-212`). The second call has no `tool_choice`, so it overwrites `resp` and ignores the forced tool, and every step pays for two model calls.
+The second call overwrote `resp`, so the forced `submit_report` on the last step never happened, and every step paid for two model calls.
+</details>
+
+3b. In the raw loop, why must the `submit_report` early return come *after* the tool is executed, not before?
+<details><summary>Answer</summary>
+
+The return needs this call's `output` and `is_error`. Checked first, it either reads unassigned variables (`UnboundLocalError`) or returns the previous tool's output.
 </details>
 
 **create_agent and middleware (02)**
@@ -536,6 +539,12 @@ A plain string or prefix check misses `../`, symlinks and paths like `data2/`. R
 <details><summary>Answer</summary>
 
 The interrupt ends the call; the paused state lives only in the checkpointer. The resume (`Command(resume={"decisions": [...]})`) must use the same `thread_id` so the agent loads that state. You also need one decision per pending action request.
+</details>
+
+4b. The HITL interrupt has two `action_requests` and your loop appends only one decision. What happens, and what's the safe default for an answer you don't recognize?
+<details><summary>Answer</summary>
+
+The middleware rejects the resume because there must be one decision per request. For an unrecognized answer, append a `reject`: it fails closed, and the model learns why from the message.
 </details>
 
 5. What do `trigger` and `keep` mean in `SummarizationMiddleware`, and what's the risk of a 2,000-token trigger?
