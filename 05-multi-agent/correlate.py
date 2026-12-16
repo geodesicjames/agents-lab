@@ -8,6 +8,7 @@ from typing import Literal
 
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from pydantic import BaseModel, Field
 
 SWEEP_SYSTEM = """You sweep a whole security log for suspicious activity. Use the log and IP tools to read
@@ -32,7 +33,8 @@ class Sweep(BaseModel):
 def build_correlator(model_name: str, tools):
     log_tools = [t for t in tools if t.name != "search_mitre_attack"]  # behaviour only; mapping is triage's job
     return create_agent(init_chat_model(model_name, model_provider="anthropic"), log_tools,
-                        system_prompt=SWEEP_SYSTEM, response_format=Sweep)
+                        system_prompt=SWEEP_SYSTEM, response_format=Sweep,
+                        middleware=[AnthropicPromptCachingMiddleware()])  # same caching as the triage agent
 
 
 async def run_sweep(correlator, config: dict | None = None) -> dict:

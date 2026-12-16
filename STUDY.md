@@ -65,7 +65,7 @@ flowchart LR
 | Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:28-29,47`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
 | `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:32`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
 | `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:40-78` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:80-102`, `04-langgraph/triage.py:100-109`, `05-multi-agent/agent.py:57-58` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
+| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:80-102`, `04-langgraph/triage.py:100-109`, `05-multi-agent/agent.py:58-61` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
 | Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:84-100` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:85-88,111-123` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
 | ToolRetryMiddleware | Retries failing calls to named tools | `02-create-agent/agent.py:89-93` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
@@ -91,22 +91,23 @@ flowchart LR
 | `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:287-292` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
 | Embeddings | Text → vector; queries and documents can be embedded differently | `05-multi-agent/embeddings.py:9-21` | [Embeddings](https://docs.langchain.com/oss/python/integrations/text_embedding), [FastEmbed](https://qdrant.github.io/fastembed/) |
 | Vector store | Stores (vector, Document) pairs; similarity search with scores | `05-multi-agent/attack.py:61-67` | [Vector stores](https://docs.langchain.com/oss/python/integrations/vectorstores) |
-| Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:57-58` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
+| Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:58-61` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | BM25 | Keyword ranking: term frequency × rarity (IDF), normalized for document length | `05-multi-agent/hybrid.py:24-43` | [Okapi BM25](https://en.wikipedia.org/wiki/Okapi_BM25) |
 | Hybrid search + RRF | Fuse vector and keyword *rankings* with Σ 1/(60 + rank); no score calibration needed | `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval), [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) |
 | Correlation step | A separate agent sweeps the whole log once per batch; code merges its incidents into every report | `05-multi-agent/correlate.py`, `05-multi-agent/pipeline.py:60-66` | [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
 | `Send` fan-out (map-reduce) | A routing function returns `Send(node, payload)` objects: one task per item, each with its own input instead of the graph state | `05-multi-agent/pipeline.py:51-53` | [Graph API: Send](https://docs.langchain.com/oss/python/langgraph/graph-api#send) |
 | Supersteps / parallel join | Nodes started in the same step run concurrently; an edge from each into `merge` makes it run once, after all of them | `05-multi-agent/pipeline.py:73-77` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api), [Pregel](https://docs.langchain.com/oss/python/langgraph/pregel) |
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
-| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:132` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
+| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:140` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:21-36` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:58-61`, `05-multi-agent/correlate.py:33-37`, `05-multi-agent/eval.py:114-117` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
-| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:46-55` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:47-56` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Eval-driven iteration | Eval → read a failing trace → fix at the layer that caused it (retrieval, tool description, prompt, eval) → rerun every case | STUDY.md §3.9, `05-multi-agent/eval.py` | [Evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
-| Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:33`, `05-multi-agent/eval.py:55-58` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
+| Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:34`, `05-multi-agent/eval.py:55-58` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 
 ## 3. Walkthrough by component
 
@@ -438,9 +439,9 @@ def search(self, query, k, min_score):
 - The `__main__` self-test pins the three queries that vector search alone got wrong, and checks that raw log lines still miss.
 
 The agent and the grounding check, `05-multi-agent/agent.py`:
-- `build_agent()` (`:57-58`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. The pipeline graph (see "Pipeline graph" below) runs it once per alert, and `eval.py` runs that same graph, so the eval measures what the demo runs. The system prompt (`:23-33`) asks for ATT&CK IDs with source links, forbids recommending a response for now, limits mapping to the alert's own indicators (its IP, account or event) plus the steps that directly led to it or followed from it, treats a named host as where to look rather than the scope, maps nothing if the indicators aren't in the logs, reports only the alert's own activity (the sweep covers the rest of the log), sets one mapping rule (sudo to root by a compromised account = T1548.003), and ends the report with a `TECHNIQUES: …` line for scoring.
-- `grounding()` (`:46-55`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:62-73`) unit-tests this with handmade messages.
-- The old `run()`/`main()` are gone: running `agent.py` without flags now calls `pipeline.main()` (`:74-76`).
+- `build_agent()` (`:58-61`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer. Its only middleware is prompt caching (see "Prompt caching" below). The pipeline graph (see "Pipeline graph" below) runs it once per alert, and `eval.py` runs that same graph, so the eval measures what the demo runs. The system prompt (`:24-34`) asks for ATT&CK IDs with source links, forbids recommending a response for now, limits mapping to the alert's own indicators (its IP, account or event) plus the steps that directly led to it or followed from it, treats a named host as where to look rather than the scope, maps nothing if the indicators aren't in the logs, reports only the alert's own activity (the sweep covers the rest of the log), sets one mapping rule (sudo to root by a compromised account = T1548.003), and ends the report with a `TECHNIQUES: …` line for scoring.
+- `grounding()` (`:47-56`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:64-76`) unit-tests this with handmade messages.
+- The old `run()`/`main()` are gone: running `agent.py` without flags now calls `pipeline.main()` (`:77-79`).
 
 **Why this way.**
 - **Agentic RAG vs a fixed retrieve-then-generate pipeline:** the agent first works out *what happened* with the log/IP tools, then searches with behaviour descriptions. A fixed pipeline would have to search on the raw alert text, which is exactly the "bad" query above.
@@ -485,22 +486,22 @@ flowchart LR
 
 **Key code.**
 ```python
-class Incident(BaseModel):                                          # :21-25
+class Incident(BaseModel):                                          # :22-26
     ip: str; host: str; summary: str; severity: Literal["LOW", "MEDIUM", "HIGH"]
-class Sweep(BaseModel):                                             # :28-29
+class Sweep(BaseModel):                                             # :29-30
     incidents: list[Incident]
 
-def build_correlator(model_name, tools):                             # :32-35
+def build_correlator(model_name, tools):                             # :33-37
     log_tools = [t for t in tools if t.name != "search_mitre_attack"]   # behaviour only, no mapping
     return create_agent(init_chat_model(model_name, ...), log_tools,
                         system_prompt=SWEEP_SYSTEM, response_format=Sweep)
 
-async def sweep(correlator) -> list[Incident]:                      # :43-44
+async def sweep(correlator) -> list[Incident]:                      # :45-46
     return (await run_sweep(correlator))["structured_response"].incidents
 
-def other_activity(report, incidents) -> str:                       # :50-61
+def other_activity(report, incidents) -> str:                       # :52-63
     # every incident, most severe first; "(also mentioned above)" if the report already names the IP
-def with_other_activity(report, incidents) -> str:                  # :64-72
+def with_other_activity(report, incidents) -> str:                  # :66-74
     # insert that section before the report's last TECHNIQUES: line
 ```
 
@@ -589,6 +590,39 @@ builder.add_edge("triage", "merge"); builder.add_edge("sweep", "merge")         
 
 > NOTE: The 10-batch eval on the graph stopped after 3 batches because the API credit ran out (2026-12-16). The 3 completed batches (21 triage branches + 3 sweeps) were clean: every case all expected 3/3, 0/3 outside expected, every flag 3/3, sweeps 3/3 with the same 3 incidents (about 4.8k tokens). There was one ungrounded T1078 aside in `benign-deploy`. Rerun `eval.py --runs 10` to confirm with the full sample.
 
+#### Prompt caching (`agent.py`, `correlate.py`)
+
+**Purpose.** Cut the token bill. An agent loop resends everything on every model call: the tool definitions, the system prompt and the whole conversation so far. A triage run with 4 searches makes about 6 calls, so the first part of the request is paid for 6 times. Prompt caching lets Anthropic keep that prefix for 5 minutes, and each later read costs a fraction of the input price.
+
+**Key code.**
+```python
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
+create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCachingMiddleware()])   # agent.py:58-61, correlate.py:33-37
+```
+The middleware wraps every model call and adds three `cache_control` breakpoints, checked offline by capturing the request payload:
+1. the **last tool definition**, which caches the whole tool list;
+2. the **system prompt**;
+3. a top-level `cache_control`, which marks the **end of the conversation**, so the next step of the loop reads everything up to here from cache.
+
+The request is laid out as tools → system → messages, and caching is a **prefix match**: a breakpoint caches everything before it. Step 2 of a run reads step 1's request from cache and pays full price only for the new tool result.
+
+**Measuring it.** LangChain puts cache reads in `usage_metadata["input_token_details"]["cache_read"]`, and they are **already included** in `input_tokens`/`total_tokens`. So `tokens()` in the eval still counts what the model processed, not what you pay. `cached()` (`eval.py:114-117`) sums the cache reads, and each case's averages line, and the sweep's, now ends with "N% read from cache".
+
+**Why this way.** It's one line per agent with a maintained middleware, and it's offline-checkable. Writing `cache_control` blocks by hand is more code to get the same three breakpoints.
+
+**Alternatives.**
+- `ttl="1h"`: cache writes cost 2× instead of 1.25×, but entries survive gaps longer than 5 minutes between runs. Not needed while each eval batch reuses the cache within seconds.
+- Manual `cache_control` on chosen blocks. Use it only when you need control over the 4-breakpoint budget.
+- A cheaper model for trial runs. This is a separate lever, and it can be combined with caching.
+
+**Gotchas.**
+- **A prefix that's too short isn't cached, and nothing tells you.** The minimum is 512 tokens on Sonnet 5.5 (higher on some older models). The sweep's tools + system are about 400 tokens, so its first call writes nothing. The tail breakpoint starts caching once the conversation grows past the minimum.
+- **Anything that changes the prefix breaks the cache:** a timestamp in the system prompt, tools in a different order, a different model. MCP tools come back in the server's order, so the list is stable today.
+- **Parallel branches start cold.** In a batch, the first 3 triage branches all start at once, so each writes the tools + system cache; later branches read it. The cache is per model and per workspace.
+- **Cost:** writes are 1.25× the input price, reads 0.05× on Sonnet 5.5. A prefix that is written and never read costs 25% more than no caching, which can happen for a one-step run. In an agent loop it pays for itself from the second call.
+
+> NOTE: Added 2026-12-16 with no API credit, so it's only checked offline (request payloads carry the 3 breakpoints; self-checks pass). The real saving is unmeasured until the next eval run shows the "read from cache" percentage.
+
 #### Multi-run eval (`05-multi-agent/eval.py`)
 
 **Purpose.** One run is one sample: the web report cited T1595.002 in one run and not the next. The eval runs each alert N times and reports *rates*, so a prompt or retrieval change can be judged by numbers rather than by one lucky or unlucky run.
@@ -604,15 +638,15 @@ def other_activity_ips(report):      # :61-64  IPs after the last "Other activit
 def families_found(ids, expected):   # :67-68  T1110.001 counts for T1110
 def unexpected(ids, expected):       # :71-73  cited IDs outside every expected family
 
-def score(alert, messages, report):   # :113-125  messages = triage conversation, report = what a reader gets
+def score(alert, messages, report):   # :120-133  messages = triage conversation, report = what a reader gets
     return {"cited": cited(report), "flagged": other_activity_ips(report), "ungrounded": ..., "searches": ..., "tokens": ...}
 
-async def one_batch(graph, run):      # :128-138  one pipeline graph run = 1 sweep + every case, in parallel
+async def one_batch(graph, run):      # :136-146  one pipeline graph run = 1 sweep + every case, in parallel
     state = await graph.ainvoke({"alerts": [alert for _, alert, *_ in CASES]},
                                 config={"tags": ["eval"], "metadata": {"run": run}, "max_concurrency": CONCURRENCY})
     ...score each state["triaged"] entry against its merged state["reports"] entry
 
-async def main(runs):                 # :141-160  async with pipeline() as graph: batches in sequence, try/except each
+async def main(runs):                 # :150-169  async with pipeline() as graph: batches in sequence, try/except each
 ```
 `CASES` is the eval's own dataset, separate from `agent.ALERTS`: the demo can change without silently changing what's measured. The first two cases copy the demo alerts word for word. Each case is a behaviour to test, not just another input:
 
@@ -917,6 +951,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Prompt caching: `AnthropicPromptCachingMiddleware` on the triage and sweep agents (breakpoints on tools, system and the conversation tail). `eval.py` reports the share of input read from cache. Checked offline only; no API credit to measure the saving | Prompt caching as a prefix match; cache reads hidden inside token totals | `05-multi-agent/agent.py`, `05-multi-agent/correlate.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Cache agent prompts: tools, system and conversation prefix" (see `git log`) |
 | 2026-12-16 | Pipeline as a LangGraph graph `pipeline.py`: `Send` one triage branch per alert + the sweep in the same superstep → `merge` node (code). `operator.add` reducer on `triaged`, `RetryPolicy` on model nodes, async context-manager factory registered as `soc_pipeline` in `langgraph.json`; blocking setup moved to `asyncio.to_thread` for `langgraph dev`. `agent.py` keeps only the triage agent; `eval.py` runs one graph per batch with `max_concurrency=3`. Eval: 3 of 10 batches before the API credit ran out, all clean | Map-reduce with `Send`; reducers for parallel writes; superstep join; retry policies; graph factory for Studio | `05-multi-agent/pipeline.py` (new), `05-multi-agent/agent.py`, `05-multi-agent/eval.py`, `langgraph.json`, `STUDY.md` | "Run the batch as a LangGraph graph: Send fan-out, parallel sweep, merge node" (see `git log`) |
 | 2026-12-16 | Correlation step: `correlate.py` agent sweeps the whole log once per batch (`response_format=Sweep`), and `with_other_activity()` merges its incidents into every report. The triage prompt reports only the alert's own activity. `agent.py` and `eval.py` run 1 sweep + N alerts per batch. 10 batches: every flag case 10/10 (web-probe was 7/10, misleading-sqli 3/10), mapping clean, sweep stable | Splitting a job across agents by responsibility; agent structured output; deterministic merge | `05-multi-agent/correlate.py` (new), `05-multi-agent/agent.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Move the log-wide sweep into a separate correlation step" (see `git log`) |
 | 2026-12-16 | `eval.py`: `must_flag` per case + `other_activity_ips()`. Rule: the db01 compromise (198.51.100.7) must be flagged under "Other activity" in every report not about it. First run: flags 10/10 on 3 cases, web-probe 7/10, misleading-sqli 3/10 (the agent never looks at db01 on web alerts). Mapping unchanged and clean. STUDY §3.9 written: the eval-driven loop with 6 worked examples | Scoring behaviour that mapping can't see; check the measurement before the agent; investigation coverage as a design question | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: score Other activity flags; document the eval-driven loop" (see `git log`) |
@@ -1186,6 +1221,12 @@ A validated Pydantic object in `result["structured_response"]` (here `Sweep.inci
 <details><summary>Answer</summary>
 
 Before, one failed alert cost one result. In the graph, a node that fails after its retries fails the whole run, so the whole batch is lost. `RetryPolicy(max_attempts=3)` on the model-calling nodes absorbs transient errors, and the eval's `try/except` per batch keeps one bad batch from stopping the rest. Permanent errors, like the API credit running out, still fail every batch.
+</details>
+
+39. Why does prompt caching save so much in an agent loop specifically, and why doesn't the eval's `avg tokens` number go down after adding it?
+<details><summary>Answer</summary>
+
+Each step of the loop resends tools + system + every earlier message, and a cache breakpoint at the end of the conversation lets the next step read all of that from cache at 0.05× the input price (Sonnet 5.5), paying full price only for the new part. `avg tokens` doesn't drop because LangChain counts cache reads *inside* `input_tokens`: the model still processes them, they're just billed less. The saving shows up in the new "read from cache" percentage, and in dollars in the Console.
 </details>
 
 ## 7. Ideas for the product version

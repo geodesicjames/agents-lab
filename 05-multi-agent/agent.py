@@ -8,6 +8,7 @@ import re
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
@@ -55,7 +56,9 @@ def grounding(messages: list) -> dict[str, set[str]]:
     }
 
 def build_agent(tools):
-    return create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=SYSTEM)
+    # caching: each loop step resends tools + system + the conversation so far; cache them instead of paying full price
+    return create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=SYSTEM,
+                        middleware=[AnthropicPromptCachingMiddleware()])
 
 
 if __name__ == "__main__":

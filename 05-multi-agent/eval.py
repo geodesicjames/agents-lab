@@ -101,13 +101,20 @@ def summarize(results: list, cases: list[tuple[str, str, set[str], set[str]]], r
         print(f"runs with ungrounded IDs/links: {sum(bool(r['ungrounded']) for r in rs)}/{len(rs)}"
               + (f"  {dict(ungrounded)}" if ungrounded else ""))
         print(f"avg searches {sum(r['searches'] for r in rs) / len(rs):.1f}, "
-              f"avg tokens {sum(r['tokens'] for r in rs) / len(rs):,.0f}")
+              f"avg tokens {sum(r['tokens'] for r in rs) / len(rs):,.0f}, "
+              f"{sum(r['cached'] for r in rs) / max(1, sum(r['tokens'] for r in rs)):.0%} read from cache")
     if failed:
         print(f"\n{len(failed)} run(s) raised; first: {failed[0]!r}")
 
 
 def tokens(messages: list) -> int:
     return sum((getattr(m, "usage_metadata", None) or {}).get("total_tokens", 0) for m in messages)
+
+
+def cached(messages: list) -> int:
+    """Input tokens read from the prompt cache (billed at a fraction of the input price); already inside tokens()."""
+    return sum(((getattr(m, "usage_metadata", None) or {}).get("input_token_details") or {}).get("cache_read") or 0
+               for m in messages)
 
 
 def score(alert: int, messages: list, report: str) -> dict:
@@ -122,6 +129,7 @@ def score(alert: int, messages: list, report: str) -> dict:
         "flagged": other_activity_ips(report),
         "searches": sum(m.type == "tool" and m.name == "search_mitre_attack" for m in messages),
         "tokens": tokens(messages),
+        "cached": cached(messages),
     }
 
 
@@ -133,7 +141,8 @@ async def one_batch(graph, run: int) -> list:
     )
     triaged = sorted(state["triaged"], key=lambda t: t["index"])
     sweep_stats = {"sweep": run, "ips": {i.ip for i in state["incidents"]}, "incidents": len(state["incidents"]),
-                   "tokens": tokens(state["sweep_messages"])}
+                   "tokens": tokens(state["sweep_messages"]),
+                   "cached": cached(state["sweep_messages"])}
     print(f"  done: batch {run} ({len(state['incidents'])} incidents)")
     return [sweep_stats, *(score(t["index"], t["messages"], r) for t, r in zip(triaged, state["reports"]))]
 
@@ -157,7 +166,8 @@ async def main(runs: int) -> None:
         print(f"found {', '.join(sorted(COMPROMISE))}: {sum(COMPROMISE <= s['ips'] for s in sweeps)}/{len(sweeps)}")
         print(f"incidents per sweep: {Counter(s['incidents'] for s in sweeps)}; "
               f"IPs seen: {dict(Counter(ip for s in sweeps for ip in s['ips']))}")
-        print(f"avg tokens {sum(s['tokens'] for s in sweeps) / len(sweeps):,.0f}")
+        print(f"avg tokens {sum(s['tokens'] for s in sweeps) / len(sweeps):,.0f}, "
+              f"{sum(s['cached'] for s in sweeps) / max(1, sum(s['tokens'] for s in sweeps)):.0%} read from cache")
 
 
 if __name__ == "__main__":
@@ -176,12 +186,16 @@ if __name__ == "__main__":
         assert other_activity_ips(report) == {"198.51.100.7"}   # not the alert IP above, not text after TECHNIQUES
         assert other_activity_ips("no such section, 198.51.100.7") == set()
         fake = [
-            {"alert": 0, "cited": {"T1110.001", "T1078", "T1105", "T1548.003"}, "ungrounded": set(), "flagged": set(), "searches": 4, "tokens": 9000},
-            {"alert": 0, "cited": {"T1110.001", "T1021.004"}, "ungrounded": {"T1078"}, "flagged": set(), "searches": 3, "tokens": 8000},
-            {"alert": 1, "cited": set(), "ungrounded": set(), "flagged": {"192.0.2.88"}, "searches": 2, "tokens": 5000},
+            {"alert": 0, "cited": {"T1110.001", "T1078", "T1105", "T1548.003"}, "ungrounded": set(), "flagged": set(), "searches": 4, "tokens": 9000, "cached": 6000},
+            {"alert": 0, "cited": {"T1110.001", "T1021.004"}, "ungrounded": {"T1078"}, "flagged": set(), "searches": 3, "tokens": 8000, "cached": 0},
+            {"alert": 1, "cited": set(), "ungrounded": set(), "flagged": {"192.0.2.88"}, "searches": 2, "tokens": 5000, "cached": 2500},
             RuntimeError("rate limited"),
         ]
         summarize(fake, [("ssh", "ssh alert", CASES[0][2], set()), ("benign", "benign alert", set(), COMPROMISE)], runs=2)
+        from langchain_core.messages import AIMessage
+        m = AIMessage("", usage_metadata={"input_tokens": 900, "output_tokens": 100, "total_tokens": 1000,
+                                          "input_token_details": {"cache_read": 700}})
+        assert (tokens([m]), cached([m]), cached([AIMessage("x")])) == (1000, 700, 0)
         print("\nok")
     else:
         asyncio.run(main(args.runs))
