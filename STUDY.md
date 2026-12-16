@@ -423,9 +423,9 @@ def search(self, query, k, min_score):
 - The `__main__` self-test pins the three queries that vector search alone got wrong, and checks that raw log lines still miss.
 
 The agent and the grounding check, `05-multi-agent/agent.py`:
-- `build_agent()` (`:75-76`) and `main()` (`:79-85`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. `eval.py` uses the same `build_agent`, so it measures the same agent. The system prompt (`:28-32`) asks for ATT&CK IDs with source links, forbids recommending a response for now, and ends the report with a `TECHNIQUES: …` line for scoring.
-- `grounding()` (`:45-54`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:89-100`) unit-tests this with handmade messages.
-- `run()` (`:56-72`) streams with `stream_mode="updates"` and prints each tool call and the first line of its result.
+- `build_agent()` (`:79-80`) and `main()` (`:83-89`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. `eval.py` uses the same `build_agent`, so it measures the same agent. The system prompt (`:28-36`) asks for ATT&CK IDs with source links, forbids recommending a response for now, limits mapping to the alert's own activity (anything else goes in a one-line "Other activity" note), sets one mapping rule (sudo to root by a compromised account = T1548.003), and ends the report with a `TECHNIQUES: …` line for scoring.
+- `grounding()` (`:49-58`) uses regexes to list technique IDs and URLs in the final report that **never appeared in any `search_mitre_attack` result**. A cited link the tool never returned means the model presented its own memory as a lookup. `--selfcheck` (`:93-104`) unit-tests this with handmade messages.
+- `run()` (`:60-76`) streams with `stream_mode="updates"` and prints each tool call and the first line of its result.
 
 **Why this way.**
 - **Agentic RAG vs a fixed retrieve-then-generate pipeline:** the agent first works out *what happened* with the log/IP tools, then searches with behaviour descriptions. A fixed pipeline would have to search on the raw alert text, which is exactly the "bad" query above.
@@ -486,6 +486,17 @@ Per alert it prints how often each technique was cited (flagged if expected), ho
 | SSH | 4/5 | T1078, T1105, T1110.001: 5/5; T1548.003: 4/5 | 0/5 | 4.0 / ~10.9k |
 | Web | 5/5 (T1595 family) | T1595.002: 4/5; T1595.003: 3/5 | 2/5 (T1110 mentioned, not searched) | 1.8 / ~12.0k |
 
+**Using it: the sudo citation** (all 2026-12-16):
+
+| Step | SSH: T1548.003 | Web: off-alert citations | Web avg searches |
+| --- | --- | --- | --- |
+| Baseline, two 5-run evals | 4/5 and 2/5 (6/10) | 0/10 | 1.2–1.8 |
+| + mapping rule "sudo to root by a compromised account = T1548.003" (10 runs) | 10/10 | **10/10** (T1110.001, T1078, T1548.003, T1105) | 5.0 |
+| + "map only the alert's activity; other activity in one line, unmapped" (10 runs) | 10/10 | 0/10 | 1.6 |
+
+- **Diagnosis came from a trace, not the numbers.** In a run without T1548.003, the search had returned it first (0.73), and the report said "Considered but not mapped… it does not show sudoers modification or sudo caching abuse." That was a definitional call by the model, not a retrieval miss, so the fix was a policy line in the prompt, not a retrieval change.
+- **The fix caused a regression elsewhere.** The rule mentions "a compromised account", and the web agent started reading the whole log and mapping the db01 SSH compromise too. Only the eval's per-alert citation table exposed it. A scoping line fixed it, and web runs now converge on T1595.002 (9/10).
+
 **Why this way.** A plain script with a hand-written expected set is the smallest eval that answers "did this change help?". It reuses `build_agent` and `grounding` from `agent.py`.
 
 **Alternatives.**
@@ -496,6 +507,7 @@ Per alert it prints how often each technique was cited (flagged if expected), ho
 **Gotchas.**
 - 5 runs is small. A 4/5 vs 5/5 difference is within noise; use 10 to 20 runs before trusting a small change.
 - `EXPECTED` is your opinion encoded as a test. A "miss" may mean the expected set is wrong.
+- **A prompt fix for one input can change behaviour on another.** Always rerun *every* alert, not just the one you were fixing. The eval doesn't yet report "cited outside the expected families" as its own line; the regression showed up only as unmarked rows under `cited:`.
 - Token totals add up every model call's input. Long agent loops resend the whole conversation each step, so tokens grow faster than the number of searches.
 - "Ungrounded" counts *mentions* too ("the brute force (T1110) is separate"). The web alert's 2/5 is the agent naming T1110 in an aside without searching for it, not a wrong citation.
 
@@ -579,6 +591,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | Agent prompt: mapping rule (sudo to root by a compromised account = T1548.003) and "map only the alert's activity". 10-run eval: SSH 10/10 all expected (T1548.003 was 6/10), web 10/10 with no off-alert citations | Fix by policy after reading a trace; catch prompt regressions with a multi-alert eval | `05-multi-agent/agent.py`, `STUDY.md` | "Map sudo-to-root as T1548.003; scope mapping to the alert" (see `git log`) |
 | 2026-12-16 | Multi-run eval `eval.py`: N runs per alert, citation frequencies vs expected technique families, grounding failures, searches and tokens. The agent prompt ends the report with a `TECHNIQUES:` line; `build_agent()` is shared. First results: SSH 4/5 runs find all expected, web 5/5 | Evaluating a nondeterministic agent by rates; machine-readable output for scoring | `05-multi-agent/eval.py` (new), `05-multi-agent/agent.py`, `STUDY.md` | "Add multi-run eval for the RAG agent" (see `git log`) |
 | 2026-12-16 | `search_mitre_attack` docstring: drop only network protocol names; keep mechanism names that are ATT&CK terms (sudo, cron, PowerShell). Rerun: the sudo query uses "sudo" and gets T1548.003 first; grounding clean | Query rules must suit the retrieval method: with BM25 in the mix, keywords help | `05-multi-agent/tools.py`, `STUDY.md` | "Keep ATT&CK mechanism names in search queries" (see `git log`) |
 | 2026-12-16 | Hybrid search for `search_mitre_attack`: BM25 by hand + vector ranks fused with RRF, cosine floor kept, exact ID/name lookup. Sudo now ranks T1548.003 first; "valid accounts" and "T1078" return T1078 | BM25; hybrid retrieval; reciprocal rank fusion; exact lookup beside fuzzy search | `05-multi-agent/hybrid.py` (new), `05-multi-agent/tools.py`, `STUDY.md` | "Add hybrid search (vector + BM25, RRF) with exact ID/name lookup" (see `git log`) |
@@ -775,6 +788,12 @@ Reports also name techniques they *rejected* ("I did not map T1083…"), so pull
 <details><summary>Answer</summary>
 
 No. With 5 runs, one run either way is within noise. Use more runs (10–20), look at *which* technique was missing in the failing run and why (open its trace via the `eval` tag), and check that the expected set itself is right.
+</details>
+
+28. Adding the T1548.003 mapping rule fixed the SSH alert. What did it break, and how did the eval show it?
+<details><summary>Answer</summary>
+
+The web agent started reading the whole log and mapping the unrelated db01 SSH compromise (T1110.001, T1078, T1548.003, T1105) in 10/10 runs, with average searches up from about 1.5 to 5. The eval runs every alert, so the web alert's `cited:` table showed four techniques not marked `expected`. Fix: tell the agent to map only the alert's activity and to mention anything else in one unmapped line.
 </details>
 
 ## 7. Ideas for the product version
