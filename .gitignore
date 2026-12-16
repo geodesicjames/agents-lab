@@ -6,3 +6,4 @@ __pycache__/
 .langgraph_api/
 03-MCP/data/blocklist.txt
 .fastembed_cache/
+05-multi-agent/data/
