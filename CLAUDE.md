@@ -1,4 +1,4 @@
-This is a learning repo. Don't write or edit code unless I explicitly ask. Explain, review, and give hints instead.
+This is a learning repo in build-first mode: write code when I ask, explain the key decisions, and keep STUDY.md current with every change.
 
 # agents-lab
 
@@ -6,12 +6,34 @@ Learning repo for weeks 3–5 of my AI agents plan: MCP, LangGraph fundamentals,
 memory and multi-agent patterns.
 (Full plan: "AI Agents Learning Plan: LangChain, LangGraph & Beyond" — claude.ai doc)
 
-## How to help me
-- Don't write or edit code unless I explicitly ask. Explain, review, and give hints instead.
-- Hints escalate: concept → relevant API/doc → pseudocode. Full code only on request.
+## How to work in this repo
+- Write and edit code when I ask for it. I want a working project I can study afterward.
+- After each change, explain the key decisions in 2-3 lines in chat: what you did, why, and any alternative you rejected.
+- If a file or function contains a `# TODO(me)` comment, I want to write that part myself: give hints
+  (concept → relevant API/doc → pseudocode) and review my attempt, don't write it.
 - OK without asking: reading files, running code/tests, explaining errors and traces.
-- Reviews: flag bugs and non-idiomatic patterns and say why, without rewriting it for me.
+- Reviews: flag bugs and non-idiomatic patterns and say why.
+- Make small commits with descriptive messages: what changed and which concept it demonstrates,
+  e.g. `Add checkpointer: persist graph state between runs (MemorySaver)`.
 - I'm a senior Python/Django dev. Skip programming basics; focus on agent/LLM-specific parts.
+
+## Study guide: STUDY.md
+STUDY.md is a detailed study guide to this whole project, written so I can relearn every part of it later
+without the chat history. Never leave it out of date: update it in the same change as the code.
+
+With every code change:
+1. Update the relevant component section in "Walkthrough": purpose, key code (short excerpts with file path
+   and line range), why it is built this way, alternatives, gotchas.
+2. Add any new concept to the "Concepts index" table with where it appears in the code.
+3. Add a dated entry to "Change log for study": what changed, concept shown, files touched, commit hash.
+4. Add 1-2 questions to "Test yourself" about what was just built.
+5. If the architecture or request flow changed, update "Big picture" and "One request, end to end",
+   including the Mermaid diagrams.
+
+Style: explain for an experienced developer new to LangChain/LangGraph; spend the words on agent-specific
+ideas (state, reducers, nodes, edges, tools, checkpointers, memory, interrupts, streaming, MCP). Link each
+concept to its official docs page. Prefer short excerpts with explanation over whole files. Mark anything
+uncertain or temporary with `> NOTE:`.
 
 ## Current focus
 Week 5: agentic RAG first: a retrieval tool the agent calls on demand. There is no existing RAG to reuse;
