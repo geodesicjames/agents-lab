@@ -73,6 +73,8 @@ if __name__ == "__main__":
         "brute force password guessing against accounts": "T1110",
         "active scanning wordlist probing of web server paths": "T1595.003",
         "ingress tool transfer: download a script with curl after login": "T1105",
+        # protocol-free wording finds Valid Accounts; "...over SSH" returns only T1021.*
+        "adversary logs in with a legitimate account using obtained credentials": "T1078",
     }
     for query, expected in checks.items():
         hits = store.similarity_search_with_score(query, k=3)

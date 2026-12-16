@@ -373,7 +373,7 @@ Corpus and index, `05-multi-agent/attack.py`:
 - `technique_docs()` (`:42-58`) makes **one `Document` per technique**, skipping revoked or deprecated ones. `page_content` = `"T1110 Brute Force (tactics: credential-access)\n<cleaned description>"`. `metadata` = `technique_id`, `name`, `tactics`, `url`.
 - `clean()` (`:35-39`) strips `(Citation: ...)`, markdown links and `<code>` tags, which only add noise to the embeddings.
 - `load_attack_store()` (`:61-67`) embeds once (about a minute), then `dump`s vectors and text to `data/attack-index-20.1.json`. Later runs `load` in about a second.
-- The `__main__` block (`:70-83`) is a tiny **retrieval eval**: three behaviour queries, each of which must find its expected technique in the top 3.
+- The `__main__` block (`:70-85`) is a tiny **retrieval eval**: four behaviour queries, each of which must find its expected technique in the top 3. Each one is a regression test for a retrieval case that once went wrong or nearly did; the T1078 case is described in the gotchas below.
 
 The tool, `05-multi-agent/tools.py:9-34`:
 ```python
@@ -393,6 +393,7 @@ def make_attack_tool(store) -> BaseTool:
 - The docstring is the retrieval prompt. It says *when* to use the tool (to name the technique, not to decide the response), *how* to phrase the query (ATT&CK vocabulary, not raw log lines), and what to do on a miss (rephrase).
 - The **score threshold** turns "the closest 3 vectors, however bad" into an honest "no match", with a hint on how to retry.
 - Each result includes `Source: <url>` so the agent can cite it.
+- The docstring also says to **leave protocol and product names out of queries** and to **search before naming any technique**. Both came from a real run (see gotchas).
 
 The agent and the grounding check, `05-multi-agent/agent.py`:
 - `main()` (`:74-80`): the ops-mcp tools plus `search_mitre_attack` go into a single `create_agent`, with no checkpointer and no middleware. The system prompt (`:28-31`) asks for ATT&CK IDs with source links and forbids recommending a response for now.
@@ -414,6 +415,8 @@ The agent and the grounding check, `05-multi-agent/agent.py`:
 - `sentence-transformers` / `langchain-huggingface`, which are installed but unused for now.
 
 **Gotchas.**
+- **Specific words in a query dominate the embedding.** "use of valid accounts to log in remotely over SSH" returned only T1021.* (Remote Services: SSH, RDP). T1078 Valid Accounts, the right technique for an external login with a guessed password, didn't make the top 3. Dropping the protocol ("adversary logs in with a legitimate account using obtained credentials") ranks T1078 first at 0.77. The bare name "valid accounts" scores only 0.64, below the cutoff: dense embeddings handle short keyword queries badly, which is the usual argument for hybrid (BM25 + vector) search.
+- **The top hit can be wrong while the right one is second.** Sudo queries rank T1548.004 (Elevated Execution with Prompt, a macOS technique) above T1548.003 (Sudo and Sudo Caching). The agent picked .003 because the tool returns 3 hits, not 1. Returning only the top hit would have produced a wrong citation. The same happened with web probing: T1189 (Drive-by Compromise) and T1083 (File and Directory Discovery) came first, and the agent rephrased past them.
 - `MIN_SCORE = 0.68` was tuned on about six queries; see the `shortcut:` comment at `tools.py:6`. Re-check it against real agent queries in LangSmith.
 - Scores depend on the embedding model; changing the model invalidates both the index file and the threshold.
 - Bump `ATTACK_VERSION` deliberately: it changes the corpus and the index file name.
@@ -499,6 +502,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | `search_mitre_attack` docstring: leave protocol/product names out of queries, search before naming a technique. Added a T1078 retrieval check to `attack.py`. A rerun maps the SSH login to T1078 instead of T1021.004, with a clean grounding check | Query phrasing steers dense retrieval; the tool description is the retrieval prompt; retrieval regression tests | `05-multi-agent/tools.py`, `05-multi-agent/attack.py`, `STUDY.md` | "Steer ATT&CK queries away from protocol names; add T1078 retrieval check" (see `git log`) |
 | 2026-12-16 | Added the Week 5 RAG agent: ops-mcp tools + `search_mitre_attack` in one `create_agent`, plus a grounding check on cited technique IDs/links (`--selfcheck`) | Agentic RAG; checking that citations come from retrieval | `05-multi-agent/agent.py` | "Add Week 5 RAG agent with ATT&CK grounding check" (see `git log`) |
 | 2026-12-16 | Removed the stray `02-create-agent/data` uv package (it depended on `deepagents`) and the Windows `:Zone.Identifier` files; `uv.lock` re-locked | Housekeeping: a data folder shouldn't be a package | `pyproject.toml`, `uv.lock`, `02-create-agent/data/` | "Remove stray uv package from 02-create-agent/data" (see `git log`) |
 | 2026-12-16 | Fixed Week 1–2 bugs. 01: one model call per step, `submit_report` checked after the tool runs, string-only tool results, fixed the failed-login summary. 02: removed the unused client and `submit_report` from the prompt, `MODEL` default, HITL `interrupt_on` names a real tool, `edit` fails closed | Tool-result contract; final-answer tool; HITL needs one decision per action request; the prompt must match the tools | `01-raw-loop/agent.py`, `02-create-agent/agent.py`, `STUDY.md` | "Fix Week 1–2 agent bugs" (see `git log`) |
@@ -649,6 +653,18 @@ A useful query depends on what the investigation found ("brute force against SSH
 <details><summary>Answer</summary>
 
 Technique IDs and ATT&CK URLs in the final report that never appeared in any `search_mitre_attack` result. An unsourced link means the model cited a technique from its own memory but formatted it as though it came from the lookup.
+</details>
+
+21. The query "use of valid accounts to log in remotely over SSH" never returns T1078 Valid Accounts. Why, and what are two fixes?
+<details><summary>Answer</summary>
+
+"SSH" is the most specific word in the query, so it pulls the vector toward T1021.004 SSH and its sibling Remote Services techniques. Fixes: phrase the query as the behaviour without protocol names (the tool docstring now says this), or add keyword/BM25 search next to the vector search so technique names and IDs match exactly.
+</details>
+
+22. Why does `search_mitre_attack` return the top 3 hits instead of only the best one?
+<details><summary>Answer</summary>
+
+The best-scoring hit is often wrong in ways an LLM can spot. For sudo, T1548.004 (macOS) ranks above T1548.003 (Sudo and Sudo Caching). With 3 hits plus descriptions, the agent can choose the right one or reject them all and rephrase. With 1 hit, it would cite the wrong technique.
 </details>
 
 ## 7. Ideas for the product version
