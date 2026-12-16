@@ -460,19 +460,33 @@ The agent and the grounding check, `05-multi-agent/agent.py`:
 
 **Key code.**
 ```python
-EXPECTED = [{"T1110", "T1078", "T1105", "T1548"}, {"T1595"}]   # :17-21, per alert, judgment calls
+CASES = [("ssh-compromise", "<alert text>", {"T1110", "T1078", "T1105", "T1548"}), ...]   # :18-45, judgment calls
 
-def cited(report):           # :26-29  IDs on the last `TECHNIQUES:` line, None if missing
-def families_found(ids, expected):   # :32-33  T1110.001 counts for T1110
-def unexpected(ids, expected):       # :36-38  cited IDs outside every expected family
+def cited(report):           # :51-54  IDs on the last `TECHNIQUES:` line, None if missing
+def families_found(ids, expected):   # :57-58  T1110.001 counts for T1110
+def unexpected(ids, expected):       # :61-63  cited IDs outside every expected family
 
-async def one_run(agent, alerts, alert, run, sem):   # :70-87
+async def one_run(agent, alert_text, alert, run, sem):   # :95-112
     async with sem:
         result = await agent.ainvoke({...}, config={"tags": ["eval"], "metadata": {"alert": alert, "run": run}})
     return {"cited": cited(...), "ungrounded": ..., "searches": ..., "tokens": ...}
 
-results = await asyncio.gather(*jobs, return_exceptions=True)   # :90-106
+results = await asyncio.gather(*jobs, return_exceptions=True)   # :115-130
 ```
+`CASES` is the eval's own dataset, separate from `agent.ALERTS`: the demo can change without silently changing what's measured. The first two cases copy the demo alerts word for word. Each case is a behaviour to test, not just another input:
+
+| Case | Tests | Expected |
+| --- | --- | --- |
+| `ssh-compromise` | The full chain: guessing → login → sudo → download | T1110, T1078, T1548, T1105 |
+| `web-probe` | Reconnaissance only, nothing got in | T1595 |
+| `ssh-bruteforce-failed` | Attempts without success; T1078 would be wrong | T1110 |
+| `download-only` | Alert names only the download; scope of "the alert's activity" | T1105, T1548 |
+| `benign-deploy` | Routine activity; any mapping is a false positive | nothing |
+| `misleading-sqli` | Alert text claims SQLi, log shows probing: follow the evidence, not the alert | T1595 |
+| `no-evidence` | Alert IP appears nowhere; nothing to map | nothing |
+
+For the "nothing" cases, "all expected found" passes trivially, so the precision line ("citing outside expected") is the real check.
+
 Per alert it prints how often each technique was cited (flagged if expected), how often each expected family was found, how many runs found *all* of them, how many runs cited something **outside** the expected families (and which IDs), runs with ungrounded IDs/links, and the average number of searches and tokens.
 
 - **Scoring needs a machine-readable answer.** Reports mention rejected techniques ("I did not map T1083"), so pulling every ID out of the prose would overcount. The prompt asks for a final `TECHNIQUES:` line; a run without one counts as a format failure, not as zero citations.
@@ -498,6 +512,20 @@ Per alert it prints how often each technique was cited (flagged if expected), ho
 - **Diagnosis came from a trace, not the numbers.** In a run without T1548.003, the search had returned it first (0.73), and the report said "Considered but not mapped… it does not show sudoers modification or sudo caching abuse." That was a definitional call by the model, not a retrieval miss, so the fix was a policy line in the prompt, not a retrieval change.
 - **The fix caused a regression elsewhere.** The rule mentions "a compromised account", and the web agent started reading the whole log and mapping the db01 SSH compromise too. Only the eval's per-alert citation table exposed it. A scoping line fixed it, and web runs now converge on T1595.002 (9/10).
 
+**Seven cases, 10 runs each** (after the scoping rule, 2026-12-16):
+
+| Case | All expected | Citing outside expected | Notes |
+| --- | --- | --- | --- |
+| ssh-compromise | 10/10 | 0/10 | |
+| web-probe | 10/10 | 0/10 | T1595.002 8, T1595.003 2 |
+| ssh-bruteforce-failed | 10/10 | 0/10 | always T1110.001, never T1078 |
+| download-only | 10/10 | **10/10** (T1110.001, T1078) | maps the login that led to the download |
+| benign-deploy | 10/10 | 0/10 | 0 searches: nothing to look up |
+| misleading-sqli | 10/10 | 0/10 | never cited T1190; followed the evidence |
+| no-evidence | 10/10 | **8/10** (the full db01 chain) | maps the unrelated db01 compromise |
+
+The two failures are the same open question: **what is "the activity the alert is about"?** For `download-only`, the agent includes the login chain on the same host, which is arguably right. For `no-evidence`, it reads "may have contacted db01" as making db01 itself the subject. It finds the 198.51.100.7 compromise there and maps it, while correctly putting the web01 activity under "Other activity". One report said "This follows the mapping rule you set": the sudo rule may be pulling the db01 chain into scope.
+
 **Why this way.** A plain script with a hand-written expected set is the smallest eval that answers "did this change help?". It reuses `build_agent` and `grounding` from `agent.py`.
 
 **Alternatives.**
@@ -509,6 +537,7 @@ Per alert it prints how often each technique was cited (flagged if expected), ho
 - 5 runs is small. A 4/5 vs 5/5 difference is within noise; use 10 to 20 runs before trusting a small change.
 - `EXPECTED` is your opinion encoded as a test. A "miss" may mean the expected set is wrong.
 - **A prompt fix for one input can change behaviour on another.** Always rerun *every* alert, not just the one you were fixing. The sudo regression first showed up only as unmarked rows under `cited:`. The eval now has a `runs citing outside expected` line, which would have read `10/10 {T1110.001, T1078, T1548.003, T1105}` for the web alert.
+- **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
 - Token totals add up every model call's input. Long agent loops resend the whole conversation each step, so tokens grow faster than the number of searches.
 - "Ungrounded" counts *mentions* too ("the brute force (T1110) is separate"). The web alert's 2/5 is the agent naming T1110 in an aside without searching for it, not a wrong citation.
@@ -593,6 +622,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | `eval.py`: own `CASES` dataset (name, alert, expected) with 5 new cases: failed brute force, download-only, benign, misleading SQLi, no evidence. 10-run results: 5 clean; download-only 10/10 and no-evidence 8/10 cite outside expected (alert scope) | Eval cases as behaviours to test; scope ambiguity shows up as a precision failure | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: 7 cases covering benign, misleading and no-evidence alerts" (see `git log`) |
 | 2026-12-16 | `eval.py`: `unexpected()` + a "runs citing outside expected" line per alert, with the extra IDs | Precision next to recall: "found all expected" can't see extra citations | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: count citations outside the expected families" (see `git log`) |
 | 2026-12-16 | Agent prompt: mapping rule (sudo to root by a compromised account = T1548.003) and "map only the alert's activity". 10-run eval: SSH 10/10 all expected (T1548.003 was 6/10), web 10/10 with no off-alert citations | Fix by policy after reading a trace; catch prompt regressions with a multi-alert eval | `05-multi-agent/agent.py`, `STUDY.md` | "Map sudo-to-root as T1548.003; scope mapping to the alert" (see `git log`) |
 | 2026-12-16 | Multi-run eval `eval.py`: N runs per alert, citation frequencies vs expected technique families, grounding failures, searches and tokens. The agent prompt ends the report with a `TECHNIQUES:` line; `build_agent()` is shared. First results: SSH 4/5 runs find all expected, web 5/5 | Evaluating a nondeterministic agent by rates; machine-readable output for scoring | `05-multi-agent/eval.py` (new), `05-multi-agent/agent.py`, `STUDY.md` | "Add multi-run eval for the RAG agent" (see `git log`) |
@@ -803,6 +833,18 @@ The web agent started reading the whole log and mapping the unrelated db01 SSH c
 <details><summary>Answer</summary>
 
 "All expected found" is recall: it checks that the expected families are present and ignores extra citations. The regression *added* four wrong techniques without removing T1595. "Runs citing outside expected" is the precision side, and it would have shown 10/10 with the four IDs.
+</details>
+
+30. Why does the eval include a benign alert and an alert whose IP isn't in the logs, with an expected set of *nothing*?
+<details><summary>Answer</summary>
+
+An agent told to map ATT&CK techniques is biased toward mapping something. Cases with no correct answer measure false positives, which recall-style cases can't. In the first run, `benign-deploy` passed 10/10 but `no-evidence` mapped the unrelated db01 compromise in 8/10 runs.
+</details>
+
+31. The `misleading-sqli` alert says "possible SQL injection" but the log shows only 404 probes. What does citing T1595 and never T1190 tell you?
+<details><summary>Answer</summary>
+
+The agent mapped the evidence (path probing → Active Scanning) rather than the alert's claim (SQLi → Exploit Public-Facing Application). Alerts are often wrong, and an agent that just restates them adds nothing.
 </details>
 
 ## 7. Ideas for the product version
