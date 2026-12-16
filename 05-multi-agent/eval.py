@@ -33,6 +33,11 @@ def families_found(ids: set[str], expected: set[str]) -> set[str]:
     return {e for e in expected if any(i == e or i.startswith(e + ".") for i in ids)}
 
 
+def unexpected(ids: set[str], expected: set[str]) -> set[str]:
+    """Cited IDs outside every expected family: off-alert mappings, or a gap in EXPECTED."""
+    return {i for i in ids if not families_found({i}, expected)}
+
+
 def summarize(results: list, alerts: list[str], runs: int) -> None:
     failed = [r for r in results if isinstance(r, BaseException)]
     for i, alert in enumerate(alerts):
@@ -50,6 +55,9 @@ def summarize(results: list, alerts: list[str], runs: int) -> None:
         for fam in sorted(EXPECTED[i]):
             print(f"  {sum(fam in families_found(r['cited'], EXPECTED[i]) for r in ok)}/{n}  {fam}")
         print(f"all expected found: {sum(families_found(r['cited'], EXPECTED[i]) == EXPECTED[i] for r in ok)}/{n}")
+        extra = Counter(t for r in ok for t in unexpected(r["cited"], EXPECTED[i]))
+        print(f"runs citing outside expected: {sum(bool(unexpected(r['cited'], EXPECTED[i])) for r in ok)}/{n}"
+              + (f"  {dict(extra)}" if extra else ""))
         ungrounded = Counter(x for r in rs for x in r["ungrounded"])
         print(f"runs with ungrounded IDs/links: {sum(bool(r['ungrounded']) for r in rs)}/{len(rs)}"
               + (f"  {dict(ungrounded)}" if ungrounded else ""))
@@ -109,6 +117,7 @@ if __name__ == "__main__":
         assert cited("no line, only T1110 in prose") is None
         assert families_found({"T1110.001", "T1021.004"}, {"T1110", "T1078"}) == {"T1110"}
         assert families_found({"T11100"}, {"T1110"}) == set()               # prefix needs the dot
+        assert unexpected({"T1110.001", "T1021.004", "T1078"}, {"T1110", "T1078"}) == {"T1021.004"}
         fake = [
             {"alert": 0, "cited": {"T1110.001", "T1078", "T1105", "T1548.003"}, "ungrounded": set(), "searches": 4, "tokens": 9000},
             {"alert": 0, "cited": {"T1110.001", "T1021.004"}, "ungrounded": {"T1078"}, "searches": 3, "tokens": 8000},

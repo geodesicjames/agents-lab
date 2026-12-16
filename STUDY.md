@@ -464,15 +464,16 @@ EXPECTED = [{"T1110", "T1078", "T1105", "T1548"}, {"T1595"}]   # :17-21, per ale
 
 def cited(report):           # :26-29  IDs on the last `TECHNIQUES:` line, None if missing
 def families_found(ids, expected):   # :32-33  T1110.001 counts for T1110
+def unexpected(ids, expected):       # :36-38  cited IDs outside every expected family
 
-async def one_run(agent, alerts, alert, run, sem):   # :62-79
+async def one_run(agent, alerts, alert, run, sem):   # :70-87
     async with sem:
         result = await agent.ainvoke({...}, config={"tags": ["eval"], "metadata": {"alert": alert, "run": run}})
     return {"cited": cited(...), "ungrounded": ..., "searches": ..., "tokens": ...}
 
-results = await asyncio.gather(*jobs, return_exceptions=True)   # :82-97
+results = await asyncio.gather(*jobs, return_exceptions=True)   # :90-106
 ```
-Per alert it prints how often each technique was cited (flagged if expected), how often each expected family was found, how many runs found *all* of them, runs with ungrounded IDs/links, and the average number of searches and tokens.
+Per alert it prints how often each technique was cited (flagged if expected), how often each expected family was found, how many runs found *all* of them, how many runs cited something **outside** the expected families (and which IDs), runs with ungrounded IDs/links, and the average number of searches and tokens.
 
 - **Scoring needs a machine-readable answer.** Reports mention rejected techniques ("I did not map T1083"), so pulling every ID out of the prose would overcount. The prompt asks for a final `TECHNIQUES:` line; a run without one counts as a format failure, not as zero citations.
 - **Expected = technique *families*:** citing T1595.002 or T1595.003 both count as finding T1595. Which sub-technique is right is a judgment call, and the per-ID counts still show the spread.
@@ -507,7 +508,8 @@ Per alert it prints how often each technique was cited (flagged if expected), ho
 **Gotchas.**
 - 5 runs is small. A 4/5 vs 5/5 difference is within noise; use 10 to 20 runs before trusting a small change.
 - `EXPECTED` is your opinion encoded as a test. A "miss" may mean the expected set is wrong.
-- **A prompt fix for one input can change behaviour on another.** Always rerun *every* alert, not just the one you were fixing. The eval doesn't yet report "cited outside the expected families" as its own line; the regression showed up only as unmarked rows under `cited:`.
+- **A prompt fix for one input can change behaviour on another.** Always rerun *every* alert, not just the one you were fixing. The sudo regression first showed up only as unmarked rows under `cited:`. The eval now has a `runs citing outside expected` line, which would have read `10/10 {T1110.001, T1078, T1548.003, T1105}` for the web alert.
+- **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
 - Token totals add up every model call's input. Long agent loops resend the whole conversation each step, so tokens grow faster than the number of searches.
 - "Ungrounded" counts *mentions* too ("the brute force (T1110) is separate"). The web alert's 2/5 is the agent naming T1110 in an aside without searching for it, not a wrong citation.
 
@@ -591,6 +593,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | `eval.py`: `unexpected()` + a "runs citing outside expected" line per alert, with the extra IDs | Precision next to recall: "found all expected" can't see extra citations | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: count citations outside the expected families" (see `git log`) |
 | 2026-12-16 | Agent prompt: mapping rule (sudo to root by a compromised account = T1548.003) and "map only the alert's activity". 10-run eval: SSH 10/10 all expected (T1548.003 was 6/10), web 10/10 with no off-alert citations | Fix by policy after reading a trace; catch prompt regressions with a multi-alert eval | `05-multi-agent/agent.py`, `STUDY.md` | "Map sudo-to-root as T1548.003; scope mapping to the alert" (see `git log`) |
 | 2026-12-16 | Multi-run eval `eval.py`: N runs per alert, citation frequencies vs expected technique families, grounding failures, searches and tokens. The agent prompt ends the report with a `TECHNIQUES:` line; `build_agent()` is shared. First results: SSH 4/5 runs find all expected, web 5/5 | Evaluating a nondeterministic agent by rates; machine-readable output for scoring | `05-multi-agent/eval.py` (new), `05-multi-agent/agent.py`, `STUDY.md` | "Add multi-run eval for the RAG agent" (see `git log`) |
 | 2026-12-16 | `search_mitre_attack` docstring: drop only network protocol names; keep mechanism names that are ATT&CK terms (sudo, cron, PowerShell). Rerun: the sudo query uses "sudo" and gets T1548.003 first; grounding clean | Query rules must suit the retrieval method: with BM25 in the mix, keywords help | `05-multi-agent/tools.py`, `STUDY.md` | "Keep ATT&CK mechanism names in search queries" (see `git log`) |
@@ -794,6 +797,12 @@ No. With 5 runs, one run either way is within noise. Use more runs (10–20), lo
 <details><summary>Answer</summary>
 
 The web agent started reading the whole log and mapping the unrelated db01 SSH compromise (T1110.001, T1078, T1548.003, T1105) in 10/10 runs, with average searches up from about 1.5 to 5. The eval runs every alert, so the web alert's `cited:` table showed four techniques not marked `expected`. Fix: tell the agent to map only the alert's activity and to mention anything else in one unmapped line.
+</details>
+
+29. During the sudo regression the web alert still scored "all expected found: 10/10". Why, and which line catches it now?
+<details><summary>Answer</summary>
+
+"All expected found" is recall: it checks that the expected families are present and ignores extra citations. The regression *added* four wrong techniques without removing T1595. "Runs citing outside expected" is the precision side, and it would have shown 10/10 with the four IDs.
 </details>
 
 ## 7. Ideas for the product version
