@@ -98,9 +98,9 @@ flowchart LR
 | `Send` fan-out (map-reduce) | A routing function returns `Send(node, payload)` objects: one task per item, each with its own input instead of the graph state | `05-multi-agent/pipeline.py:51-53` | [Graph API: Send](https://docs.langchain.com/oss/python/langgraph/graph-api#send) |
 | Supersteps / parallel join | Nodes started in the same step run concurrently; an edge from each into `merge` makes it run once, after all of them | `05-multi-agent/pipeline.py:73-77` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api), [Pregel](https://docs.langchain.com/oss/python/langgraph/pregel) |
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
-| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:140` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
+| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:156` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:58-61`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:59`, `04-langgraph/triage.py:109`, `05-multi-agent/eval.py:114-117` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:58-61`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:59`, `04-langgraph/triage.py:109`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -611,7 +611,17 @@ The middleware wraps every model call and adds three `cache_control` breakpoints
 
 The request is laid out as tools → system → messages, and caching is a **prefix match**: a breakpoint caches everything before it. Step 2 of a run reads step 1's request from cache and pays full price only for the new tool result.
 
-**Measuring it.** LangChain puts cache reads in `usage_metadata["input_token_details"]["cache_read"]`, and they are **already included** in `input_tokens`/`total_tokens`. So `tokens()` in the eval still counts what the model processed, not what you pay. `cached()` (`eval.py:114-117`) sums the cache reads, and each case's averages line, and the sweep's, now ends with "N% read from cache".
+**Measuring it.** LangChain puts cache reads in `usage_metadata["input_token_details"]["cache_read"]`, and they are **already included** in `input_tokens`/`total_tokens`. So `tokens()` in the eval still counts what the model processed, not what you pay. `cached()` (`eval.py:115-118`) sums the cache reads, and each case's averages line, and the sweep's, now ends with "N% read from cache". `usage()` (`:121-132`) splits every model call's tokens into the four billing classes (uncached input, cache read, cache write, output), and the eval prints the totals for the whole run with the model name and wall time, so you can price a run.
+
+**Measured** (2026-12-16, 10 batches = 10 sweeps + 70 triage runs, Sonnet 5.5; token split checked against the LangSmith traces):
+
+| | Uncached input | Cache writes | Cache reads | Output |
+| --- | ---: | ---: | ---: | ---: |
+| Tokens | 658 | 97,114 | 550,258 | 78,106 |
+| Price per MTok | $2.00 | $2.50 | $0.10 | $10.00 |
+| Cost | $0.001 | $0.24 | $0.06 | $0.78 |
+
+That's about **$1.08 per 10-batch eval**. The same 648k input tokens uncached would cost $1.30, for about $2.08 in total, so caching about **halved the bill**. Per case, 67–83% of input was read from cache, and the sweep 82%. Output is now most of the cost, and caching can't reduce it.
 
 **Why this way.** It's one line per agent with a maintained middleware, and it's offline-checkable. **What's not cached:** 04's `classify` and `assess` are single `with_structured_output` calls, not agent loops. Middleware doesn't apply to them, and their prompts are short and differ per alert, so nothing would be reused. Writing `cache_control` blocks by hand is more code to get the same three breakpoints.
 
@@ -625,9 +635,10 @@ The request is laid out as tools → system → messages, and caching is a **pre
 - **Anything that changes the prefix breaks the cache:** a timestamp in the system prompt, tools in a different order, a different model. MCP tools come back in the server's order, so the list is stable today.
 - **Parallel branches start cold.** In a batch, the first 3 triage branches all start at once, so each writes the tools + system cache; later branches read it. The cache is per model and per workspace.
 - **Summarization rewrites the history.** In 02 and 03, `SummarizationMiddleware` replaces old messages with a summary once its trigger fires (02: at 10 messages or 2,000 tokens). Everything after the system prompt changes, so the conversation cache starts over, and the summarization call itself isn't cached. 02's low trigger means summaries happen often, which limits the saving; tools + system stay cached.
+- **LangChain reports cache writes in two places.** When the API sends the per-TTL breakdown, `input_token_details` holds the writes under `ephemeral_5m_input_tokens` (or `ephemeral_1h_…`) and sets `cache_creation` to 0 to avoid double counting. The first version of `usage()` read only `cache_creation` and reported 0 writes: an impossible number, since reads need earlier writes. Always sanity-check a new metric against something it must agree with (here: LangSmith totals).
 - **Cost:** writes are 1.25× the input price, reads 0.05× on Sonnet 5.5. A prefix that is written and never read costs 25% more than no caching, which can happen for a one-step run. In an agent loop it pays for itself from the second call.
 
-> NOTE: Added 2026-12-16 with no API credit, so it's only checked offline: the request payloads of the 02, 03, 04-web and 05 agents carry the 3 breakpoints, 01's request carries top-level `cache_control`, and the self-checks pass. The real saving is unmeasured until the next eval run shows the "read from cache" percentage.
+> NOTE: Checked offline for 01–04 (request payloads carry the breakpoints) and measured live only for 05 (table above). Prices are the list prices as of 2026-11; the Console's billing page is the source of truth. The real saving is unmeasured until the next eval run shows the "read from cache" percentage.
 
 #### Multi-run eval (`05-multi-agent/eval.py`)
 
@@ -644,15 +655,15 @@ def other_activity_ips(report):      # :61-64  IPs after the last "Other activit
 def families_found(ids, expected):   # :67-68  T1110.001 counts for T1110
 def unexpected(ids, expected):       # :71-73  cited IDs outside every expected family
 
-def score(alert, messages, report):   # :120-133  messages = triage conversation, report = what a reader gets
+def score(alert, messages, report):   # :135-149  messages = triage conversation, report = what a reader gets
     return {"cited": cited(report), "flagged": other_activity_ips(report), "ungrounded": ..., "searches": ..., "tokens": ...}
 
-async def one_batch(graph, run):      # :136-146  one pipeline graph run = 1 sweep + every case, in parallel
+async def one_batch(graph, run):      # :152-162  one pipeline graph run = 1 sweep + every case, in parallel
     state = await graph.ainvoke({"alerts": [alert for _, alert, *_ in CASES]},
                                 config={"tags": ["eval"], "metadata": {"run": run}, "max_concurrency": CONCURRENCY})
     ...score each state["triaged"] entry against its merged state["reports"] entry
 
-async def main(runs):                 # :150-169  async with pipeline() as graph: batches in sequence, try/except each
+async def main(runs):                 # :166-192  async with pipeline() as graph: batches in sequence, try/except each
 ```
 `CASES` is the eval's own dataset, separate from `agent.ALERTS`: the demo can change without silently changing what's measured. The first two cases copy the demo alerts word for word. Each case is a behaviour to test, not just another input:
 
@@ -737,6 +748,20 @@ The two failures were the same open question: **what is "the activity the alert 
   | no-evidence | 10/10 | 0/10 | 10/10 → 10/10 |
 
   Sweeps: 10/10 found 198.51.100.7, every sweep returned the same 3 incidents (198.51.100.7, 203.0.113.45, 192.0.2.88), averaging about 4.8k tokens per sweep, so about 0.7k per alert in a 7-alert batch. Per-alert triage tokens dropped a little on the web and no-evidence cases (e.g. misleading-sqli 11.2k → 8.9k) now that triage doesn't look around the log. Ungrounded mentions remain (T1078 in 3 runs, T1190 in 1): "I did not map X" asides without a search, not citations.
+- **Sonnet 5.5 vs Haiku 5.5** (10 batches each, same code, `MODEL=claude-haiku-5-5`, 2026-12-16):
+
+  | | Sonnet 5.5 | Haiku 5.5 |
+  | --- | --- | --- |
+  | All expected found / outside expected / flags | every case 10/10, 0/10, 10/10 | the same |
+  | Sweep found 198.51.100.7, 3 incidents | 10/10 | 10/10 |
+  | Runs with ungrounded IDs (of 70) | 2 (T1078, T1190) | **18** (T1078 ×8 in benign-deploy, T1110.003 ×6 in ssh-bruteforce-failed, 4 others) |
+  | Avg tokens per triage run | 6.8k–13.2k | 6.9k–16.8k (more steps, more output) |
+  | Tokens: input / cache write / cache read / output | 658 / 97k / 550k / 78k | 1,038 / 161k / 605k / 122k |
+  | Cost of the eval (list prices) | **~$1.08** | **~$0.09** (input $0.10, write $0.125, read $0.01, output $0.50 per MTok) |
+  | Wall time | 242 s | 231 s |
+
+  Haiku did the scored job as well, at about **1/12 of the cost**. The difference is grounding discipline: it names techniques it never searched for ("not password spraying (T1110.003)", "no evidence of Valid Accounts (T1078)") in 18 of 70 reports. None of those reached a `TECHNIQUES:` line, so they're asides rather than wrong mappings, but they break the tool docstring's "search before naming any technique" rule. Options: use Haiku for iteration and confirm on Sonnet; tighten the prompt ("don't name techniques you didn't search for, even to rule them out") and re-measure Haiku; or score asides separately from citations in `grounding()`.
+  The two runs don't share a cache: caches are per model, so Haiku's first calls wrote their own entries (161k write tokens vs Sonnet's 97k, also because Haiku took more steps).
 - **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
@@ -957,6 +982,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-16 | `eval.py`: `usage()` splits tokens into uncached input / cache read / cache write / output and prints whole-run totals with model and wall time (reads cache writes from LangChain's per-TTL keys). Live results: caching ~halves Sonnet's eval cost (~$1.08 vs ~$2.08); Haiku 5.5 matches Sonnet on every scored check at ~$0.09 but names unsearched techniques in 18/70 reports | Pricing an agent run by token class; model choice measured by the eval, not guessed | `05-multi-agent/eval.py`, `STUDY.md` | "Eval: price a run by token class; compare Sonnet 5.5 and Haiku 5.5" (see `git log`) |
 | 2026-12-16 | 01 raw loop: removed the forced `tool_choice` on the last step (a 400 on Sonnet 5.5 / Opus 5.5) and appended a text block asking for `submit_report` after the tool results. Checked offline with a stubbed client | Forced tool use removed on current models; steering by prompt instead | `01-raw-loop/agent.py`, `STUDY.md` | "Raw loop: ask for submit_report instead of forcing tool_choice" (see `git log`) |
 | 2026-12-16 | 01 raw loop: top-level `cache_control` (automatic caching) on `messages.create`; the token line adds cache reads. Checked offline only | Prompt caching on the raw API; `input_tokens` excludes cache reads there, unlike LangChain's `usage_metadata` | `01-raw-loop/agent.py`, `STUDY.md` | "Cache the raw loop's prompts with automatic caching" (see `git log`) |
 | 2026-12-16 | Prompt caching middleware on the 02 and 03 agents and the 04 web agent (04 classify/assess are single calls, left uncached). Line refs for those files updated. Checked offline only | Caching in agents that also summarize: summarization resets the conversation cache | `02-create-agent/agent.py`, `03-MCP/agent.py`, `04-langgraph/triage.py`, `STUDY.md` | "Cache prompts in the 02, 03 and 04 agents too" (see `git log`) |
@@ -1254,6 +1280,12 @@ They count different things. The raw Anthropic API reports `usage.input_tokens` 
 <details><summary>Answer</summary>
 
 Sonnet 5.5 (and Opus 5.5) reject forced `tool` / `any` tool choice with a 400, so a run that hit `MAX_STEPS` crashed. Now the last request appends a text block after the tool results asking the model to call `submit_report`, with `tool_choice` left at the default `auto`. It's a request, not an enforcement: the model could still call another tool, and then the loop returns "Stopped after 10 steps". In exchange the request prefix stays identical, so the prompt cache still hits.
+</details>
+
+43. Haiku 5.5 matched Sonnet 5.5 on every scored check at about 1/12 of the cost. What did the eval show it does worse, and why isn't that already a failure in the scores?
+<details><summary>Answer</summary>
+
+It names ATT&CK techniques it never retrieved, mostly while ruling them out ("not T1110.003", "no T1078"): 18 of 70 reports vs 2 for Sonnet. The scores that gate pass/fail read only the `TECHNIQUES:` line, and none of those IDs reached it, so recall, precision and flags stay 10/10. Only the "ungrounded" line, which scans the whole report, shows it. Whether that's acceptable depends on whether readers trust IDs in the prose; if not, tighten the prompt or make ungrounded mentions a failing check.
 </details>
 
 ## 7. Ideas for the product version

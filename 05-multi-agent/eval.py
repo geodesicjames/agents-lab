@@ -10,6 +10,7 @@ Usage: uv run python 05-multi-agent/eval.py [--runs N]     (default 5; each run 
 import argparse
 import asyncio
 import re
+import time
 from collections import Counter
 
 # (name, alert, technique families a good report should cite, IPs it must flag under "Other activity").
@@ -117,6 +118,20 @@ def cached(messages: list) -> int:
                for m in messages)
 
 
+def usage(messages: list) -> Counter:
+    """Tokens by billing class. LangChain's input_tokens includes cache reads and writes, so split them out."""
+    total = Counter()
+    for m in messages:
+        u = getattr(m, "usage_metadata", None) or {}
+        d = u.get("input_token_details") or {}
+        read = d.get("cache_read") or 0
+        # writes: per-TTL keys when the API sends them (then "cache_creation" is zeroed), else the generic key
+        write = (d.get("ephemeral_5m_input_tokens") or 0) + (d.get("ephemeral_1h_input_tokens") or 0) or d.get("cache_creation") or 0
+        total.update(input=u.get("input_tokens", 0) - read - write, cache_read=read, cache_write=write,
+                     output=u.get("output_tokens", 0))
+    return total
+
+
 def score(alert: int, messages: list, report: str) -> dict:
     """One alert's result: `messages` is the triage conversation, `report` what a reader gets (triage + sweep)."""
     from agent import grounding
@@ -130,6 +145,7 @@ def score(alert: int, messages: list, report: str) -> dict:
         "searches": sum(m.type == "tool" and m.name == "search_mitre_attack" for m in messages),
         "tokens": tokens(messages),
         "cached": cached(messages),
+        "usage": usage(messages),
     }
 
 
@@ -142,7 +158,7 @@ async def one_batch(graph, run: int) -> list:
     triaged = sorted(state["triaged"], key=lambda t: t["index"])
     sweep_stats = {"sweep": run, "ips": {i.ip for i in state["incidents"]}, "incidents": len(state["incidents"]),
                    "tokens": tokens(state["sweep_messages"]),
-                   "cached": cached(state["sweep_messages"])}
+                   "cached": cached(state["sweep_messages"]), "usage": usage(state["sweep_messages"])}
     print(f"  done: batch {run} ({len(state['incidents'])} incidents)")
     return [sweep_stats, *(score(t["index"], t["messages"], r) for t, r in zip(triaged, state["reports"]))]
 
@@ -150,6 +166,7 @@ async def one_batch(graph, run: int) -> list:
 async def main(runs: int) -> None:
     from pipeline import pipeline
 
+    start = time.monotonic()
     async with pipeline() as graph:
         print(f"{runs} batches of 1 sweep + {len(CASES)} alerts, {CONCURRENCY} branches at a time")
         results = []
@@ -168,6 +185,10 @@ async def main(runs: int) -> None:
               f"IPs seen: {dict(Counter(ip for s in sweeps for ip in s['ips']))}")
         print(f"avg tokens {sum(s['tokens'] for s in sweeps) / len(sweeps):,.0f}, "
               f"{sum(s['cached'] for s in sweeps) / max(1, sum(s['tokens'] for s in sweeps)):.0%} read from cache")
+    total = sum((x["usage"] for x in results if isinstance(x, dict)), Counter())
+    from agent import MODEL
+    print(f"\n=== usage, whole eval ({MODEL}, {time.monotonic() - start:.0f} s): "
+          + ", ".join(f"{k} {total[k]:,}" for k in ("input", "cache_read", "cache_write", "output")))
 
 
 if __name__ == "__main__":
@@ -196,6 +217,10 @@ if __name__ == "__main__":
         m = AIMessage("", usage_metadata={"input_tokens": 900, "output_tokens": 100, "total_tokens": 1000,
                                           "input_token_details": {"cache_read": 700}})
         assert (tokens([m]), cached([m]), cached([AIMessage("x")])) == (1000, 700, 0)
+        m.usage_metadata["input_token_details"]["cache_creation"] = 150
+        assert usage([m, AIMessage("x")]) == Counter(input=50, cache_read=700, cache_write=150, output=100)
+        m.usage_metadata["input_token_details"].update(cache_creation=0, ephemeral_5m_input_tokens=150)   # LangChain's shape
+        assert usage([m])["cache_write"] == 150
         print("\nok")
     else:
         asyncio.run(main(args.runs))
