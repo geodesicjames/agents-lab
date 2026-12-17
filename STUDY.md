@@ -794,7 +794,18 @@ The two failures were the same open question: **what is "the activity the alert 
   With three prompt rules, Haiku matches Sonnet's baseline on every check at about 1/12 of the cost. The SSH cases still map the attacker's successful login to T1078 10/10, so "attacker only" didn't suppress real Valid Accounts use. Each rule came from reading one failing trace, and each rerun exposed the next side effect (more searching → T1552.001; "unless it succeeded" → T1078 for the deploy login), until a run came back clean.
   **Sonnet with the rules** (10 batches, 2026-12-16): no regression, and its two ungrounded asides went to 0. The rules tuned on the cheap model carried over to the production model. One visible shift: web-probe now cites T1595.003 (Wordlist Scanning) 8/10 instead of T1595.002 (Vulnerability Scanning) 9/10 before. Both are in the expected family, and .003 arguably fits probing for `/wp-login.php` and `/.env` better. Tokens per eval: 634 uncached input / 110k cache writes / 548k cache reads / 72k output, 233 s.
   **Decision (2026-12-17): Haiku 5.5 is the default `MODEL`** (in `.env`, `.env.example` and every script's fallback). For changes that need confirming, run the eval once with `MODEL=claude-sonnet-5-5`.
-  > NOTE: Only the Week 5 pipeline (triage + sweep) was evaluated on Haiku. 01–04 now run on Haiku too and haven't been checked there: 04's `classify`/`assess` structured output and 02/03's summarization are untested on this model.
+  **01–04 on Haiku** (one run each, all block requests approved, 2026-12-17; blocklists restored afterwards):
+
+  | Agent | Result on Haiku |
+  | --- | --- |
+  | 01 raw loop | OK: 3 steps, correct HIGH report via `submit_report`, 3.3k input tokens read from cache |
+  | 02 create_agent + HITL | OK: summarization ran, two `block_ip` interrupts, both IPs blocked after approval |
+  | 03 MCP agent | OK: same flow with MCP tools |
+  | 04 triage graph, SSH alert | Runs, HIGH, but proposes blocking only 203.0.113.45, **not 198.51.100.7** (the compromise source). Nothing was dropped by `check_ips`: Haiku follows the runbook literally (compromise → isolate + rotate, not block) |
+  | 04 triage graph, web alert | OK: LOW, no actions |
+  | 04 triage graph, benign deploy alert | **Wrong route**: `classify` returns `ssh` (Haiku 5/5; Sonnet `benign` 5/5), so `ssh_investigate` sweeps the whole log, finds the db01 compromise and rates the routine login HIGH with a block request |
+
+  The structured-output steps and summarization work on Haiku. The regressions are judgment calls in 04, which has no eval: Haiku labels anything that mentions SSH as `ssh`, and reads the runbook more literally. Fixes to try: a classify prompt that says "benign = expected or authorized activity, whatever the protocol"; a runbook line "block the source IP of a compromise"; or keep 04 on Sonnet (`MODEL=claude-sonnet-5-5`). These came from one run with no eval behind them, so check the 04 behaviour after any change by running it several times.
 
   **Second Haiku run with all three rules** (10 batches, 2026-12-17): every check 10/10 again, 0/70 outside expected, ungrounded **5/70** (T1190 ×3 in web-probe and misleading-sqli, T1110 ×2, T1078 ×1), ~$0.09, 231 s. Across both Haiku runs, 0/140 cite outside expected and 7/140 (5%) name an unsearched technique, against Sonnet's 0/70. So the second run separates what is stable (mapping) from what is not (the asides, 2/70 vs 5/70 on the same code). The leftover asides mostly come from the alert's own wording ("possible SQL injection" → "not T1190"). Haiku is fine for iterating and for production if prose mentions are acceptable; Sonnet is the choice if every ID in a report must be grounded.
 - **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
@@ -1022,6 +1033,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-17 | Ran 01–04 once each on Haiku (no code change): 01–03 OK; 04 classifies the benign deploy alert as `ssh` (5/5 vs Sonnet `benign` 5/5) and doesn't propose blocking the compromise IP | A model switch changes judgment in code with no eval; a single-step probe isolates the cause | `STUDY.md` | "Study: 01-04 on Haiku; 04 classify regression" (see `git log`) |
 | 2026-12-17 | Default model switched to `claude-haiku-5-5` (`.env`, `.env.example`, the `os.getenv("MODEL", ...)` fallback in 00–05). `check_env.py` model call works on Haiku; 01–04 not re-tested | Model choice backed by the eval; config vs code defaults | `.env.example`, `00-setup/check_env.py`, `01-raw-loop/agent.py`, `02-create-agent/agent.py`, `03-MCP/agent.py`, `04-langgraph/triage.py`, `05-multi-agent/agent.py`, `STUDY.md` | "Default model: Haiku 5.5" (see `git log`) |
 | 2026-12-17 | Second Haiku 5.5 eval with all three rules (no code change): every check 10/10, 0/70 outside expected, 5/70 ungrounded (was 2/70). Over 140 runs: mapping 0 errors, unsearched asides ~5% vs Sonnet 0/70 | Repeat a run before trusting a small count; separate stable from noisy metrics | `STUDY.md` | "Eval: second Haiku run confirms mapping, asides ~5%" (see `git log`) |
 | 2026-12-16 | Sonnet 5.5 eval with the three new prompt rules (10 batches, no code change): every check 10/10, 0/70 outside expected, 0/70 ungrounded (was 2/70), ~$1.05; web-probe shifts to T1595.003 | Confirm rules tuned on a cheap model on the production model | `STUDY.md` | "Eval: Sonnet with the new prompt rules is clean" (see `git log`) |
@@ -1362,6 +1374,12 @@ Mapping precision is stable (0/140), so the prompt rules hold for Haiku. The ung
 <details><summary>Answer</summary>
 
 `.env` wins: `load_dotenv()` puts `MODEL` into the environment, so the fallback only applies when `.env` doesn't set it (a fresh clone, CI, a teammate's machine). A shell variable wins over both, because `load_dotenv` doesn't override existing variables, which is how `MODEL=claude-sonnet-5-5 uv run ...` runs one eval on Sonnet. Changing both keeps a fresh checkout on the same model as yours.
+</details>
+
+49. After switching to Haiku, 04's routine deploy alert came back HIGH with a block request. How was the cause narrowed down, and why did the Week 5 eval not catch it?
+<details><summary>Answer</summary>
+
+The report's findings came from `ssh_investigate`, so the alert had been routed as `ssh`. Calling only the `classify` node on that alert, 5 times per model, gave Haiku `ssh` 5/5 vs Sonnet `benign` 5/5. That isolates one LLM step instead of rerunning the graph. The eval covers only the Week 5 pipeline; 04's graph has no eval, so a model switch there is checked only by hand.
 </details>
 
 ## 7. Ideas for the product version
