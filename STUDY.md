@@ -11,6 +11,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 00-setup/check_env.py`: packages, keys, one traced model call
   - `uv run python 01-raw-loop/agent.py "question"` / `02-create-agent/agent.py` / `03-MCP/agent.py`
   - `uv run python 04-langgraph/triage.py`: runs the 3 sample alerts, each in its own thread, and prompts for approval
+  - `uv run python 04-langgraph/eval.py --runs 5`: multi-run eval of the triage graph (4 cases; approvals answered "reject", in-memory checkpointer). `--selfcheck` tests only the scoring; `MODEL=claude-sonnet-5-5` to compare models
   - `uv run python 04-langgraph/history.py <thread_id>` and `fork.py <thread_id> <step> <as_node> '<json>'`
   - `uv run python 05-multi-agent/attack.py`: builds or loads the ATT&CK index and checks retrieval quality. `tools.py` and `embeddings.py` self-test the same way. `agent.py --selfcheck` tests only the grounding check; plain `agent.py` still runs the demo, through the pipeline
   - `uv run python 05-multi-agent/pipeline.py`: the two demo alerts through the pipeline graph (sweep + 2 triage branches in parallel → merge), about 17 s. Studio: graph `soc_pipeline`, input `{"alerts": ["<alert text>", ...]}`
@@ -42,6 +43,7 @@ flowchart LR
     Graph -->|assess reads| Data
 
     Eval([05 eval.py<br/>N batches: 1 graph run each]) --> Pipe
+    Eval04([04 eval.py<br/>N runs × 4 cases, reject at approval]) --> Graph
     Corr[correlation sweep<br/>correlate.py, once per batch] -->|stdio| MCP
     RAG & Corr --> Merge[merge node<br/>with_other_activity]
     RAG --> Search[search_mitre_attack tool]
@@ -105,7 +107,8 @@ flowchart LR
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:54-63` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
-| Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Token usage via callbacks | `UsageMetadataCallbackHandler` in `config["callbacks"]` sums usage per model over every call in a run, nested agents included | `04-langgraph/eval.py:91` | [Messages: token usage](https://docs.langchain.com/oss/python/langchain/models#token-usage) |
+| Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py`, `04-langgraph/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Eval-driven iteration | Eval → read a failing trace → fix at the layer that caused it (retrieval, tool description, prompt, eval) → rerun every case | STUDY.md §3.9, `05-multi-agent/eval.py` | [Evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:41`, `05-multi-agent/eval.py:55-58` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 
@@ -366,6 +369,42 @@ Studio, `langgraph.json` + `studio_graph` (`:338-343`):
   - **Consequence:** the SSH alert (postgres on db01, "the same source") now blocks only 198.51.100.7. The 203.0.113.45 brute force is a separate incident: it gets no action from this alert. Since 2026-12-17 `correlate` lists it under "Other incidents" (above), so it's flagged rather than lost in the findings.
 - **`correlate` reports `host: unknown`** for 203.0.113.45: `lookup_failed_attempts_by_ip` returns only IP and count, so the host isn't in the findings. It rates it LOW (the runbook says "block" but gives no severity for a failed brute force); 05's sweep, which reads the log itself, said MEDIUM on web01.
   > NOTE: 3 runs only, Haiku only, no eval for 04. `correlate` is an LLM call, so it can also list the alert's own activity as "other"; not seen in these runs.
+
+#### Eval (`04-langgraph/eval.py`)
+
+**Purpose.** Until now 04 was checked by reading a few runs by hand. The eval runs every case N times through the real graph and scores each decision the graph makes, so a prompt or model change shows up as a rate, not an anecdote.
+
+**Key code.**
+- Cases (`:23-42`): alert text, expected route, *allowed* severities, the exact IP set to propose, IPs that must appear under "Other incidents" (`flag`) and IPs that must not (`not_flag`, the alert's own source). `ssh-bruteforce-failed` mirrors `ssh-compromise`: there the compromise (198.51.100.7) is the *other* incident, so it tests `correlate` in both directions.
+- `score()` (`:47-58`) checks `type`, `severity`, `blocks`, `flagged`, `scoped`, reading only the final state. "Other" IPs are the *first* IP on each incident line (its source), so a summary that mentions the alert's IP doesn't count as flagging it.
+- `run_case()` (`:70-79`): `ainvoke`; if the result has `__interrupt__`, resume with `Command(resume="reject")`. `approve` fails closed, so `act` never runs. The eval scores the *proposal* (`ips_to_block` after `check_ips`), and `main()` asserts the blocklist bytes are unchanged (`:106`).
+- `InMemorySaver()` (`:95`): interrupt/resume needs a checkpointer, but eval threads don't belong in Postgres.
+- `UsageMetadataCallbackHandler` (`:91`) passed in `config["callbacks"]`: callbacks propagate to every model call, including the nested web agent's. Needed because classify/assess/correlate use `with_structured_output`, so their usage never lands in a `messages` list the way 05's agents' does.
+- `summarize()` (`:61-67`) prints every distinct outcome with a count, failing ones marked ✗: with an allowed set like `{LOW, MEDIUM}`, "5/5 pass" alone doesn't say which one the graph picked.
+
+**Results, 5 runs × 4 cases (2026-12-17):**
+
+| Case | Haiku 5.5 | Sonnet 5.5 |
+| --- | --- | --- |
+| ssh-compromise | all checks 5/5 (HIGH, blocks 198.51.100.7, flags 203.0.113.45) | same, 5/5 |
+| web-probe | all 5/5 (LOW, nothing flagged) | same |
+| benign-deploy | all 5/5 (LOW) | same |
+| ssh-bruteforce-failed | all 5/5 | all 5/5 (LOW, proposes 203.0.113.45, flags 198.51.100.7) |
+| Tokens (whole eval) | 73,884 in (13,643 cache read, 4,641 write), 20,341 out, 30 s | 72,734 in (15,093 read, 2,233 write), 12,762 out, 33 s |
+| Cost (pricing table) | ≈ $0.02 | ≈ $0.25 |
+
+The Haiku run printed failures only, so its severity for `ssh-bruteforce-failed` (LOW or MEDIUM) wasn't recorded; the summary now prints every outcome.
+
+**Why this way.** Same idea as 05's eval (rates over N runs, judgment-call expectations kept in one editable table), but 04's output is *state*, not prose, so scoring reads fields instead of parsing a report. Rejecting at approval keeps the eval free of side effects without mocking `block_ip`.
+
+**Alternatives.**
+- LangSmith datasets + `aevaluate` with these checks as evaluators: results stored and compared across experiments in the UI. More setup; worth it once there are more cases or a CI job.
+- Answer "approve" with `block_ip` pointed at a temp file: would also exercise `act`, at the cost of patching module state.
+
+**Gotchas.**
+- The `ssh-bruteforce-failed` case shows a gap the eval can't fail: the runbook says *block* a failed brute force, `assess` proposes it 5/5, but it's LOW, and `pick_next` only reaches approval on HIGH. So the block is proposed and never actioned. The report says so ("Not actioned: severity LOW…"); whether that's right is a runbook/policy question.
+- The scope rule's hard case (the web agent reading the whole log) appeared in 1 of 5 hand runs on Haiku and in none of these 10 eval runs, so `web-probe` passing doesn't prove the rule holds; it shows the common path.
+  > NOTE: 5 runs per case is small; a case that fails 1 in 10 runs passes 5/5 about 59% of the time.
 
 ### 3.6 History and forking (`04-langgraph/history.py`, `fork.py`)
 
@@ -1069,6 +1108,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-17 | `04-langgraph/eval.py`: 4 cases × N runs through the real graph; scores route, severity, proposed blocks, correlate flagged/scoped; resumes approvals with "reject", `InMemorySaver`, blocklist-unchanged assert, usage via callback. 5 runs: Haiku and Sonnet both pass every check (≈ $0.02 vs ≈ $0.25) | Evaluating a graph by its final state; side-effect-free eval through an interrupt; usage from callbacks | `04-langgraph/eval.py` (new), `STUDY.md` | "04: multi-run eval of the triage graph" (see `git log`) |
 | 2026-12-17 | Ran 04 on Sonnet 5.5, 3 runs × 3 alerts (no code change): same outcomes as Haiku, including `correlate` (203.0.113.45 LOW, host unknown, 3/3) | The 04 prompt fixes made on Haiku hold on Sonnet; same result ≠ same path (Sonnet's web agent never over-read) | `STUDY.md` | "Study: 04 on Sonnet matches Haiku" (see `git log`) |
 | 2026-12-17 | 04 `correlate` node, parallel with `assess`, joined into `check_ips` (`add_edge([...], ...)`): lists incidents in the findings outside the alert's scope; the report shows them as "Other incidents", not actioned. Haiku, 3 runs × 3 alerts: SSH alert lists 203.0.113.45 3/3 and still blocks only 198.51.100.7; web/benign "None found". `fork.py`: clear exit when a fork lands before the join | Parallel nodes + join edge; correlation as the other half of a scope rule; forking inside a parallel superstep | `04-langgraph/triage.py`, `04-langgraph/fork.py`, `STUDY.md` | "04: correlate step lists out-of-scope incidents (parallel with assess)" (see `git log`) |
 | 2026-12-17 | 04 `assess` scope rule: judge only the alert's own indicators and the steps around them; other findings don't change severity or blocks. Haiku, 5 runs × 3 alerts: all correct, including a run where the web agent read the whole log. The SSH alert now blocks only its own source (198.51.100.7) | The same scope rule in a second system: judgment steps must be told what to ignore | `04-langgraph/triage.py`, `STUDY.md` | "04 assess: judge only the alert's own indicators" (see `git log`) |
@@ -1444,6 +1484,18 @@ Today both forms run `check_ips` once: `assess` and `correlate` finish in the sa
 <details><summary>Answer</summary>
 
 At step 2 both `assess` and `correlate` are pending. `aupdate_state(as_node="assess")` writes the update *as that superstep*, so `correlate` never runs; the join into `check_ips` is waiting for `correlate` too, so it never fires, and the graph ends with `next=()`. At step 3 both have run and `next=('check_ips',)`, so an update as `assess` just replaces its output and the graph continues. With parallel branches, fork after the join.
+</details>
+
+54. 04's eval answers every approval with "reject". Why is that enough to score blocking, and what does it leave untested?
+<details><summary>Answer</summary>
+
+What the eval cares about is the decision: which IPs were proposed after `check_ips`. That's in state before `approve` runs. Rejecting makes `approve` route to `report`, so `act` never touches the blocklist, with no mocking. What's untested is `act` itself (writing the blocklist, idempotency); the eval asserts the file is unchanged, which catches the opposite bug.
+</details>
+
+55. Why does 04's eval collect token usage with a callback, when 05's reads it from the agent's messages?
+<details><summary>Answer</summary>
+
+05's work happens in `create_agent` loops whose `AIMessage`s carry `usage_metadata`. 04's classify, assess and correlate use `with_structured_output` and keep only the parsed object in state, so their usage isn't in any message list. A callback handler in `config["callbacks"]` sees every model call in the run, including the nested web agent, and sums per model.
 </details>
 
 ## 7. Ideas for the product version
