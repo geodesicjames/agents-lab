@@ -402,7 +402,8 @@ The Haiku run printed failures only, so its severity for `ssh-bruteforce-failed`
 - Answer "approve" with `block_ip` pointed at a temp file: would also exercise `act`, at the cost of patching module state.
 
 **Gotchas.**
-- The `ssh-bruteforce-failed` case shows a gap the eval can't fail: the runbook says *block* a failed brute force, `assess` proposes it 5/5, but it's LOW, and `pick_next` only reaches approval on HIGH. So the block is proposed and never actioned. The report says so ("Not actioned: severity LOW…"); whether that's right is a runbook/policy question.
+- **A block the runbook asks for must clear the code's gate.** The `ssh-bruteforce-failed` case first showed a gap the eval couldn't fail: the runbook said *block* a failed brute force but gave no severity, so `assess` proposed the block 5/5 at LOW, and `pick_next` only reaches approval on HIGH; the report said "Not actioned: severity LOW…". Fix (2026-12-17, policy decision): the runbook's brute-force line now reads "severity HIGH, block at firewall" (`03-MCP/data/runbook.md:2`), and the case expects `{HIGH}`. Rerun, 5 runs × 4 cases: Haiku and Sonnet both pass every check; the brute force reaches approval 5/5, and `ssh-compromise` still proposes only 198.51.100.7 5/5, so raising the *other* incident's severity didn't break the scope rule. `correlate`'s severity for 203.0.113.45 in the compromise report now follows the runbook too.
+  > NOTE: `01-raw-loop/data/` and `02-create-agent/data/` keep their own runbook copies, still without either runbook change. 03's agent reads the shared copy, so it would now block a brute force too (not rerun); 05 only reports, and its eval doesn't score severity (not rerun).
 - The scope rule's hard case (the web agent reading the whole log) appeared in 1 of 5 hand runs on Haiku and in none of these 10 eval runs, so `web-probe` passing doesn't prove the rule holds; it shows the common path.
   > NOTE: 5 runs per case is small; a case that fails 1 in 10 runs passes 5/5 about 59% of the time.
 
@@ -1108,6 +1109,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-17 | Runbook (03's shared copy): a failed brute force is severity HIGH, so its block reaches approval. 04 eval case `ssh-bruteforce-failed` expects HIGH. 5 runs × 4 cases: Haiku and Sonnet all checks 5/5; brute force reaches approval 5/5; compromise alert still proposes only its own IP | Aligning policy text with the code's gate; the eval confirms a policy change didn't leak across alert scope | `03-MCP/data/runbook.md`, `04-langgraph/eval.py`, `STUDY.md` | "Runbook: failed brute force is HIGH, so its block is actioned" (see `git log`) |
 | 2026-12-17 | `04-langgraph/eval.py`: 4 cases × N runs through the real graph; scores route, severity, proposed blocks, correlate flagged/scoped; resumes approvals with "reject", `InMemorySaver`, blocklist-unchanged assert, usage via callback. 5 runs: Haiku and Sonnet both pass every check (≈ $0.02 vs ≈ $0.25) | Evaluating a graph by its final state; side-effect-free eval through an interrupt; usage from callbacks | `04-langgraph/eval.py` (new), `STUDY.md` | "04: multi-run eval of the triage graph" (see `git log`) |
 | 2026-12-17 | Ran 04 on Sonnet 5.5, 3 runs × 3 alerts (no code change): same outcomes as Haiku, including `correlate` (203.0.113.45 LOW, host unknown, 3/3) | The 04 prompt fixes made on Haiku hold on Sonnet; same result ≠ same path (Sonnet's web agent never over-read) | `STUDY.md` | "Study: 04 on Sonnet matches Haiku" (see `git log`) |
 | 2026-12-17 | 04 `correlate` node, parallel with `assess`, joined into `check_ips` (`add_edge([...], ...)`): lists incidents in the findings outside the alert's scope; the report shows them as "Other incidents", not actioned. Haiku, 3 runs × 3 alerts: SSH alert lists 203.0.113.45 3/3 and still blocks only 198.51.100.7; web/benign "None found". `fork.py`: clear exit when a fork lands before the join | Parallel nodes + join edge; correlation as the other half of a scope rule; forking inside a parallel superstep | `04-langgraph/triage.py`, `04-langgraph/fork.py`, `STUDY.md` | "04: correlate step lists out-of-scope incidents (parallel with assess)" (see `git log`) |
@@ -1496,6 +1498,12 @@ What the eval cares about is the decision: which IPs were proposed after `check_
 <details><summary>Answer</summary>
 
 05's work happens in `create_agent` loops whose `AIMessage`s carry `usage_metadata`. 04's classify, assess and correlate use `with_structured_output` and keep only the parsed object in state, so their usage isn't in any message list. A callback handler in `config["callbacks"]` sees every model call in the run, including the nested web agent, and sums per model.
+</details>
+
+56. The runbook said "block" for a failed brute force, `assess` proposed the block every time, and the eval passed, yet nothing was ever blocked. Why, and where should such a gap be fixed?
+<details><summary>Answer</summary>
+
+Blocking needs two things: the LLM proposes it (from the runbook) *and* code lets it through (`pick_next`: severity HIGH and a non-empty list). The runbook gave the brute force no severity, so `assess` said LOW, and the code gate quietly dropped the proposal. The eval scored the proposal, which was right. The fix is policy: either the runbook gives the case a severity that passes the gate (done here: HIGH), or the gate changes. Changing the prompt to "always say HIGH when blocking" would hide the policy in a prompt.
 </details>
 
 ## 7. Ideas for the product version

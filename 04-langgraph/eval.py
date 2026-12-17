@@ -18,8 +18,8 @@ CONCURRENCY = 4  # graph runs in flight at once
 
 # name -> alert, expected type, allowed severities, exact IPs to propose, IPs that must / must not be under
 # "Other incidents". Judgment calls, not ground truth: edit freely. Every alert is answerable from sample.log.
-# The runbook covers SSH only, so the web probe may be LOW or MEDIUM; a failed brute force "block, no
-# further action" has no severity rule, so LOW or MEDIUM (it won't reach approval without HIGH).
+# The runbook covers SSH only, so the web probe may be LOW or MEDIUM. A failed brute force is HIGH by the
+# runbook, so it reaches approval (answered reject here).
 CASES = {
     "ssh-compromise": dict(  # = triage.some_test_alerts[0]
         alert="SIEM alert 2026-11-24 03:06Z: multiple failed SSH logins for user postgres on db01, followed by "
@@ -38,7 +38,7 @@ CASES = {
     "ssh-bruteforce-failed": dict(  # the mirror of ssh-compromise: now the compromise is the *other* incident
         alert="SIEM alert 2026-11-24 02:11Z: burst of failed SSH logins on web01 for root, admin and oracle "
               "from one external IP. Please investigate.",
-        type="ssh", severity={"LOW", "MEDIUM"}, blocks={"203.0.113.45"},
+        type="ssh", severity={"HIGH"}, blocks={"203.0.113.45"},
         flag={"198.51.100.7"}, not_flag={"203.0.113.45"}),
 }
 CHECKS = ("type", "severity", "blocks", "flagged", "scoped")
