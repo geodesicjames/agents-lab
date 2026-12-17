@@ -65,42 +65,42 @@ flowchart LR
 | Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:28-29,47`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
 | `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:33`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
 | `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:41-79` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:81-104`, `04-langgraph/triage.py:103-113`, `05-multi-agent/agent.py:65-68` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
+| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:81-104`, `04-langgraph/triage.py:114-124`, `05-multi-agent/agent.py:65-68` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
 | Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:85-102` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:86-89,113-125` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
 | ToolRetryMiddleware | Retries failing calls to named tools | `02-create-agent/agent.py:90-94` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | SummarizationMiddleware | Compresses old messages once a message/token threshold is hit | `02-create-agent/agent.py:95-99` | [Short-term memory](https://docs.langchain.com/oss/python/langchain/short-term-memory) |
 | MCP server | Process that exposes tools/resources/prompts over the Model Context Protocol | `03-MCP/server.py` | [MCP architecture](https://modelcontextprotocol.io/docs/learn/architecture), [FastMCP](https://gofastmcp.com) |
 | MCP resource | Read-only data addressed by URI (`docs://runbook`), not a callable action | `03-MCP/server.py:18-21` | [MCP resources](https://modelcontextprotocol.io/docs/learn/server-concepts) |
-| stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:285-291` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
-| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:67-75`, `04-langgraph/triage.py:338-349` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
-| `StateGraph` + TypedDict state | Graph whose nodes read the shared state and return partial updates | `04-langgraph/triage.py:57-67,254-283` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) |
-| Reducers | `Annotated[list, operator.add]` merges updates by appending instead of replacing | `04-langgraph/triage.py:60,63` | [Graph API: reducers](https://docs.langchain.com/oss/python/langgraph/graph-api#reducers) |
-| Conditional edges | A function of the state picks the next node | `04-langgraph/triage.py:265-270,217-221,279` | [Graph API: edges](https://docs.langchain.com/oss/python/langgraph/graph-api#conditional-edges) |
-| `Command` (goto + update) | A node returns its state update and the next node together | `04-langgraph/triage.py:141-154` | [Graph API: Command](https://docs.langchain.com/oss/python/langgraph/graph-api#command) |
+| stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:329-335` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
+| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:67-75`, `04-langgraph/triage.py:382-393` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
+| `StateGraph` + TypedDict state | Graph whose nodes read the shared state and return partial updates | `04-langgraph/triage.py:67-77,297-327` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) |
+| Reducers | `Annotated[list, operator.add]` merges updates by appending instead of replacing | `04-langgraph/triage.py:70,73` | [Graph API: reducers](https://docs.langchain.com/oss/python/langgraph/graph-api#reducers) |
+| Conditional edges | A function of the state picks the next node | `04-langgraph/triage.py:309-314,255-259,323` | [Graph API: edges](https://docs.langchain.com/oss/python/langgraph/graph-api#conditional-edges) |
+| `Command` (goto + update) | A node returns its state update and the next node together | `04-langgraph/triage.py:152-165` | [Graph API: Command](https://docs.langchain.com/oss/python/langgraph/graph-api#command) |
 | Structured output | `with_structured_output(PydanticModel)` makes the model return validated fields | `04-langgraph/triage.py:43-55` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
-| Deterministic guardrail node | Plain code checks LLM output (valid IP, seen in evidence, not internal) | `04-langgraph/triage.py:118-140` | — |
-| Agent as a node (subgraph) | A `create_agent` graph invoked inside a node; it shows up as a subgraph in streams | `04-langgraph/triage.py:188-190` | [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
-| `interrupt()` | Pauses the graph inside a node; `Command(resume=...)` restarts that node with the value | `04-langgraph/triage.py:144-149,361` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
-| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:103`, `04-langgraph/triage.py:343-349` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
-| Threads | `config={"configurable": {"thread_id": ...}}` selects which saved conversation/run to continue | `04-langgraph/triage.py:352-355` | [Persistence: threads](https://docs.langchain.com/oss/python/langgraph/persistence#threads) |
-| Idempotent side effects | `block_ip` does nothing if the IP is already listed, because nodes re-run on resume/fork | `04-langgraph/triage.py:69-81` | [Durable execution](https://docs.langchain.com/oss/python/langgraph/durable-execution) |
-| Streaming modes | `updates`, `custom` (`get_stream_writer`), `messages` (tokens), `subgraphs=True` | `04-langgraph/triage.py:172-181,301-336` | [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming) |
+| Deterministic guardrail node | Plain code checks LLM output (valid IP, seen in evidence, not internal) | `04-langgraph/triage.py:129-151` | — |
+| Agent as a node (subgraph) | A `create_agent` graph invoked inside a node; it shows up as a subgraph in streams | `04-langgraph/triage.py:199-201` | [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
+| `interrupt()` | Pauses the graph inside a node; `Command(resume=...)` restarts that node with the value | `04-langgraph/triage.py:155-160,405` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:103`, `04-langgraph/triage.py:387-393` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Threads | `config={"configurable": {"thread_id": ...}}` selects which saved conversation/run to continue | `04-langgraph/triage.py:396-399` | [Persistence: threads](https://docs.langchain.com/oss/python/langgraph/persistence#threads) |
+| Idempotent side effects | `block_ip` does nothing if the IP is already listed, because nodes re-run on resume/fork | `04-langgraph/triage.py:80-92` | [Durable execution](https://docs.langchain.com/oss/python/langgraph/durable-execution) |
+| Streaming modes | `updates`, `custom` (`get_stream_writer`), `messages` (tokens), `subgraphs=True` | `04-langgraph/triage.py:183-192,345-380` | [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming) |
 | State history | `aget_state_history` lists every checkpoint of a thread, newest first | `04-langgraph/history.py:25-37` | [Time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel) |
 | Time travel / fork | `aupdate_state(old_config, values, as_node=...)` makes a branch; `ainvoke(None, cfg)` continues it | `04-langgraph/fork.py:28-40` | [Time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel) |
-| `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:294-299` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
+| `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:338-343` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
 | Embeddings | Text → vector; queries and documents can be embedded differently | `05-multi-agent/embeddings.py:9-21` | [Embeddings](https://docs.langchain.com/oss/python/integrations/text_embedding), [FastEmbed](https://qdrant.github.io/fastembed/) |
 | Vector store | Stores (vector, Document) pairs; similarity search with scores | `05-multi-agent/attack.py:61-67` | [Vector stores](https://docs.langchain.com/oss/python/integrations/vectorstores) |
 | Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:65-68` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | BM25 | Keyword ranking: term frequency × rarity (IDF), normalized for document length | `05-multi-agent/hybrid.py:24-43` | [Okapi BM25](https://en.wikipedia.org/wiki/Okapi_BM25) |
 | Hybrid search + RRF | Fuse vector and keyword *rankings* with Σ 1/(60 + rank); no score calibration needed | `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval), [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) |
-| Correlation step | A separate agent sweeps the whole log once per batch; code merges its incidents into every report | `05-multi-agent/correlate.py`, `05-multi-agent/pipeline.py:60-66` | [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
+| Correlation step | 05: a separate agent sweeps the whole log once per batch; code merges its incidents into every report. 04: one structured call lists the out-of-scope incidents in this alert's findings | `05-multi-agent/correlate.py`, `05-multi-agent/pipeline.py:60-66`, `04-langgraph/triage.py:228-253` | [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
 | `Send` fan-out (map-reduce) | A routing function returns `Send(node, payload)` objects: one task per item, each with its own input instead of the graph state | `05-multi-agent/pipeline.py:51-53` | [Graph API: Send](https://docs.langchain.com/oss/python/langgraph/graph-api#send) |
-| Supersteps / parallel join | Nodes started in the same step run concurrently; an edge from each into `merge` makes it run once, after all of them | `05-multi-agent/pipeline.py:73-77` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api), [Pregel](https://docs.langchain.com/oss/python/langgraph/pregel) |
+| Supersteps / parallel join | Nodes started in the same step run concurrently; an edge from each into `merge` makes it run once, after all of them. `add_edge([a, b], c)` is an explicit join that waits for both even if the branches take different numbers of steps | `05-multi-agent/pipeline.py:73-77`, `04-langgraph/triage.py:316-319` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api), [Pregel](https://docs.langchain.com/oss/python/langgraph/pregel) |
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
 | `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:156` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:59`, `04-langgraph/triage.py:111`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:59`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -258,7 +258,11 @@ flowchart TD
     SSH --> A[assess<br/>LLM + runbook, structured]
     WEB --> A
     B --> A
-    A --> CK[check_ips<br/>plain code]
+    SSH --> CO[correlate<br/>LLM, structured]
+    WEB --> CO
+    B --> CO
+    A --> CK[check_ips<br/>plain code<br/>waits for both]
+    CO --> CK
     CK -->|HIGH and IPs| AP[approve<br/>interrupt]
     CK -->|otherwise| R[report]
     AP -->|Command goto act| ACT[act<br/>block_ip]
@@ -269,7 +273,7 @@ flowchart TD
 
 **Key code.**
 
-State, `04-langgraph/triage.py:57-67`:
+State, `04-langgraph/triage.py:67-77`:
 ```python
 class Alerts(TypedDict):
     alert: str
@@ -293,13 +297,26 @@ assessor = model.with_structured_output(Assessment, method="json_schema")
 `Literal` types become enums in the JSON schema, so the router can rely on exact strings.
 
 Three kinds of investigation node:
-- `ssh_investigate` (`:171-186`) is **deterministic**: it calls MCP tools directly in a fixed order, `await by_name[name].ainvoke(args)`, with no LLM. Use this when you already know the steps.
-- `web_investigate` (`:188-190`) runs a **nested agent** (`build_web_agent`, `:103-113`) restricted to three tools. Use this when the steps depend on what turns up.
-- `benign` (`:115-116`) is a stub that adds one finding.
+- `ssh_investigate` (`:182-197`) is **deterministic**: it calls MCP tools directly in a fixed order, `await by_name[name].ainvoke(args)`, with no LLM. Use this when you already know the steps.
+- `web_investigate` (`:199-201`) runs a **nested agent** (`build_web_agent`, `:114-124`) restricted to three tools. Use this when the steps depend on what turns up.
+- `benign` (`:126-127`) is a stub that adds one finding.
 
-Guardrail, `check_ips` (`:118-140`): drops any IP the assessor proposed that isn't a valid address, **doesn't appear in the findings text**, is in RFC 1918 space, or isn't IPv4. The LLM proposes; code decides what's allowed.
+Guardrail, `check_ips` (`:129-151`): drops any IP the assessor proposed that isn't a valid address, **doesn't appear in the findings text**, is in RFC 1918 space, or isn't IPv4. The LLM proposes; code decides what's allowed.
 
-Approval with `interrupt` + `Command`, `:141-154`:
+Correlation, `correlate` (`:228-253`), runs **in parallel with `assess`** and joins before `check_ips`:
+```python
+for investigator in ("ssh_investigate", "web_investigate", "benign"):     # :316-319
+    builder.add_edge(investigator, "assess")
+    builder.add_edge(investigator, "correlate")
+builder.add_edge(["assess", "correlate"], "check_ips")   # join: runs once, after both
+```
+- `assess` judges only the alert's own indicators (the scope rule below). `correlate` is the other half of that rule: one structured-output call (`Correlation`, a list of `Incident`, `:57-65`) that lists the suspicious activity *in the findings* that is **not** the alert's own, with a runbook severity.
+- Its output is `other_incidents: list[str]` (`:78`), shown in the report under "Other incidents (outside this alert; not actioned, raise a separate alert)". It never feeds `ips_to_block`: blocking stays tied to the alert and its approval.
+- The **list form** `add_edge([a, b], c)` is a join edge: `c` runs once, after *both* have run. Today two plain edges would behave the same, because `assess` and `correlate` are single nodes started in the same superstep, and edges arriving in one step trigger `c` once (that's how 05's `merge` works). The join is what stays correct if one branch grows a second node: with plain edges, `check_ips` would then run as soon as the shorter branch finished, and again after the longer one. The order the two finish in varies run to run.
+- `benign` returns `[]` without a model call: nothing was investigated, so there are no findings to correlate.
+- Results, Haiku, 3 runs × 3 alerts (2026-12-17): the SSH alert still blocks only 198.51.100.7, and lists `[LOW] 203.0.113.45 … 4 failed SSH logins, malicious reputation, block per runbook` under Other incidents 3/3; web and benign: "None found" 3/3, severities unchanged (HIGH / LOW / LOW).
+
+Approval with `interrupt` + `Command`, `:152-165`:
 ```python
 def approve(state) -> Command[Literal["act", "report"]]:
     answer = interrupt({"question": ..., "ips": ips, "reason": ..., "options": ["approve", "reject"]})
@@ -309,17 +326,17 @@ def approve(state) -> Command[Literal["act", "report"]]:
 ```
 The `Command[Literal[...]]` return annotation is how LangGraph (and Studio's drawing) knows which edges this node can take: there's no `add_edge` from `approve`. Anything other than an exact `"approve"` counts as a rejection, so it **fails closed**.
 
-Wiring, `:254-283`: `add_node`, `add_edge(START, "classify")`, `add_conditional_edges("classify", lambda s: s["alert_type"], {...})`, `add_conditional_edges("check_ips", pick_next)`, `compile(checkpointer=...)`.
+Wiring, `:297-327`: `add_node`, `add_edge(START, "classify")`, `add_conditional_edges("classify", lambda s: s["alert_type"], {...})`, the fan-out to `assess` + `correlate` and the join into `check_ips`, `add_conditional_edges("check_ips", pick_next)`, `compile(checkpointer=...)`.
 
-Running it, `main()` `:338-363`: one MCP session and one `AsyncPostgresSaver` stay open for the whole run. Each alert gets its own `thread_id` (`<run_id>-<index>`). If `stream_run` reports an interrupt, the script asks you and resumes with `Command(resume=answer)` on the same config. At the end it reads the report from `graph.aget_state(config)`.
+Running it, `main()` `:382-407`: one MCP session and one `AsyncPostgresSaver` stay open for the whole run. Each alert gets its own `thread_id` (`<run_id>-<index>`). If `stream_run` reports an interrupt, the script asks you and resumes with `Command(resume=answer)` on the same config. At the end it reads the report from `graph.aget_state(config)`.
 
-Streaming, `stream_run` `:301-336`: `stream_mode=["updates","custom","messages"], subgraphs=True` yields `(namespace, mode, chunk)`.
+Streaming, `stream_run` `:345-380`: `stream_mode=["updates","custom","messages"], subgraphs=True` yields `(namespace, mode, chunk)`.
 - `ns == ()` is the outer graph; a non-empty `ns` is the web agent inside `web_investigate`.
 - `custom` carries the progress strings written by `get_stream_writer()` in `ssh_investigate`.
 - `messages` carries LLM tokens. Only the inner agent's prose is printed, because the outer tokens are structured-output JSON.
 - An interrupt arrives as an `__interrupt__` update.
 
-Studio, `langgraph.json` + `studio_graph` (`:294-299`):
+Studio, `langgraph.json` + `studio_graph` (`:338-343`):
 ```json
 {"dependencies": ["."], "graphs": {"triage": "./04-langgraph/triage.py:studio_graph"}, "env": ".env"}
 ```
@@ -331,19 +348,24 @@ Studio, `langgraph.json` + `studio_graph` (`:294-299`):
 - One `create_agent` with HITL middleware (Week 3). Less code, but no enforced order of steps.
 - A single LLM-written report instead of the templated `report` node.
 - `Send` for running investigations in parallel.
+- Correlation: 05's log-wide sweep agent (`correlate.py`) instead of a pass over this alert's findings. It finds incidents no investigation touched, but costs an agent loop per alert; 05 runs it once per batch instead. Here the findings already hold the out-of-scope activity, so one structured call is enough. It also means `correlate` only sees what the investigation happened to collect (the web alert's findings rarely include the SSH IPs).
+- Correlation in code: list IPs in the findings that aren't in `ips_to_block`. Free and deterministic, but no severity or summary, and the web agent's free-text findings make "which IP is the alert's own" a judgment call.
+- Raise each other incident as a new alert (a new thread). That closes the loop, but needs dedup so two alerts don't keep raising each other.
 - `MemorySaver` for tests, instead of Postgres.
 
 **Gotchas.**
 - **On resume, a node that called `interrupt()` runs again from its first line.** Anything in `approve` before `interrupt()` runs twice. Keep side effects after the interrupt, or in a separate node (`act`).
-- `act` can re-run (replays, forks, retries), so `block_ip` (`:69-81`) is **idempotent**.
+- `act` can re-run (replays, forks, retries), so `block_ip` (`:80-92`) is **idempotent**.
 - `await saver.setup()` creates the checkpoint tables. It's safe to run every time.
-- The MCP adapter returns content blocks, hence `result[0]["text"]` in `call()` (`:167-169`).
+- The MCP adapter returns content blocks, hence `result[0]["text"]` in `call()` (`:178-180`).
 - `state.get("block_reasons", {})` covers threads checkpointed before that key was added. Changing the state schema affects threads that are already saved.
 - `assess` reads `runbook.md` straight from disk rather than through the `docs://runbook` MCP resource.
-- **Classify by intent, not protocol.** On Haiku, `classify` labelled the routine deploy login `ssh` 5/5 (Sonnet: `benign` 5/5), so it ran the full SSH investigation and came back HIGH. The `benign` line (`:95-97`) now says expected or authorized activity is benign *whatever the protocol*, and to decide by sign of attack, not by whether the alert mentions SSH or HTTP. After the change, Haiku gives ssh 5/5, web 5/5, benign 5/5 on the three sample alerts. The example in the prompt is close to the benign test alert, so this probe can't show the rule generalizes.
+- **Classify by intent, not protocol.** On Haiku, `classify` labelled the routine deploy login `ssh` 5/5 (Sonnet: `benign` 5/5), so it ran the full SSH investigation and came back HIGH. The `benign` line (`:106-108`) now says expected or authorized activity is benign *whatever the protocol*, and to decide by sign of attack, not by whether the alert mentions SSH or HTTP. After the change, Haiku gives ssh 5/5, web 5/5, benign 5/5 on the three sample alerts. The example in the prompt is close to the benign test alert, so this probe can't show the rule generalizes.
 - **The runbook is a prompt too.** It said "compromise: isolate host, rotate credentials" and never "block", so Haiku proposed blocking only the brute-force IP. The line now ends "block the source IP at firewall". It's shared by 03, 04 and 05 through `03-MCP/data/`. 05 doesn't recommend responses, so only 03's and 04's actions change.
-- **`assess` needs a scope rule.** In 1 of 3 Haiku runs, the web agent grepped the whole log (`'.'`) and listed the SSH incidents as out-of-scope "other activity". `assess` applied the runbook to *all* findings and rated the web alert HIGH with blocks for both SSH IPs. The fix (`:199-201`) is the Week 5 indicator rule again: judge only activity tied to the alert's own IP, account, host or event, plus the steps that led to or followed from it; other findings don't change severity and aren't blocked. Results, 5 runs × 3 alerts on Haiku: SSH HIGH + block 198.51.100.7 5/5, web LOW 5/5, benign LOW 5/5. In one run the web agent read the whole log (`'.*'`, both SSH IPs in its findings) and `assess` still said LOW, so the rule held on the case it was written for.
-  - **Consequence:** the SSH alert (postgres on db01, "the same source") now blocks only 198.51.100.7. The web01 brute force from 203.0.113.45 is a separate incident: it stays in the report's findings but gets no action. 04 has no correlation step like 05's to raise it separately.
+- **`assess` needs a scope rule.** In 1 of 3 Haiku runs, the web agent grepped the whole log (`'.'`) and listed the SSH incidents as out-of-scope "other activity". `assess` applied the runbook to *all* findings and rated the web alert HIGH with blocks for both SSH IPs. The fix (`:210-212`) is the Week 5 indicator rule again: judge only activity tied to the alert's own IP, account, host or event, plus the steps that led to or followed from it; other findings don't change severity and aren't blocked. Results, 5 runs × 3 alerts on Haiku: SSH HIGH + block 198.51.100.7 5/5, web LOW 5/5, benign LOW 5/5. In one run the web agent read the whole log (`'.*'`, both SSH IPs in its findings) and `assess` still said LOW, so the rule held on the case it was written for.
+  - **Consequence:** the SSH alert (postgres on db01, "the same source") now blocks only 198.51.100.7. The 203.0.113.45 brute force is a separate incident: it gets no action from this alert. Since 2026-12-17 `correlate` lists it under "Other incidents" (above), so it's flagged rather than lost in the findings.
+- **`correlate` reports `host: unknown`** for 203.0.113.45: `lookup_failed_attempts_by_ip` returns only IP and count, so the host isn't in the findings. It rates it LOW (the runbook says "block" but gives no severity for a failed brute force); 05's sweep, which reads the log itself, said MEDIUM on web01.
+  > NOTE: 3 runs only, Haiku only, no eval for 04. `correlate` is an LLM call, so it can also list the alert's own activity as "other"; not seen in these runs.
 
 ### 3.6 History and forking (`04-langgraph/history.py`, `fork.py`)
 
@@ -375,6 +397,7 @@ result = await graph.ainvoke(None, config=fork_config) # None = continue from th
 - Both scripts need live MCP tools just to *build* the graph, because `build_web_agent` looks tools up by name. They use `client.get_tools()` (one process per call), which is fine since they make few tool calls.
 - `from triage import ...` works because `uv run python 04-langgraph/x.py` puts the script's folder on `sys.path`.
 - A fork that reaches `approve` stops at the interrupt again; `fork.py` reports that and exits.
+- **Fork after a join, not inside the parallel step.** At step 2 the next nodes are `('assess', 'correlate')`. `aupdate_state(..., as_node="assess")` there counts as that whole superstep, so `correlate` never runs, the join into `check_ips` never fires, and the run ends with `next=()` and no report. Fork at step 3 (`next=('check_ips',)`, both done) instead; `fork.py` exits with that hint (`04-langgraph/fork.py:44-47`). Tested 2026-12-17: step 3 works, step 2 ends with no report.
 
 ### 3.7 Shared code (`src/`)
 
@@ -605,7 +628,7 @@ builder.add_edge("triage", "merge"); builder.add_edge("sweep", "merge")         
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCachingMiddleware()])   # agent.py:65-68, correlate.py:33-37
 ```
-The same middleware is the last entry in `02-create-agent/agent.py:100`, `03-MCP/agent.py:59` and the 04 web agent (`04-langgraph/triage.py:111`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
+The same middleware is the last entry in `02-create-agent/agent.py:100`, `03-MCP/agent.py:59` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
 
 Without LangChain, `01-raw-loop/agent.py:206-209` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
 The middleware wraps every model call and adds three `cache_control` breakpoints, checked offline by capturing the request payload:
@@ -975,13 +998,13 @@ _Trace a single request through the triage graph: each node, the state before an
 | 0 | *(input)* | `graph.astream({"alert": ...}, config)`, with `thread_id = "<run_id>-0"` | `alert` | source `input` |
 | 1 | `classify` | One structured-output LLM call (`AlertType`) | `alert_type: "ssh"` | saved |
 | 2 | `ssh_investigate` | 2 + N MCP calls over the one stdio session: `lookup_failed_attempts_by_ip` → `IP 203.0.113.45 had 4…`, `IP 198.51.100.7 had 2…`; `grep_log("Accepted\|sudo")` → the 3 accepted/sudo lines including `curl -s http://198.51.100.7/x.sh`; `lookup_ip` for each IP. Streams `custom` progress messages. | `findings` += 3 entries (failed counts, logins/sudo, reputation) | saved |
-| 3 | `assess` | Reads `runbook.md` and puts runbook + alert + findings into one prompt; structured output `Assessment` | `severity: "HIGH"` (download-and-execute after login), `ips_to_block: ["198.51.100.7", …]`, `block_reasons`, `reason` | saved |
-| 4 | `check_ips` | Plain code: valid IP? seen in findings? not internal? IPv4? Then dedupe | `ips_to_block` (filtered), `rejected_ips` | saved |
+| 3 | `assess` ∥ `correlate` | One superstep, two nodes in parallel. `assess`: runbook + alert + findings → `Assessment`, judging only the alert's own indicators. `correlate`: the same inputs → `Correlation`, the incidents that are *not* the alert's | `severity: "HIGH"` (download-and-execute after login), `ips_to_block: ["198.51.100.7"]`, `block_reasons`, `reason`; `other_incidents: ["[LOW] 203.0.113.45 …"]` | one checkpoint after both |
+| 4 | `check_ips` | Runs once, after the join. Plain code: valid IP? seen in findings? not internal? IPv4? Then dedupe | `ips_to_block` (filtered), `rejected_ips` | saved |
 | — | `pick_next` | `HIGH` and the list is non-empty → `"approve"` | — | — |
 | 5 | `approve` | `interrupt({...})` → the stream yields `__interrupt__`, and the run **stops** | unchanged | saved with `next=("approve",)` and a pending interrupt. The process could exit here; the run waits in Postgres. |
 | 6 | `approve` (resumed) | `main` asks `approve / reject?` and sends `Command(resume="approve")` with the same config. The node **runs again from the top**; `interrupt()` now returns `"approve"` | `actions` += `"Approved to block IPs: …"`, then `goto="act"` | saved |
 | 7 | `act` | `block_ip(ip, reason)` for each IP, appending to `03-MCP/data/blocklist.txt` (skips IPs already listed) | `actions` += `"IP … blocked for reason: …"` | saved |
-| 8 | `report` | Fills in the Markdown template from state: findings, assessment, proposed blocks, dropped IPs, actions | `report` | saved, `next=()` |
+| 8 | `report` | Fills in the Markdown template from state: findings, assessment, proposed blocks, dropped IPs, actions, other incidents | `report` | saved, `next=()` |
 | — | *(after)* | `graph.aget_state(config).values["report"]` is printed | — | — |
 
 ```mermaid
@@ -1004,8 +1027,13 @@ sequenceDiagram
     Graph->>MCP: lookup_ip × N
     MCP-->>Graph: counts, lines, reputations → findings
     Graph->>PG: checkpoint
-    Graph->>LLM: assess (runbook + findings → Assessment)
-    LLM-->>Graph: HIGH, ips_to_block, reasons
+    par same superstep
+        Graph->>LLM: assess (runbook + findings → Assessment)
+        LLM-->>Graph: HIGH, ips_to_block, reasons
+    and
+        Graph->>LLM: correlate (runbook + findings → Correlation)
+        LLM-->>Graph: other_incidents
+    end
     Graph->>PG: checkpoint
     Graph->>Graph: check_ips (code filter)
     Graph->>PG: checkpoint
@@ -1026,7 +1054,7 @@ sequenceDiagram
 
 **What shows up in LangSmith.** Two root traces for this thread, one for the first `astream` call (ending at the interrupt) and one for the resume. Group them by the `thread_id` in their metadata. Inside each trace:
 - one run per node;
-- the `classify` and `assess` model calls, with their JSON-schema structured output;
+- the `classify`, `assess` and `correlate` model calls, with their JSON-schema structured output (`assess` and `correlate` overlap in time);
 - the MCP tool calls as tool runs under `ssh_investigate`.
 
 A **web** alert instead shows the nested agent's `model` → `tools` → `model` loop as a sub-tree under `web_investigate`. A **benign** alert skips investigation, and `assess` should return LOW with no IPs, so the run goes straight to `report` without an interrupt.
@@ -1041,6 +1069,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-17 | 04 `correlate` node, parallel with `assess`, joined into `check_ips` (`add_edge([...], ...)`): lists incidents in the findings outside the alert's scope; the report shows them as "Other incidents", not actioned. Haiku, 3 runs × 3 alerts: SSH alert lists 203.0.113.45 3/3 and still blocks only 198.51.100.7; web/benign "None found". `fork.py`: clear exit when a fork lands before the join | Parallel nodes + join edge; correlation as the other half of a scope rule; forking inside a parallel superstep | `04-langgraph/triage.py`, `04-langgraph/fork.py`, `STUDY.md` | "04: correlate step lists out-of-scope incidents (parallel with assess)" (see `git log`) |
 | 2026-12-17 | 04 `assess` scope rule: judge only the alert's own indicators and the steps around them; other findings don't change severity or blocks. Haiku, 5 runs × 3 alerts: all correct, including a run where the web agent read the whole log. The SSH alert now blocks only its own source (198.51.100.7) | The same scope rule in a second system: judgment steps must be told what to ignore | `04-langgraph/triage.py`, `STUDY.md` | "04 assess: judge only the alert's own indicators" (see `git log`) |
 | 2026-12-17 | 04 `classify`: benign = expected/authorized activity whatever the protocol (Haiku now ssh/web/benign 5/5 each). Runbook: compromise → also block the source IP. 04 on Haiku, 3 runs: SSH alert blocks both IPs 3/3, benign LOW 3/3; web alert HIGH 1/3 because `assess` judges all findings, not just the alert's | Classify by intent, not protocol; the runbook is part of the prompt; a missing scope rule shows up when a sub-agent over-reads | `04-langgraph/triage.py`, `03-MCP/data/runbook.md`, `STUDY.md` | "04 on Haiku: classify by intent; runbook blocks compromise source" (see `git log`) |
 | 2026-12-17 | Ran 01–04 once each on Haiku (no code change): 01–03 OK; 04 classifies the benign deploy alert as `ssh` (5/5 vs Sonnet `benign` 5/5) and doesn't propose blocking the compromise IP | A model switch changes judgment in code with no eval; a single-step probe isolates the cause | `STUDY.md` | "Study: 01-04 on Haiku; 04 classify regression" (see `git log`) |
@@ -1402,6 +1431,18 @@ In `assess`: it applies the runbook to every finding, and nothing tells it to ju
 <details><summary>Answer</summary>
 
 No, it's the rule working: the alert names postgres on db01 and "the same source", which is 198.51.100.7. The 203.0.113.45 brute force on web01 is a separate incident. But nothing else in 04 raises it as its own incident: it appears in the findings without any action. In 05 the correlation sweep covers that gap; 04 would need the same thing (or one alert per incident upstream) before scoping can be called complete.
+</details>
+
+52. In 04, `correlate` and `assess` both follow every investigation node. Why `add_edge(["assess", "correlate"], "check_ips")` and not two separate edges into `check_ips`?
+<details><summary>Answer</summary>
+
+Today both forms run `check_ips` once: `assess` and `correlate` finish in the same superstep, and edges arriving in one step trigger the target once (as with 05's `merge`). A plain edge means "run after this node"; the list form is a barrier that means "run after *all* of these". The difference shows when branches have different lengths: add a second node after `correlate`, and plain edges would run `check_ips` after `assess` alone (without `other_incidents`) and again later. The join keeps it one run, with both inputs.
+</details>
+
+53. `fork.py <thread> 2 assess '{...}'` ends with no report, but step 3 works. Why?
+<details><summary>Answer</summary>
+
+At step 2 both `assess` and `correlate` are pending. `aupdate_state(as_node="assess")` writes the update *as that superstep*, so `correlate` never runs; the join into `check_ips` is waiting for `correlate` too, so it never fires, and the graph ends with `next=()`. At step 3 both have run and `next=('check_ips',)`, so an update as `assess` just replaces its output and the graph continues. With parallel branches, fork after the join.
 </details>
 
 ## 7. Ideas for the product version

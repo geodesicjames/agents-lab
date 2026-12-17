@@ -1,6 +1,6 @@
-# START → classify ─┬─ ssh_investigate ─┐
-#                   ├─ web_investigate ─┼→ assess → check_ips ─┬─ HIGH + IPs → approve → act ─┐
-#                   └─ benign ──────────┘                      └─ otherwise ──────────────────┴→ report → END
+# START → classify ─┬─ ssh_investigate ─┐  ┌─ assess ────┐
+#                   ├─ web_investigate ─┼──┤             ├→ check_ips ─┬─ HIGH + IPs → approve → act ─┐
+#                   └─ benign ──────────┘  └─ correlate ─┘             └─ otherwise ──────────────────┴→ report → END
 
 import ipaddress
 import os
@@ -54,6 +54,16 @@ class Assessment(BaseModel):
     reason: str 
 assessor = model.with_structured_output(Assessment, method="json_schema")
 
+class Incident(BaseModel):
+    ip: str = Field(description="Source IPv4 address")
+    host: str = Field(description="Host the activity targeted, e.g. web01")
+    summary: str = Field(description="One line: what happened, with times")
+    severity: Literal["LOW", "MEDIUM", "HIGH"]
+
+class Correlation(BaseModel):
+    incidents: list[Incident]
+correlator = model.with_structured_output(Correlation, method="json_schema")
+
 class Alerts(TypedDict):
     alert: str
     alert_type: Literal["ssh", "web", "benign"]   
@@ -65,6 +75,7 @@ class Alerts(TypedDict):
     report: str
     rejected_ips: list[str]
     block_reasons: dict[str, str]   # ip -> why, from assess; act writes it to the blocklist
+    other_incidents: list[str]      # from correlate: suspicious activity outside this alert's scope, report-only
 
 def block_ip(ip: str, reason: str) -> str:
     """Block an IPv4 address at the firewall. 
@@ -214,6 +225,33 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
         # state keeps ips_to_block as plain strings, so check_ips/approve/report don't change
         return {"severity": result.severity, "ips_to_block": list(reasons), "block_reasons": reasons, "reason": result.reason}
 
+    def correlate(state: Alerts) -> dict:
+        """The other half of assess's scope rule: list what the findings show outside this alert, so it isn't lost."""
+        if state["alert_type"] == "benign":
+            return {"other_incidents": []}  # nothing was investigated, so there are no findings to correlate
+        runbook = (DATA / "runbook.md").read_text()
+        prompt = f"""
+            The findings below were gathered for one security alert, but may also show other suspicious activity.
+            List each suspicious incident in the findings that is NOT the alert's own activity (its IP, account,
+            host or event, and the steps that led to it or followed from it): one incident per source IP and host.
+            Skip routine activity such as internal deploy logins. Use the runbook for severity.
+            Return an empty list if there is none.
+
+                ## Runbook
+                {runbook}
+
+                ## Alert
+                {state["alert"]}
+
+                ## Findings
+                {"\n\n".join(state["findings"])}"""
+        result = correlator.invoke(prompt)
+        order = ("HIGH", "MEDIUM", "LOW")
+        return {"other_incidents": [
+            f"[{i.severity}] {i.ip} on {i.host}: {i.summary}"
+            for i in sorted(result.incidents, key=lambda i: order.index(i.severity))
+        ]}
+
     def pick_next(state: Alerts) -> Literal["approve", "report"]:
         if state["severity"] == "HIGH" and state["ips_to_block"]:
             return "approve"
@@ -232,6 +270,8 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
             outcome = f"Not actioned: severity {state['severity']}; blocking needs HIGH severity and human approval."
         else:
             outcome = "No actions taken."        
+        # .get: threads checkpointed before correlate existed have no such key
+        other_text = "\n            ".join(state.get("other_incidents") or []) or "None found"
         report = f"""
             ## Alert
             {state["alert"]}
@@ -248,6 +288,9 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
 
             ## Actions
             {outcome}
+
+            ## Other incidents (outside this alert; not actioned, raise a separate alert)
+            {other_text}
         """
         return {"report": report}
 
@@ -257,6 +300,7 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
     builder.add_node("web_investigate", web_investigate)
     builder.add_node("benign", benign)
     builder.add_node("assess", assess)
+    builder.add_node("correlate", correlate)
     builder.add_node("check_ips", check_ips)
     builder.add_node("approve", approve)
     builder.add_node("act", act)
@@ -269,10 +313,10 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
             "benign": "benign",
         })
     
-    builder.add_edge("ssh_investigate", "assess")
-    builder.add_edge("web_investigate", "assess")
-    builder.add_edge("benign", "assess")
-    builder.add_edge("assess", "check_ips")
+    for investigator in ("ssh_investigate", "web_investigate", "benign"):
+        builder.add_edge(investigator, "assess")     # assess and correlate run in parallel (same superstep)
+        builder.add_edge(investigator, "correlate")
+    builder.add_edge(["assess", "correlate"], "check_ips")  # join: check_ips waits for both
     builder.add_edge("act", "report")
     
 

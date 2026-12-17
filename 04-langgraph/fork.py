@@ -41,6 +41,10 @@ async def main(thread_id: str, step: int, as_node: str, updates: dict):
         if "__interrupt__" in result:
             print("fork paused at an interrupt:", result["__interrupt__"][0].value["question"])
             return
+        if "report" not in result:
+            # e.g. as_node="assess" at the step where assess and correlate were both pending: the update replaces
+            # that whole parallel step, correlate never runs, and the join into check_ips never fires
+            sys.exit("fork ended without a report: fork after the join (the step whose next is check_ips)")
         print(f"severity={result['severity']} ips_to_block={result['ips_to_block']} actions={result['actions']}")
         print(result["report"])
 
