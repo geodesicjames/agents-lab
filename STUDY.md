@@ -72,23 +72,23 @@ flowchart LR
 | SummarizationMiddleware | Compresses old messages once a message/token threshold is hit | `02-create-agent/agent.py:95-99` | [Short-term memory](https://docs.langchain.com/oss/python/langchain/short-term-memory) |
 | MCP server | Process that exposes tools/resources/prompts over the Model Context Protocol | `03-MCP/server.py` | [MCP architecture](https://modelcontextprotocol.io/docs/learn/architecture), [FastMCP](https://gofastmcp.com) |
 | MCP resource | Read-only data addressed by URI (`docs://runbook`), not a callable action | `03-MCP/server.py:18-21` | [MCP resources](https://modelcontextprotocol.io/docs/learn/server-concepts) |
-| stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:282-288` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
-| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:67-75`, `04-langgraph/triage.py:335-346` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
-| `StateGraph` + TypedDict state | Graph whose nodes read the shared state and return partial updates | `04-langgraph/triage.py:57-67,251-280` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) |
+| stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:285-291` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
+| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:67-75`, `04-langgraph/triage.py:338-349` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
+| `StateGraph` + TypedDict state | Graph whose nodes read the shared state and return partial updates | `04-langgraph/triage.py:57-67,254-283` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Reducers | `Annotated[list, operator.add]` merges updates by appending instead of replacing | `04-langgraph/triage.py:60,63` | [Graph API: reducers](https://docs.langchain.com/oss/python/langgraph/graph-api#reducers) |
-| Conditional edges | A function of the state picks the next node | `04-langgraph/triage.py:262-267,214-218,276` | [Graph API: edges](https://docs.langchain.com/oss/python/langgraph/graph-api#conditional-edges) |
+| Conditional edges | A function of the state picks the next node | `04-langgraph/triage.py:265-270,217-221,279` | [Graph API: edges](https://docs.langchain.com/oss/python/langgraph/graph-api#conditional-edges) |
 | `Command` (goto + update) | A node returns its state update and the next node together | `04-langgraph/triage.py:141-154` | [Graph API: Command](https://docs.langchain.com/oss/python/langgraph/graph-api#command) |
 | Structured output | `with_structured_output(PydanticModel)` makes the model return validated fields | `04-langgraph/triage.py:43-55` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Deterministic guardrail node | Plain code checks LLM output (valid IP, seen in evidence, not internal) | `04-langgraph/triage.py:118-140` | — |
 | Agent as a node (subgraph) | A `create_agent` graph invoked inside a node; it shows up as a subgraph in streams | `04-langgraph/triage.py:188-190` | [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
-| `interrupt()` | Pauses the graph inside a node; `Command(resume=...)` restarts that node with the value | `04-langgraph/triage.py:144-149,358` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
-| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:103`, `04-langgraph/triage.py:340-346` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
-| Threads | `config={"configurable": {"thread_id": ...}}` selects which saved conversation/run to continue | `04-langgraph/triage.py:349-352` | [Persistence: threads](https://docs.langchain.com/oss/python/langgraph/persistence#threads) |
+| `interrupt()` | Pauses the graph inside a node; `Command(resume=...)` restarts that node with the value | `04-langgraph/triage.py:144-149,361` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:103`, `04-langgraph/triage.py:343-349` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Threads | `config={"configurable": {"thread_id": ...}}` selects which saved conversation/run to continue | `04-langgraph/triage.py:352-355` | [Persistence: threads](https://docs.langchain.com/oss/python/langgraph/persistence#threads) |
 | Idempotent side effects | `block_ip` does nothing if the IP is already listed, because nodes re-run on resume/fork | `04-langgraph/triage.py:69-81` | [Durable execution](https://docs.langchain.com/oss/python/langgraph/durable-execution) |
-| Streaming modes | `updates`, `custom` (`get_stream_writer`), `messages` (tokens), `subgraphs=True` | `04-langgraph/triage.py:172-181,298-333` | [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming) |
+| Streaming modes | `updates`, `custom` (`get_stream_writer`), `messages` (tokens), `subgraphs=True` | `04-langgraph/triage.py:172-181,301-336` | [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming) |
 | State history | `aget_state_history` lists every checkpoint of a thread, newest first | `04-langgraph/history.py:25-37` | [Time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel) |
 | Time travel / fork | `aupdate_state(old_config, values, as_node=...)` makes a branch; `ainvoke(None, cfg)` continues it | `04-langgraph/fork.py:28-40` | [Time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel) |
-| `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:291-296` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
+| `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:294-299` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
 | Embeddings | Text → vector; queries and documents can be embedded differently | `05-multi-agent/embeddings.py:9-21` | [Embeddings](https://docs.langchain.com/oss/python/integrations/text_embedding), [FastEmbed](https://qdrant.github.io/fastembed/) |
 | Vector store | Stores (vector, Document) pairs; similarity search with scores | `05-multi-agent/attack.py:61-67` | [Vector stores](https://docs.langchain.com/oss/python/integrations/vectorstores) |
 | Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:65-68` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -309,17 +309,17 @@ def approve(state) -> Command[Literal["act", "report"]]:
 ```
 The `Command[Literal[...]]` return annotation is how LangGraph (and Studio's drawing) knows which edges this node can take: there's no `add_edge` from `approve`. Anything other than an exact `"approve"` counts as a rejection, so it **fails closed**.
 
-Wiring, `:251-280`: `add_node`, `add_edge(START, "classify")`, `add_conditional_edges("classify", lambda s: s["alert_type"], {...})`, `add_conditional_edges("check_ips", pick_next)`, `compile(checkpointer=...)`.
+Wiring, `:254-283`: `add_node`, `add_edge(START, "classify")`, `add_conditional_edges("classify", lambda s: s["alert_type"], {...})`, `add_conditional_edges("check_ips", pick_next)`, `compile(checkpointer=...)`.
 
-Running it, `main()` `:335-360`: one MCP session and one `AsyncPostgresSaver` stay open for the whole run. Each alert gets its own `thread_id` (`<run_id>-<index>`). If `stream_run` reports an interrupt, the script asks you and resumes with `Command(resume=answer)` on the same config. At the end it reads the report from `graph.aget_state(config)`.
+Running it, `main()` `:338-363`: one MCP session and one `AsyncPostgresSaver` stay open for the whole run. Each alert gets its own `thread_id` (`<run_id>-<index>`). If `stream_run` reports an interrupt, the script asks you and resumes with `Command(resume=answer)` on the same config. At the end it reads the report from `graph.aget_state(config)`.
 
-Streaming, `stream_run` `:298-333`: `stream_mode=["updates","custom","messages"], subgraphs=True` yields `(namespace, mode, chunk)`.
+Streaming, `stream_run` `:301-336`: `stream_mode=["updates","custom","messages"], subgraphs=True` yields `(namespace, mode, chunk)`.
 - `ns == ()` is the outer graph; a non-empty `ns` is the web agent inside `web_investigate`.
 - `custom` carries the progress strings written by `get_stream_writer()` in `ssh_investigate`.
 - `messages` carries LLM tokens. Only the inner agent's prose is printed, because the outer tokens are structured-output JSON.
 - An interrupt arrives as an `__interrupt__` update.
 
-Studio, `langgraph.json` + `studio_graph` (`:291-296`):
+Studio, `langgraph.json` + `studio_graph` (`:294-299`):
 ```json
 {"dependencies": ["."], "graphs": {"triage": "./04-langgraph/triage.py:studio_graph"}, "env": ".env"}
 ```
@@ -342,7 +342,8 @@ Studio, `langgraph.json` + `studio_graph` (`:291-296`):
 - `assess` reads `runbook.md` straight from disk rather than through the `docs://runbook` MCP resource.
 - **Classify by intent, not protocol.** On Haiku, `classify` labelled the routine deploy login `ssh` 5/5 (Sonnet: `benign` 5/5), so it ran the full SSH investigation and came back HIGH. The `benign` line (`:95-97`) now says expected or authorized activity is benign *whatever the protocol*, and to decide by sign of attack, not by whether the alert mentions SSH or HTTP. After the change, Haiku gives ssh 5/5, web 5/5, benign 5/5 on the three sample alerts. The example in the prompt is close to the benign test alert, so this probe can't show the rule generalizes.
 - **The runbook is a prompt too.** It said "compromise: isolate host, rotate credentials" and never "block", so Haiku proposed blocking only the brute-force IP. The line now ends "block the source IP at firewall". It's shared by 03, 04 and 05 through `03-MCP/data/`. 05 doesn't recommend responses, so only 03's and 04's actions change.
-- **`assess` has no scope rule** (seen once, on Haiku). In 1 of 3 runs, the web agent grepped the whole log (`'.'`) and listed the SSH incidents as out-of-scope "other activity". `assess` applied the runbook to *all* findings and rated the web alert HIGH with blocks for both SSH IPs. This is the same problem Week 5 fixed with the indicator scope rule: an assess prompt line that ignores findings not tied to the alert's indicators would fix it here.
+- **`assess` needs a scope rule.** In 1 of 3 Haiku runs, the web agent grepped the whole log (`'.'`) and listed the SSH incidents as out-of-scope "other activity". `assess` applied the runbook to *all* findings and rated the web alert HIGH with blocks for both SSH IPs. The fix (`:199-201`) is the Week 5 indicator rule again: judge only activity tied to the alert's own IP, account, host or event, plus the steps that led to or followed from it; other findings don't change severity and aren't blocked. Results, 5 runs × 3 alerts on Haiku: SSH HIGH + block 198.51.100.7 5/5, web LOW 5/5, benign LOW 5/5. In one run the web agent read the whole log (`'.*'`, both SSH IPs in its findings) and `assess` still said LOW, so the rule held on the case it was written for.
+  - **Consequence:** the SSH alert (postgres on db01, "the same source") now blocks only 198.51.100.7. The web01 brute force from 203.0.113.45 is a separate incident: it stays in the report's findings but gets no action. 04 has no correlation step like 05's to raise it separately.
 
 ### 3.6 History and forking (`04-langgraph/history.py`, `fork.py`)
 
@@ -808,7 +809,9 @@ The two failures were the same open question: **what is "the activity the alert 
   | 04 triage graph, web alert | OK: LOW, no actions |
   | 04 triage graph, benign deploy alert | **Wrong route**: `classify` returns `ssh` (Haiku 5/5; Sonnet `benign` 5/5), so `ssh_investigate` sweeps the whole log, finds the db01 compromise and rates the routine login HIGH with a block request |
 
-  **After fixing classify and the runbook** (04, 3 runs × 3 alerts on Haiku): the SSH alert blocks 198.51.100.7 and 203.0.113.45 in 3/3 runs, and the benign deploy alert is LOW with no actions in 3/3. The web alert was LOW 2/3. Once (1/3) it was HIGH with blocks for the SSH IPs, because the web agent read the whole log and `assess` has no scope rule (see §3.5 gotchas).
+  **After fixing classify and the runbook** (04, 3 runs × 3 alerts on Haiku): the SSH alert blocks 198.51.100.7 and 203.0.113.45 in 3/3 runs, and the benign deploy alert is LOW with no actions in 3/3. The web alert was LOW 2/3. Once (1/3) it was HIGH with blocks for the SSH IPs, because the web agent read the whole log and `assess` had no scope rule.
+
+  **After the assess scope rule** (5 runs × 3 alerts): all 15 correct. SSH HIGH, blocking only 198.51.100.7 (its own source); web LOW; benign LOW. That includes one run where the web agent read the whole log (see §3.5 gotchas).
 
   The structured-output steps and summarization work on Haiku. The regressions are judgment calls in 04, which has no eval: Haiku labels anything that mentions SSH as `ssh`, and reads the runbook more literally. Fixes to try: a classify prompt that says "benign = expected or authorized activity, whatever the protocol"; a runbook line "block the source IP of a compromise"; or keep 04 on Sonnet (`MODEL=claude-sonnet-5-5`). These came from one run with no eval behind them, so check the 04 behaviour after any change by running it several times.
 
@@ -1038,6 +1041,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-17 | 04 `assess` scope rule: judge only the alert's own indicators and the steps around them; other findings don't change severity or blocks. Haiku, 5 runs × 3 alerts: all correct, including a run where the web agent read the whole log. The SSH alert now blocks only its own source (198.51.100.7) | The same scope rule in a second system: judgment steps must be told what to ignore | `04-langgraph/triage.py`, `STUDY.md` | "04 assess: judge only the alert's own indicators" (see `git log`) |
 | 2026-12-17 | 04 `classify`: benign = expected/authorized activity whatever the protocol (Haiku now ssh/web/benign 5/5 each). Runbook: compromise → also block the source IP. 04 on Haiku, 3 runs: SSH alert blocks both IPs 3/3, benign LOW 3/3; web alert HIGH 1/3 because `assess` judges all findings, not just the alert's | Classify by intent, not protocol; the runbook is part of the prompt; a missing scope rule shows up when a sub-agent over-reads | `04-langgraph/triage.py`, `03-MCP/data/runbook.md`, `STUDY.md` | "04 on Haiku: classify by intent; runbook blocks compromise source" (see `git log`) |
 | 2026-12-17 | Ran 01–04 once each on Haiku (no code change): 01–03 OK; 04 classifies the benign deploy alert as `ssh` (5/5 vs Sonnet `benign` 5/5) and doesn't propose blocking the compromise IP | A model switch changes judgment in code with no eval; a single-step probe isolates the cause | `STUDY.md` | "Study: 01-04 on Haiku; 04 classify regression" (see `git log`) |
 | 2026-12-17 | Default model switched to `claude-haiku-5-5` (`.env`, `.env.example`, the `os.getenv("MODEL", ...)` fallback in 00–05). `check_env.py` model call works on Haiku; 01–04 not re-tested | Model choice backed by the eval; config vs code defaults | `.env.example`, `00-setup/check_env.py`, `01-raw-loop/agent.py`, `02-create-agent/agent.py`, `03-MCP/agent.py`, `04-langgraph/triage.py`, `05-multi-agent/agent.py`, `STUDY.md` | "Default model: Haiku 5.5" (see `git log`) |
@@ -1392,6 +1396,12 @@ The report's findings came from `ssh_investigate`, so the alert had been routed 
 <details><summary>Answer</summary>
 
 In `assess`: it applies the runbook to every finding, and nothing tells it to judge only activity tied to the alert's indicators. It shows only when the web sub-agent over-reads (here `grep_log('.')`, which pulled in the SSH incidents as "other activity"), which happened in 1 of 3 runs. One run per configuration can miss a behaviour like this; the fix belongs in the assess prompt (a scope rule like Week 5's), not in the web agent.
+</details>
+
+51. With the assess scope rule, 04's SSH alert stopped blocking 203.0.113.45. Is that a regression?
+<details><summary>Answer</summary>
+
+No, it's the rule working: the alert names postgres on db01 and "the same source", which is 198.51.100.7. The 203.0.113.45 brute force on web01 is a separate incident. But nothing else in 04 raises it as its own incident: it appears in the findings without any action. In 05 the correlation sweep covers that gap; 04 would need the same thing (or one alert per incident upstream) before scoping can be called complete.
 </details>
 
 ## 7. Ideas for the product version

@@ -196,6 +196,9 @@ def build_graph(tools, checkpointer: AsyncPostgresSaver) -> StateGraph[Alerts]:
         prompt = f"""
             You are assessing a security alert. Decide severity using ONLY the runbook rules.
             List IPs to block only if the runbook says to block them; otherwise return an empty list.
+            Scope: judge only activity tied to the alert's own indicators (the IP, account, host or event it names),
+            plus the steps that directly led to it or followed from it. Findings about other IPs or hosts, including
+            anything reported as other or out-of-scope activity, don't change the severity and aren't blocked here.
 
                 ## Runbook
                 {runbook}
