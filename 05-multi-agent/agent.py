@@ -11,7 +11,7 @@ from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 load_dotenv(Path(__file__).parent.parent / ".env")
-MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
+MODEL = os.getenv("MODEL", "claude-haiku-5-5")
 
 MCP_SERVERS = {
     "ops": {

@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
 
 load_dotenv()
-MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
+MODEL = os.getenv("MODEL", "claude-haiku-5-5")
 model = init_chat_model( MODEL, model_provider="anthropic")
 DATA = (Path(__file__).parent.parent / "03-MCP" / "data").resolve()
 INTERNAL_NETWORKS = [ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("192.168.0.0/16")]

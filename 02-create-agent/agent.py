@@ -20,7 +20,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
+MODEL = os.getenv("MODEL", "claude-haiku-5-5")
 DATA = (Path(__file__).parent / "data").resolve()
 
 SYSTEM = """You are a security analyst assistant. Investigate using the tools.

@@ -16,7 +16,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 05-multi-agent/pipeline.py`: the two demo alerts through the pipeline graph (sweep + 2 triage branches in parallel → merge), about 17 s. Studio: graph `soc_pipeline`, input `{"alerts": ["<alert text>", ...]}`
   - `uv run python 05-multi-agent/correlate.py`: self-test of the merge step (no model calls); the sweep itself runs inside the pipeline graph
   - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running N batches (one pipeline graph run each: 1 sweep + every case) and printing citation frequencies. `--selfcheck` tests only the scoring
-- **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock`: langchain 1.5.2, langchain-core 1.8.4, langgraph 1.2.24, langchain-anthropic 1.7.12, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.16.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-sonnet-5-5`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
+- **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock`: langchain 1.5.2, langchain-core 1.8.4, langgraph 1.2.24, langchain-anthropic 1.7.12, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.16.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-haiku-5-5` since 2026-12-17 (was `claude-sonnet-5-5`; see the Sonnet vs Haiku results in §3.8). Override per run with `MODEL=claude-sonnet-5-5 uv run ...`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
 
 ```mermaid
 flowchart LR
@@ -120,7 +120,7 @@ _One subsection per component, in the order the plan built them. Each covers: pu
 **Key code.** `00-setup/check_env.py:33-38`
 ```python
 from langchain.chat_models import init_chat_model
-model = init_chat_model(os.getenv("MODEL", "claude-sonnet-5-5"), model_provider="anthropic")
+model = init_chat_model(os.getenv("MODEL", "claude-haiku-5-5"), model_provider="anthropic")
 reply = model.invoke("Reply with exactly: setup works")
 ```
 
@@ -793,6 +793,9 @@ The two failures were the same open question: **what is "the activity the alert 
 
   With three prompt rules, Haiku matches Sonnet's baseline on every check at about 1/12 of the cost. The SSH cases still map the attacker's successful login to T1078 10/10, so "attacker only" didn't suppress real Valid Accounts use. Each rule came from reading one failing trace, and each rerun exposed the next side effect (more searching → T1552.001; "unless it succeeded" → T1078 for the deploy login), until a run came back clean.
   **Sonnet with the rules** (10 batches, 2026-12-16): no regression, and its two ungrounded asides went to 0. The rules tuned on the cheap model carried over to the production model. One visible shift: web-probe now cites T1595.003 (Wordlist Scanning) 8/10 instead of T1595.002 (Vulnerability Scanning) 9/10 before. Both are in the expected family, and .003 arguably fits probing for `/wp-login.php` and `/.env` better. Tokens per eval: 634 uncached input / 110k cache writes / 548k cache reads / 72k output, 233 s.
+  **Decision (2026-12-17): Haiku 5.5 is the default `MODEL`** (in `.env`, `.env.example` and every script's fallback). For changes that need confirming, run the eval once with `MODEL=claude-sonnet-5-5`.
+  > NOTE: Only the Week 5 pipeline (triage + sweep) was evaluated on Haiku. 01–04 now run on Haiku too and haven't been checked there: 04's `classify`/`assess` structured output and 02/03's summarization are untested on this model.
+
   **Second Haiku run with all three rules** (10 batches, 2026-12-17): every check 10/10 again, 0/70 outside expected, ungrounded **5/70** (T1190 ×3 in web-probe and misleading-sqli, T1110 ×2, T1078 ×1), ~$0.09, 231 s. Across both Haiku runs, 0/140 cite outside expected and 7/140 (5%) name an unsearched technique, against Sonnet's 0/70. So the second run separates what is stable (mapping) from what is not (the asides, 2/70 vs 5/70 on the same code). The leftover asides mostly come from the alert's own wording ("possible SQL injection" → "not T1190"). Haiku is fine for iterating and for production if prose mentions are acceptable; Sonnet is the choice if every ID in a report must be grounded.
 - **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
@@ -1019,6 +1022,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-17 | Default model switched to `claude-haiku-5-5` (`.env`, `.env.example`, the `os.getenv("MODEL", ...)` fallback in 00–05). `check_env.py` model call works on Haiku; 01–04 not re-tested | Model choice backed by the eval; config vs code defaults | `.env.example`, `00-setup/check_env.py`, `01-raw-loop/agent.py`, `02-create-agent/agent.py`, `03-MCP/agent.py`, `04-langgraph/triage.py`, `05-multi-agent/agent.py`, `STUDY.md` | "Default model: Haiku 5.5" (see `git log`) |
 | 2026-12-17 | Second Haiku 5.5 eval with all three rules (no code change): every check 10/10, 0/70 outside expected, 5/70 ungrounded (was 2/70). Over 140 runs: mapping 0 errors, unsearched asides ~5% vs Sonnet 0/70 | Repeat a run before trusting a small count; separate stable from noisy metrics | `STUDY.md` | "Eval: second Haiku run confirms mapping, asides ~5%" (see `git log`) |
 | 2026-12-16 | Sonnet 5.5 eval with the three new prompt rules (10 batches, no code change): every check 10/10, 0/70 outside expected, 0/70 ungrounded (was 2/70), ~$1.05; web-probe shifts to T1595.003 | Confirm rules tuned on a cheap model on the production model | `STUDY.md` | "Eval: Sonnet with the new prompt rules is clean" (see `git log`) |
 | 2026-12-16 | Triage prompt: map only attacker activity; a legitimate login or deployment is `TECHNIQUES: none`, even just to describe it. Haiku 10 batches: every check clean (0/70 outside expected, 2/70 ungrounded), ~$0.09; matches Sonnet's baseline. Sonnet not rerun with the new rules | Closing a loophole by naming the model's own excuse; iterate on a cheap model, confirm on the production one | `05-multi-agent/agent.py`, `STUDY.md` | "Prompt: map only attacker activity; Haiku eval now clean" (see `git log`) |
@@ -1352,6 +1356,12 @@ A Sonnet eval with the three new rules, because they were tuned only on Haiku an
 <details><summary>Answer</summary>
 
 Mapping precision is stable (0/140), so the prompt rules hold for Haiku. The ungrounded count varies run to run around ~5%: a single run's "2/70" was luck, not a fix. Sonnet had 0/70. If only the `TECHNIQUES:` line matters, Haiku does the job at ~1/12 of the cost; if readers also trust IDs named in the prose, Sonnet is the safer default, or the eval should make ungrounded mentions a hard failure and the prompt should be tightened again.
+</details>
+
+48. The default model is set in two places: `MODEL` in `.env` and the fallback in `os.getenv("MODEL", "claude-haiku-5-5")`. Which one wins, and why change both?
+<details><summary>Answer</summary>
+
+`.env` wins: `load_dotenv()` puts `MODEL` into the environment, so the fallback only applies when `.env` doesn't set it (a fresh clone, CI, a teammate's machine). A shell variable wins over both, because `load_dotenv` doesn't override existing variables, which is how `MODEL=claude-sonnet-5-5 uv run ...` runs one eval on Sonnet. Changing both keeps a fresh checkout on the same model as yours.
 </details>
 
 ## 7. Ideas for the product version

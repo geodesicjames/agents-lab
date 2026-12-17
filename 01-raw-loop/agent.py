@@ -21,7 +21,7 @@ from langsmith.wrappers import wrap_anthropic
 
 load_dotenv()
 
-MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
+MODEL = os.getenv("MODEL", "claude-haiku-5-5")
 DATA = (Path(__file__).parent / "data").resolve()
 MAX_STEPS = 10
 

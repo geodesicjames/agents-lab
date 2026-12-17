@@ -33,7 +33,7 @@ if not ok:
 print("Model call (traced):")
 from langchain.chat_models import init_chat_model  # noqa: E402
 
-model = init_chat_model(os.getenv("MODEL", "claude-sonnet-5-5"), model_provider="anthropic")
+model = init_chat_model(os.getenv("MODEL", "claude-haiku-5-5"), model_provider="anthropic")
 reply = model.invoke("Reply with exactly: setup works")
 print(f"  {reply.content}")
 print(f"\nNow open smith.langchain.com -> project '{os.getenv('LANGSMITH_PROJECT', 'default')}' and look for the trace.")
