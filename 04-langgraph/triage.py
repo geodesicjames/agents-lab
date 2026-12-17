@@ -92,7 +92,9 @@ def classify(state: Alerts) -> dict:
             Classify this security alert as exactly one type:
             - ssh: SSH logins, failed passwords, brute force, sshd
             - web: HTTP requests, nginx/apache, scanning for files like /wp-login.php or /.env
-            - benign: routine activity with no sign of attack
+            - benign: expected or authorized activity with no sign of attack, whatever the protocol, e.g. a
+              routine deployment login from an internal CI runner. Decide by whether there is a sign of attack,
+              not by whether the alert mentions SSH or HTTP.
 
             Alert: {state["alert"]}""")
         result = classifier.invoke(prompt)
