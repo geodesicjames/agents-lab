@@ -793,7 +793,7 @@ The two failures were the same open question: **what is "the activity the alert 
 
   With three prompt rules, Haiku matches Sonnet's baseline on every check at about 1/12 of the cost. The SSH cases still map the attacker's successful login to T1078 10/10, so "attacker only" didn't suppress real Valid Accounts use. Each rule came from reading one failing trace, and each rerun exposed the next side effect (more searching → T1552.001; "unless it succeeded" → T1078 for the deploy login), until a run came back clean.
   **Sonnet with the rules** (10 batches, 2026-12-16): no regression, and its two ungrounded asides went to 0. The rules tuned on the cheap model carried over to the production model. One visible shift: web-probe now cites T1595.003 (Wordlist Scanning) 8/10 instead of T1595.002 (Vulnerability Scanning) 9/10 before. Both are in the expected family, and .003 arguably fits probing for `/wp-login.php` and `/.env` better. Tokens per eval: 634 uncached input / 110k cache writes / 548k cache reads / 72k output, 233 s.
-  > NOTE: Haiku has been measured once with all three rules. Rerun it before switching the default `MODEL`: 10 batches can't separate 0/70 from 1/70.
+  **Second Haiku run with all three rules** (10 batches, 2026-12-17): every check 10/10 again, 0/70 outside expected, ungrounded **5/70** (T1190 ×3 in web-probe and misleading-sqli, T1110 ×2, T1078 ×1), ~$0.09, 231 s. Across both Haiku runs, 0/140 cite outside expected and 7/140 (5%) name an unsearched technique, against Sonnet's 0/70. So the second run separates what is stable (mapping) from what is not (the asides, 2/70 vs 5/70 on the same code). The leftover asides mostly come from the alert's own wording ("possible SQL injection" → "not T1190"). Haiku is fine for iterating and for production if prose mentions are acceptable; Sonnet is the choice if every ID in a report must be grounded.
 - **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
@@ -904,6 +904,7 @@ flowchart TD
 | "write an ID only if search returned it" (Haiku) | system prompt | Haiku ungrounded 18/70 → 7/70; **outside expected 0 → 4/70** (T1552.001 for a 404 `/.env` probe, T1021); more searches |
 | failed-attempt rule: map the attempt, not its goal (Haiku) | system prompt | outside expected 4/70 → 1/70; web-probe T1552.001 3/10 → 0/10; new: 1/10 benign-deploy maps T1078 (rule wording read as "map successful logins") |
 | attacker-only rule: legitimate actions are not techniques (Haiku) | system prompt | outside expected 1/70 → 0/70; ungrounded 7/70 → 2/70; Haiku now matches Sonnet's baseline at ~1/12 the cost |
+| second Haiku run, same code | eval (repeat the sample) | mapping stable: 0/140 outside expected over both runs; ungrounded 2/70 → 5/70, so Haiku's asides are noise around ~5%, not fixed |
 | all three rules on Sonnet | system prompt (check on the production model) | outside expected 0/70, ungrounded 2/70 → 0/70; no regression |
 | pipeline as a LangGraph graph (`Send` fan-out, parallel sweep, merge node) | architecture (no behaviour change intended) | 3 batches before the API credit ran out: all clean, the same as before (a check that the refactor changed nothing) |
 
@@ -1018,6 +1019,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-17 | Second Haiku 5.5 eval with all three rules (no code change): every check 10/10, 0/70 outside expected, 5/70 ungrounded (was 2/70). Over 140 runs: mapping 0 errors, unsearched asides ~5% vs Sonnet 0/70 | Repeat a run before trusting a small count; separate stable from noisy metrics | `STUDY.md` | "Eval: second Haiku run confirms mapping, asides ~5%" (see `git log`) |
 | 2026-12-16 | Sonnet 5.5 eval with the three new prompt rules (10 batches, no code change): every check 10/10, 0/70 outside expected, 0/70 ungrounded (was 2/70), ~$1.05; web-probe shifts to T1595.003 | Confirm rules tuned on a cheap model on the production model | `STUDY.md` | "Eval: Sonnet with the new prompt rules is clean" (see `git log`) |
 | 2026-12-16 | Triage prompt: map only attacker activity; a legitimate login or deployment is `TECHNIQUES: none`, even just to describe it. Haiku 10 batches: every check clean (0/70 outside expected, 2/70 ungrounded), ~$0.09; matches Sonnet's baseline. Sonnet not rerun with the new rules | Closing a loophole by naming the model's own excuse; iterate on a cheap model, confirm on the production one | `05-multi-agent/agent.py`, `STUDY.md` | "Prompt: map only attacker activity; Haiku eval now clean" (see `git log`) |
 | 2026-12-16 | Triage prompt: failed attempts map to the attempt (scanning, password guessing), not the goal (credential access, valid accounts) unless it succeeded. Haiku 10 batches: outside expected 4/70 → 1/70, T1552.001 gone; one benign-deploy run mapped T1078 for the legitimate login | Mapping attempts vs outcomes; a rule's wording can license the opposite mistake | `05-multi-agent/agent.py`, `STUDY.md` | "Prompt: map failed attempts as the attempt, not the goal" (see `git log`) |
@@ -1344,6 +1346,12 @@ To rule things out without breaking the rule, Haiku searched more (1.3 → 2.3 s
 <details><summary>Answer</summary>
 
 A Sonnet eval with the three new rules, because they were tuned only on Haiku and could change Sonnet's behaviour (each rule here caused a side effect somewhere). And a second Haiku eval, because 10 batches is one sample: 0/70 vs 1/70 citing outside expected is within noise, and the last rule was written after seeing a single failing run.
+</details>
+
+47. Two Haiku runs on the same code gave 2/70 and 5/70 ungrounded reports, but 0/70 outside expected both times. What does that tell you about each metric, and about choosing Haiku vs Sonnet?
+<details><summary>Answer</summary>
+
+Mapping precision is stable (0/140), so the prompt rules hold for Haiku. The ungrounded count varies run to run around ~5%: a single run's "2/70" was luck, not a fix. Sonnet had 0/70. If only the `TECHNIQUES:` line matters, Haiku does the job at ~1/12 of the cost; if readers also trust IDs named in the prose, Sonnet is the safer default, or the eval should make ungrounded mentions a hard failure and the prompt should be tightened again.
 </details>
 
 ## 7. Ideas for the product version
