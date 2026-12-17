@@ -19,7 +19,7 @@ An agentic security-alert triage assistant in Python, built in layers from a raw
 | `01-raw-loop` | A tool-calling loop written by hand on the Anthropic SDK |
 | `02-create-agent` | The same agent with LangChain's `create_agent` and middleware for human approval, retries and prompt caching |
 | `03-MCP` | The MCP server and an agent that uses its tools |
-| `04-langgraph` | The triage graph with human approval, plus run history and forking |
+| `04-langgraph` | The triage graph with human approval, run history and forking, and an eval of its decisions |
 | `05-multi-agent` | ATT&CK retrieval, the parallel pipeline and the evaluation harness |
 
 ## Stack
@@ -33,6 +33,7 @@ uv sync
 cp .env.example .env   # add your Anthropic and LangSmith keys, and POSTGRES_URI for checkpoints
 uv run python 00-setup/check_env.py
 uv run python 04-langgraph/triage.py        # sample alerts, with an approval prompt
+uv run python 04-langgraph/eval.py --runs 5 # triage graph eval (approvals auto-rejected, nothing blocked)
 uv run python 05-multi-agent/pipeline.py    # two alerts through the parallel pipeline
 uv run python 05-multi-agent/eval.py --runs 5
 uv run langgraph dev                        # LangGraph Studio: graphs "triage" and "soc_pipeline"
