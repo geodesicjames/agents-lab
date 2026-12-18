@@ -133,13 +133,10 @@ def usage(messages: list) -> Counter:
 
 
 def usd(total: Counter, model: str) -> float | None:
-    """Estimated cost of a usage() total. usage() splits out cache tokens and merges the write TTLs, so rebuild
-    LangChain's shape for agents_lab.usage.cost(); writes count as 5-minute, the caching middleware's default."""
-    from agents_lab.usage import cost
-    return cost(model, {"input_tokens": total["input"] + total["cache_read"] + total["cache_write"],
-                        "output_tokens": total["output"],
-                        "input_token_details": {"cache_read": total["cache_read"],
-                                                "ephemeral_5m_input_tokens": total["cache_write"]}})
+    """Estimated cost of a usage() total, already split by billing class. usage() merges the write TTLs, so
+    writes count as 5-minute, the caching middleware's default."""
+    from agents_lab.usage import cost_split
+    return cost_split(model, total["input"], total["cache_read"], total["cache_write"], total["output"])
 
 
 def score(alert: int, messages: list, report: str) -> dict:

@@ -19,6 +19,8 @@ from dotenv import load_dotenv
 from langsmith import traceable
 from langsmith.wrappers import wrap_anthropic
 
+from agents_lab.usage import cost_split
+
 load_dotenv()
 
 MODEL = os.getenv("MODEL", "claude-haiku-5-5")
@@ -195,7 +197,14 @@ TOOLS = [
 @traceable(name="raw_agent")
 def run(question: str) -> str:
     messages = [{"role": "user", "content": question}]
-    total_in = total_out = cached = 0
+    total = Counter()  # raw API usage is already split by billing class: input_tokens excludes cache reads and writes
+
+    def tokens_line(steps: int) -> str:
+        # shortcut: writes priced as 5-minute (auto-caching's default); split resp.usage.cache_creation by TTL if you use 1h
+        usd = cost_split(MODEL, total["input"], total["cache_read"], total["cache_write"], total["output"])
+        return (f"[{steps} steps, {total['input']:,} in / {total['cache_read']:,} cache read / "
+                f"{total['cache_write']:,} cache write / {total['output']:,} out tokens, "
+                + (f"≈ ${usd:.4f}]" if usd is not None else "cost unknown: model not in PRICES]"))
 
     for step in range(1, MAX_STEPS + 1):
         if step == MAX_STEPS:
@@ -208,13 +217,13 @@ def run(question: str) -> str:
             # auto-caching: marks the last block, so the next step reads tools + system + history so far from cache
             cache_control={"type": "ephemeral"},
         )
-        total_in += resp.usage.input_tokens  # raw API: uncached input only; cache reads are counted separately
-        total_out += resp.usage.output_tokens
-        cached += resp.usage.cache_read_input_tokens or 0
+        total.update(input=resp.usage.input_tokens, output=resp.usage.output_tokens,
+                     cache_read=resp.usage.cache_read_input_tokens or 0,
+                     cache_write=resp.usage.cache_creation_input_tokens or 0)
         messages.append({"role": "assistant", "content": resp.content})
 
         if resp.stop_reason != "tool_use":
-            print(f"[{step} steps, {total_in} in / {cached} cache read / {total_out} out tokens]", file=sys.stderr)
+            print(tokens_line(step), file=sys.stderr)
             return "".join(b.text for b in resp.content if b.type == "text")
 
         results = []
@@ -227,7 +236,7 @@ def run(question: str) -> str:
             except Exception as e:  # errors go back to the model so it can recover
                 output, is_error = f"Error: {e}", True
             if block.name == "submit_report" and not is_error:
-                print(f"[{step} steps, {total_in} in / {cached} cache read / {total_out} out tokens]", file=sys.stderr)
+                print(tokens_line(step), file=sys.stderr)
                 return output
             results.append({
                 "type": "tool_result", "tool_use_id": block.id,

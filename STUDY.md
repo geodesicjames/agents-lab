@@ -59,12 +59,12 @@ flowchart LR
 
 | Concept | What it is (one line) | Where in the code | Docs |
 | --- | --- | --- | --- |
-| Agent loop | Call the model, run the tools it asks for, send results back, repeat until no tool call | `01-raw-loop/agent.py:195-238` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) |
-| Tool schema = prompt | The model sees only name, description and JSON schema, so the description is the instruction | `01-raw-loop/agent.py:122-190`, `05-multi-agent/tools.py:11-22` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| Forced tool choice (removed) | `tool_choice={"type":"tool",...}` used to make the model call one specific tool; current models (Sonnet 5.5, Opus 5.5) reject it with a 400, so 01 asks in a text block instead | `01-raw-loop/agent.py:201-204` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
-| Tool errors as results | Exceptions go back as `is_error` tool results so the model can recover | `01-raw-loop/agent.py:225-235` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
+| Agent loop | Call the model, run the tools it asks for, send results back, repeat until no tool call | `01-raw-loop/agent.py:197-247` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) |
+| Tool schema = prompt | The model sees only name, description and JSON schema, so the description is the instruction | `01-raw-loop/agent.py:124-192`, `05-multi-agent/tools.py:11-22` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
+| Forced tool choice (removed) | `tool_choice={"type":"tool",...}` used to make the model call one specific tool; current models (Sonnet 5.5, Opus 5.5) reject it with a 400, so 01 asks in a text block instead | `01-raw-loop/agent.py:210-213` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
+| Tool errors as results | Exceptions go back as `is_error` tool results so the model can recover | `01-raw-loop/agent.py:234-244` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
 | Path sandboxing | `_safe()` resolves paths and refuses anything outside `data/` | `03-MCP/server.py:23-28` | — |
-| Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:28-29,47`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
+| Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:30-31,49`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
 | `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:33`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
 | `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:43-83` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:85-108`, `04-langgraph/triage.py:114-124`, `05-multi-agent/agent.py:65-68` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
@@ -100,14 +100,14 @@ flowchart LR
 | `Send` fan-out (map-reduce) | A routing function returns `Send(node, payload)` objects: one task per item, each with its own input instead of the graph state | `05-multi-agent/pipeline.py:51-53` | [Graph API: Send](https://docs.langchain.com/oss/python/langgraph/graph-api#send) |
 | Supersteps / parallel join | Nodes started in the same step run concurrently; an edge from each into `merge` makes it run once, after all of them. `add_edge([a, b], c)` is an explicit join that waits for both even if the branches take different numbers of steps | `05-multi-agent/pipeline.py:73-77`, `04-langgraph/triage.py:316-319` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api), [Pregel](https://docs.langchain.com/oss/python/langgraph/pregel) |
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
-| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:166` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
+| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:163` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:104`, `03-MCP/agent.py:63`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:215-218`, `02-create-agent/agent.py:104`, `03-MCP/agent.py:63`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:54-63` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
-| Cost estimate from usage | Uncached input, cache reads, cache writes (5m/1h) and output each priced separately; LangChain's `input_tokens` already includes the cache parts | `src/agents_lab/usage.py:13-23` | [Prompt caching: pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
+| Cost estimate from usage | Uncached input, cache reads, cache writes (5m/1h) and output each priced separately; LangChain's `input_tokens` already includes the cache parts | `src/agents_lab/usage.py:13-28` | [Prompt caching: pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
 | Token usage via callbacks | `UsageMetadataCallbackHandler` in `config["callbacks"]` sums usage per model over every call in a run, nested agents and summarization included | `04-langgraph/eval.py:92`, `02-create-agent/agent.py:112-113`, `03-MCP/agent.py:86-87` | [Messages: token usage](https://docs.langchain.com/oss/python/langchain/models#token-usage) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py`, `04-langgraph/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Eval-driven iteration | Eval → read a failing trace → fix at the layer that caused it (retrieval, tool description, prompt, eval) → rerun every case | STUDY.md §3.9, `05-multi-agent/eval.py` | [Evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
@@ -138,7 +138,7 @@ reply = model.invoke("Reply with exactly: setup works")
 
 **Purpose.** Shows that an "agent" is just a loop: no framework, only the Anthropic SDK and hand-written JSON tool schemas.
 
-**Key code.** The loop, `01-raw-loop/agent.py:200-236` (condensed):
+**Key code.** The loop, `01-raw-loop/agent.py:209-245` (condensed):
 ```python
 for step in range(1, MAX_STEPS + 1):
     if step == MAX_STEPS:   # ask for the report in text; forced tool_choice is a 400 on current models
@@ -154,17 +154,19 @@ for step in range(1, MAX_STEPS + 1):
 - `stop_reason == "tool_use"` is the only signal that the model wants to keep going.
 - `MAX_STEPS` puts a hard limit on the loop. On the last step a text block after the tool results asks the model to call `submit_report`, so it produces a report instead of stopping silently. This is a request, not a guarantee: if the model calls another tool instead, the loop ends with "Stopped after 10 steps".
 - `submit_report` is a "final answer as a tool": it gives you structured output without a structured-output API.
-- `_safe()` (`:39-44`) resolves the path *before* checking it, so `../.env` and symlinks can't escape `data/`.
+- `_safe()` (`:41-46`) resolves the path *before* checking it, so `../.env` and symlinks can't escape `data/`.
 - `wrap_anthropic(...)` plus `@traceable(run_type="tool")` produce a LangSmith trace with model spans and tool spans.
 
-**Why this way.** It shows everything the frameworks later hide: message bookkeeping, tool dispatch, error handling, step limits and token accounting (`total_in`/`total_out`).
+**Why this way.** It shows everything the frameworks later hide: message bookkeeping, tool dispatch, error handling, step limits and token accounting (a `total` Counter by billing class, printed by `tokens_line()` with an estimated cost, `01-raw-loop/agent.py:200-207`).
 
 **Alternatives.** The rest of the repo: `create_agent` (3.3) and an explicit graph (3.5).
 
 **Gotchas.**
 - **One model call per step.** An earlier version called `messages.create` a second time without `tool_choice`, which silently undid the forced `submit_report` and doubled the cost.
 - **Forced `tool_choice` is gone on current models.** `{"type": "tool", "name": ...}` and `{"type": "any"}` return a 400 on Sonnet 5.5 and Opus 5.5 (the `MODEL` default is Sonnet 5.5), so any run that reached `MAX_STEPS` crashed instead of reporting. Replacements: ask in the prompt (done here), mark the tool `strict: true` for schema-valid arguments, or use structured outputs when you only need JSON back. The text block goes *after* the `tool_result` blocks: results must come first in that user message, and appending keeps the cached prefix intact (changing `tool_choice` would also have reset the message cache).
-- **Run the tool, then check for the final-answer tool.** The `submit_report` early return (`:225-231`) must come *after* the tool runs, because it needs that call's `output` and `is_error`. Checking first read `is_error` before it was assigned.
+- **The raw API splits usage by billing class, and the old token line missed one.** `resp.usage` has `input_tokens` (uncached only), `cache_read_input_tokens`, `cache_creation_input_tokens` and `output_tokens`. The line used to show input, cache reads and output, so cache writes (1.25× input, the priciest input class) were invisible. It now sums all four in a `Counter` and ends with "≈ $…" from `agents_lab.usage.cost_split()` (§3.7), which takes tokens already split this way. One Haiku run (2026-12-18): `[5 steps, 12 in / 10,523 cache read / 5,067 cache write / 3,474 out tokens, ≈ $0.0025]`. Writes are priced as 5-minute, auto-caching's default (`shortcut:` comment).
+- **Haiku sometimes garbles `submit_report`'s arguments.** In that run steps 3 and 4 sent the severity inside the `verdict` string as leftover XML (`</verdict>\n<parameter name="severity">HIGH`), so `severity` was missing; the tool raised, the error went back as a `tool_result`, and step 5 sent clean arguments. Same thing once on 2026-12-17. The loop's error handling recovers, at the cost of extra steps. `strict: true` on the tool schema would make the API enforce the schema (not tried).
+- **Run the tool, then check for the final-answer tool.** The `submit_report` early return (`:234-240`) must come *after* the tool runs, because it needs that call's `output` and `is_error`. Checking first read `is_error` before it was assigned.
 - **`tool_result.content` must be a string (or content blocks).** `check_env_file` used to return a `bool`, which the API rejects. Frameworks hide this by converting tool output to a string for you.
 > NOTE: `lookup_failed_attempts_by_ip`'s description is still `"IP tool"` (`:158`), with the good one commented out above it. Its effect on tool choice is worth watching; in a test run the agent still called it on step 1.
 
@@ -447,9 +449,9 @@ result = await graph.ainvoke(None, config=fork_config) # None = continue from th
 
 **Purpose.** Code more than one week's folder imports. The project is a uv package (`src/agents_lab/`, `uv_build`), installed into the venv, so `from agents_lab.usage import usage_lines` works from any folder with no `sys.path` tricks. `__init__.py` is still the `uv init` stub behind the `agents-lab` script.
 
-**`usage.py`: token usage and estimated cost.** `usage_lines(handler.usage_metadata)` (`src/agents_lab/usage.py:26-36`) turns a `UsageMetadataCallbackHandler`'s per-model totals into `[usage <model>: input … (cache_read …, cache_write …), output …, ≈ $…]`. 02 and 03 print it at the end of a run.
+**`usage.py`: token usage and estimated cost.** `usage_lines(handler.usage_metadata)` (`src/agents_lab/usage.py:31-41`) turns a `UsageMetadataCallbackHandler`'s per-model totals into `[usage <model>: input … (cache_read …, cache_write …), output …, ≈ $…]`. 02 and 03 print it at the end of a run.
 - `PRICES` (`:6-10`): USD per million tokens (input, output, cache read) for Haiku 5.5, Sonnet 5.5 and Opus 5.5. Cache writes are priced from input: 1.25× for 5-minute writes, 2× for 1-hour.
-- `cost()` (`:13-23`): LangChain's `input_tokens` *includes* cache reads and writes, so the uncached part is `input_tokens − cache_read − writes`; each part gets its own price. Writes come from `ephemeral_5m/1h_input_tokens`, falling back to `cache_creation` (counted as 5-minute) when there's no TTL split.
+- `cost_split()` (`:13-18`) prices tokens already split by billing class (the raw API's shape; 01 and 05's eval use it). `cost()` (`:21-28`) converts LangChain usage to that split: LangChain's `input_tokens` *includes* cache reads and writes, so the uncached part is `input_tokens − cache_read − writes`; each part gets its own price. Writes come from `ephemeral_5m/1h_input_tokens`, falling back to `cache_creation` (counted as 5-minute) when there's no TTL split.
 - An unknown model prints "cost unknown" rather than guessing.
 - The `__main__` block self-tests the arithmetic: `uv run python src/agents_lab/usage.py`.
 
@@ -458,7 +460,7 @@ result = await graph.ainvoke(None, config=fork_config) # None = continue from th
 **Gotchas.**
 - **Prices are hand-copied** from the claude-api skill's model table (cached 2026-11), marked `shortcut:` in the code. They are list prices: no batch discount, and Haiku 5.5's higher rate above 100K-token prompts isn't modelled.
 - The figure is an estimate from token counts, not the bill. For the real spend, use the Console's usage page or the Usage and Cost API.
-- 04's eval prints its usage through `usage_lines()` too. 05's eval keeps its own `usage()` total (uncached input, cache read, cache write, output, summed from messages) and converts it back to LangChain's shape in `usd()` (`05-multi-agent/eval.py:135-142`) before calling `cost()`; its writes count as 5-minute, the caching middleware's default.
+- 04's eval prints its usage through `usage_lines()` too. 05's eval keeps its own `usage()` total (uncached input, cache read, cache write, output, summed from messages) and passes it to `cost_split()` in `usd()` (`05-multi-agent/eval.py:135-139`); its writes count as 5-minute, the caching middleware's default.
 
 > NOTE: Other shared helpers are still copied between weeks: `_safe`, `MCP_SERVERS`, `block_ip`, the HITL resume loop.
 
@@ -687,7 +689,7 @@ create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCach
 ```
 The same middleware is the last entry in `02-create-agent/agent.py:104`, `03-MCP/agent.py:63` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
 
-Without LangChain, `01-raw-loop/agent.py:206-209` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
+Without LangChain, `01-raw-loop/agent.py:215-218` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
 The middleware wraps every model call and adds three `cache_control` breakpoints, checked offline by capturing the request payload:
 1. the **last tool definition**, which caches the whole tool list;
 2. the **system prompt**;
@@ -695,7 +697,7 @@ The middleware wraps every model call and adds three `cache_control` breakpoints
 
 The request is laid out as tools → system → messages, and caching is a **prefix match**: a breakpoint caches everything before it. Step 2 of a run reads step 1's request from cache and pays full price only for the new tool result.
 
-**Measuring it.** LangChain puts cache reads in `usage_metadata["input_token_details"]["cache_read"]`, and they are **already included** in `input_tokens`/`total_tokens`. So `tokens()` in the eval still counts what the model processed, not what you pay. `cached()` (`eval.py:115-118`) sums the cache reads, and each case's averages line, and the sweep's, now ends with "N% read from cache". `usage()` (`:121-132`) splits every model call's tokens into the four billing classes (uncached input, cache read, cache write, output), and the eval prints the totals for the whole run with the model name and wall time, ending with an estimated cost ("≈ $…", from `usd()` → `agents_lab.usage.cost()`, §3.7).
+**Measuring it.** LangChain puts cache reads in `usage_metadata["input_token_details"]["cache_read"]`, and they are **already included** in `input_tokens`/`total_tokens`. So `tokens()` in the eval still counts what the model processed, not what you pay. `cached()` (`eval.py:115-118`) sums the cache reads, and each case's averages line, and the sweep's, now ends with "N% read from cache". `usage()` (`:121-132`) splits every model call's tokens into the four billing classes (uncached input, cache read, cache write, output), and the eval prints the totals for the whole run with the model name and wall time, ending with an estimated cost ("≈ $…", from `usd()` → `agents_lab.usage.cost_split()`, §3.7).
 
 **Measured** (2026-12-16, 10 batches = 10 sweeps + 70 triage runs, Sonnet 5.5; token split checked against the LangSmith traces):
 
@@ -1128,6 +1130,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-18 | 01 token line: sums all four usage classes (cache writes were missing) and ends with "≈ $…". New `cost_split()` in `agents_lab.usage` for pre-split totals; `cost()` and 05's `usd()` call it. One Haiku run: 5 steps ≈ $0.0025 (checked by hand); Haiku garbled `submit_report` args twice, recovered via the error `tool_result` | Raw-API usage fields; one pricing function for both usage conventions | `01-raw-loop/agent.py`, `src/agents_lab/usage.py`, `05-multi-agent/eval.py`, `STUDY.md` | "01: token line counts cache writes and shows cost (cost_split)" (see `git log`) |
 | 2026-12-18 | 04 and 05 evals: usage line ends with "≈ $…". 04 uses `usage_lines()`; 05 adds `usd()`, which rebuilds LangChain's usage shape from its split totals (self-check: the 2026-12-18 Haiku run ≈ $0.0883). 1-run Haiku check: 04 ≈ $0.0033, 05 ≈ $0.0098 | One cost function, adapted to two token-counting conventions | `04-langgraph/eval.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Evals: estimated cost on the 04 and 05 usage lines" (see `git log`) |
 | 2026-12-18 | `src/agents_lab/usage.py`: price table + `cost()` + `usage_lines()` with a self-test; 02 and 03 print the usage line through it, now ending "≈ $…". One Haiku run each: 02 ≈ $0.0048, 03 ≈ $0.0030 (02 checked by hand) | Pricing cached and uncached tokens separately; shared code in the installed package instead of copies | `src/agents_lab/usage.py` (new), `02-create-agent/agent.py`, `03-MCP/agent.py`, `STUDY.md` | "Add cost estimate to the 02/03 usage line (agents_lab.usage)" (see `git log`) |
 | 2026-12-18 | 02 and 03 print a `[usage …]` line at the end of the run, from a `UsageMetadataCallbackHandler` in the run config. One Haiku run each: 02 13,206 in (2,713 cache read, 7,167 write) / 5,311 out; 03 11,195 in (3,916 / 5,667) / 4,296 out. Probe: the result's messages hold half the output tokens the callback counts | Usage from callbacks survives summarization; message-level usage doesn't | `02-create-agent/agent.py`, `03-MCP/agent.py`, `STUDY.md` | "02, 03: print token usage from a callback handler" (see `git log`) |
@@ -1179,7 +1182,7 @@ _Questions to answer without looking at the code; answers in a collapsed `<detai
 1. In the raw loop, how does the code know the model wants another round, and where do tool results go in the message list?
 <details><summary>Answer</summary>
 
-`resp.stop_reason == "tool_use"`. Results are sent back as a **user** message holding `tool_result` blocks, each matched to its call by `tool_use_id` (`01-raw-loop/agent.py:216-236`).
+`resp.stop_reason == "tool_use"`. Results are sent back as a **user** message holding `tool_result` blocks, each matched to its call by `tool_use_id` (`01-raw-loop/agent.py:225-245`).
 </details>
 
 2. Why does `_safe()` call `.resolve()` before checking that the path is inside `data/`?
@@ -1567,7 +1570,13 @@ No: the wording matters only where a model reads the result. In 02 and 03 the ag
 62. 05's eval reports "input 1,028" for a run whose model calls read 650,360 tokens from cache, while 04's reports "input 14,865" with cache_read 2,027. Are both input figures the same kind of number?
 <details><summary>Answer</summary>
 
-No. 05's `usage()` subtracts cache reads and writes, so its "input" is the uncached part only. 04 prints LangChain's `input_tokens`, which includes them. That's why 05's `usd()` adds the cache parts back before calling the shared `cost()`, which expects LangChain's convention. Mixing the two without converting would bill 650,360 cached tokens at full price, or not at all.
+No. 05's `usage()` subtracts cache reads and writes, so its "input" is the uncached part only. 04 prints LangChain's `input_tokens`, which includes them. That's why 05's `usd()` calls `cost_split()`, which takes tokens already split by class, while 04 goes through `cost()`, which does the splitting from LangChain's convention. Mixing the two without converting would bill 650,360 cached tokens at full price, or not at all.
+</details>
+
+63. 01's old token line read `[4 steps, 10 in / 6429 cache read / 2499 out tokens]`. What did it leave out, and why did that matter for cost?
+<details><summary>Answer</summary>
+
+Cache writes. The raw API reports them in `cache_creation_input_tokens`, separately from `input_tokens` (uncached) and `cache_read_input_tokens`. With automatic caching every step writes the new tail of the conversation, so writes are a large share of input, and they're the most expensive input class (1.25× the input price, against 0.1× for reads). A cost estimate from that line would have missed most of the input cost.
 </details>
 
 ## 7. Ideas for the product version

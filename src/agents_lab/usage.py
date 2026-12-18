@@ -10,17 +10,22 @@ PRICES = {
 }
 
 
-def cost(model: str, u: dict) -> float | None:
-    """Estimated USD for one model's usage totals, or None if the model isn't in PRICES."""
+def cost_split(model: str, uncached: int, cache_read: int, write_5m: int, output: int, write_1h: int = 0) -> float | None:
+    """Estimated USD from tokens already split by billing class (the raw Anthropic API reports them this way)."""
     if model not in PRICES:
         return None
     inp, out, read = PRICES[model]
+    return (uncached * inp + cache_read * read + write_5m * inp * 1.25 + write_1h * inp * 2 + output * out) / 1e6
+
+
+def cost(model: str, u: dict) -> float | None:
+    """Estimated USD for one model's LangChain usage totals, or None if the model isn't in PRICES."""
     d = u.get("input_token_details", {})
     w5 = d.get("ephemeral_5m_input_tokens", 0) or (0 if d.get("ephemeral_1h_input_tokens") else d.get("cache_creation", 0))
     w1 = d.get("ephemeral_1h_input_tokens", 0)
     cache_read = d.get("cache_read", 0)
     uncached = u["input_tokens"] - cache_read - w5 - w1  # LangChain's input_tokens includes cache reads and writes
-    return (uncached * inp + cache_read * read + w5 * inp * 1.25 + w1 * inp * 2 + u["output_tokens"] * out) / 1e6
+    return cost_split(model, uncached, cache_read, w5, u["output_tokens"], w1)
 
 
 def usage_lines(usage_metadata: dict) -> list[str]:
@@ -44,6 +49,7 @@ if __name__ == "__main__":
     # cache_creation only (no TTL split) counts as a 5-minute write
     u2 = {"input_tokens": 1_000_000, "output_tokens": 0, "input_token_details": {"cache_creation": 1_000_000}}
     assert abs(cost("claude-sonnet-5-5", u2) - 2.5) < 1e-9
+    assert abs(cost_split("claude-haiku-5-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000) - 0.735) < 1e-9
     assert cost("some-other-model", u) is None and "cost unknown" in usage_lines({"some-other-model": u})[0]
     print(usage_lines({"claude-haiku-5-5": u})[0])
     print("ok")
