@@ -60,23 +60,23 @@ flowchart LR
 | Concept | What it is (one line) | Where in the code | Docs |
 | --- | --- | --- | --- |
 | Agent loop | Call the model, run the tools it asks for, send results back, repeat until no tool call | `01-raw-loop/agent.py:201-251` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) |
-| Strict tool use | `"strict": True` on a tool (with `additionalProperties: false` on every object) makes the API guarantee inputs match its schema; keeps the guarantee forced `tool_choice` used to give | `01-raw-loop/agent.py:196` | [Strict tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use) |
+| Strict tool use | `"strict": True` on a tool (with `additionalProperties: false` on every object) makes the API guarantee inputs match its schema; keeps the guarantee forced `tool_choice` used to give. With `create_agent`: middleware that sets `model_settings["strict"]` | `01-raw-loop/agent.py:196`, `src/agents_lab/strict.py:5-21`, `02-create-agent/agent.py:105`, `03-MCP/agent.py:64` | [Strict tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use) |
 | Tool schema = prompt | The model sees only name, description and JSON schema, so the description is the instruction | `01-raw-loop/agent.py:124-192`, `05-multi-agent/tools.py:11-22` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Forced tool choice (removed) | `tool_choice={"type":"tool",...}` used to make the model call one specific tool; current models (Sonnet 5.5, Opus 5.5) reject it with a 400, so 01 asks in a text block instead | `01-raw-loop/agent.py:214-217` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
 | Tool errors as results | Exceptions go back as `is_error` tool results so the model can recover | `01-raw-loop/agent.py:238-248` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
 | Path sandboxing | `_safe()` resolves paths and refuses anything outside `data/` | `03-MCP/server.py:23-28` | — |
 | Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:30-31,49`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
 | `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:33`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
-| `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:43-83` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:85-108`, `04-langgraph/triage.py:114-124`, `05-multi-agent/agent.py:65-68` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
-| Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:89-106` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
-| HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:90-93,118-130` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
-| ToolRetryMiddleware | Retries failing calls to named tools | `02-create-agent/agent.py:94-98` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
-| SummarizationMiddleware | Compresses old messages once a message/token threshold is hit | `02-create-agent/agent.py:99-103` | [Short-term memory](https://docs.langchain.com/oss/python/langchain/short-term-memory) |
+| `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:44-84` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
+| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:86-110`, `04-langgraph/triage.py:114-124`, `05-multi-agent/agent.py:65-68` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
+| Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:90-108` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:91-94,120-132` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
+| ToolRetryMiddleware | Retries failing calls to named tools | `02-create-agent/agent.py:95-99` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| SummarizationMiddleware | Compresses old messages once a message/token threshold is hit | `02-create-agent/agent.py:100-104` | [Short-term memory](https://docs.langchain.com/oss/python/langchain/short-term-memory) |
 | MCP server | Process that exposes tools/resources/prompts over the Model Context Protocol | `03-MCP/server.py` | [MCP architecture](https://modelcontextprotocol.io/docs/learn/architecture), [FastMCP](https://gofastmcp.com) |
 | MCP resource | Read-only data addressed by URI (`docs://runbook`), not a callable action | `03-MCP/server.py:18-21` | [MCP resources](https://modelcontextprotocol.io/docs/learn/server-concepts) |
 | stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:329-335` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
-| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:71-79`, `04-langgraph/triage.py:382-393` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
+| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:73-81`, `04-langgraph/triage.py:382-393` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
 | `StateGraph` + TypedDict state | Graph whose nodes read the shared state and return partial updates | `04-langgraph/triage.py:67-77,297-327` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Reducers | `Annotated[list, operator.add]` merges updates by appending instead of replacing | `04-langgraph/triage.py:70,73` | [Graph API: reducers](https://docs.langchain.com/oss/python/langgraph/graph-api#reducers) |
 | Conditional edges | A function of the state picks the next node | `04-langgraph/triage.py:309-314,255-259,323` | [Graph API: edges](https://docs.langchain.com/oss/python/langgraph/graph-api#conditional-edges) |
@@ -85,7 +85,7 @@ flowchart LR
 | Deterministic guardrail node | Plain code checks LLM output (valid IP, seen in evidence, not internal) | `04-langgraph/triage.py:129-151` | — |
 | Agent as a node (subgraph) | A `create_agent` graph invoked inside a node; it shows up as a subgraph in streams | `04-langgraph/triage.py:199-201` | [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
 | `interrupt()` | Pauses the graph inside a node; `Command(resume=...)` restarts that node with the value | `04-langgraph/triage.py:155-160,405` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
-| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:107`, `04-langgraph/triage.py:387-393` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:109`, `04-langgraph/triage.py:387-393` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
 | Threads | `config={"configurable": {"thread_id": ...}}` selects which saved conversation/run to continue | `04-langgraph/triage.py:396-399` | [Persistence: threads](https://docs.langchain.com/oss/python/langgraph/persistence#threads) |
 | Idempotent side effects | `block_ip` does nothing if the IP is already listed, because nodes re-run on resume/fork | `04-langgraph/triage.py:80-92` | [Durable execution](https://docs.langchain.com/oss/python/langgraph/durable-execution) |
 | Streaming modes | `updates`, `custom` (`get_stream_writer`), `messages` (tokens), `subgraphs=True` | `04-langgraph/triage.py:183-192,345-380` | [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming) |
@@ -103,13 +103,13 @@ flowchart LR
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
 | `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:163` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:219-222`, `02-create-agent/agent.py:104`, `03-MCP/agent.py:63`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:219-222`, `02-create-agent/agent.py:106`, `03-MCP/agent.py:65`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:54-63` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Cost estimate from usage | Uncached input, cache reads, cache writes (5m/1h) and output each priced separately; LangChain's `input_tokens` already includes the cache parts | `src/agents_lab/usage.py:13-28` | [Prompt caching: pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
-| Token usage via callbacks | `UsageMetadataCallbackHandler` in `config["callbacks"]` sums usage per model over every call in a run, nested agents and summarization included | `04-langgraph/eval.py:92`, `02-create-agent/agent.py:112-113`, `03-MCP/agent.py:86-87` | [Messages: token usage](https://docs.langchain.com/oss/python/langchain/models#token-usage) |
+| Token usage via callbacks | `UsageMetadataCallbackHandler` in `config["callbacks"]` sums usage per model over every call in a run, nested agents and summarization included | `04-langgraph/eval.py:92`, `02-create-agent/agent.py:114-115`, `03-MCP/agent.py:88-89` | [Messages: token usage](https://docs.langchain.com/oss/python/langchain/models#token-usage) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py`, `04-langgraph/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Eval-driven iteration | Eval → read a failing trace → fix at the layer that caused it (retrieval, tool description, prompt, eval) → rerun every case | STUDY.md §3.9, `05-multi-agent/eval.py` | [Evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:41`, `05-multi-agent/eval.py:55-58` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
@@ -168,7 +168,7 @@ for step in range(1, MAX_STEPS + 1):
 - **The raw API splits usage by billing class, and the old token line missed one.** `resp.usage` has `input_tokens` (uncached only), `cache_read_input_tokens`, `cache_creation_input_tokens` and `output_tokens`. The line used to show input, cache reads and output, so cache writes (1.25× input, the priciest input class) were invisible. It now sums all four in a `Counter` and ends with "≈ $…" from `agents_lab.usage.cost_split()` (§3.7), which takes tokens already split this way. One Haiku run (2026-12-18): `[5 steps, 12 in / 10,523 cache read / 5,067 cache write / 3,474 out tokens, ≈ $0.0025]`. Writes are priced as 5-minute, auto-caching's default (`shortcut:` comment).
 - **Haiku sometimes garbles `submit_report`'s arguments.** In that run steps 3 and 4 sent the severity inside the `verdict` string as leftover XML (`</verdict>\n<parameter name="severity">HIGH`), so `severity` was missing; the tool raised, the error went back as a `tool_result`, and step 5 sent clean arguments. Same thing once on 2026-12-17. The loop's error handling recovers, at the cost of extra steps.
   - **Fix: strict tool use** (2026-12-18). `01-raw-loop/agent.py:196` rebuilds `TOOLS` with `"strict": True` and `"additionalProperties": False` on each `input_schema`, which strict mode requires on every object; the API then guarantees the arguments match the schema (constrained decoding), so a required field can't go missing. The `default` keyword in three schemas was accepted. Results, one `submit_report` call per run in every case and no XML in any report: Haiku 5.5 ×3, all 3 steps, ≈ $0.0011–0.0014 (the two runs before strict took 4–5 steps); Sonnet 5.5 ×3, 3 steps, ≈ $0.013–0.018; Opus 5.5 ×1, 4 steps (it read the whole log and looked up two more IPs), ≈ $0.045.
-  > NOTE: Watch item. Strict mode is on for 01 only; keep an eye on its effect as other models are tried (step counts, rejected calls, report quality). Schema-valid isn't content-valid: a well-formed `verdict` can still carry wrong text.
+  > NOTE: Watch item. Strict mode is on for 01, and since 2026-12-18 for 02 and 03 (`StrictToolsMiddleware`, §3.7). 02/03 runs with it: Haiku 02 ×2, 03 ×2; Sonnet 02 ×1, 03 ×1. All blocked both IPs, no tool-call errors; Haiku ≈ $0.003–0.004, Sonnet ≈ $0.039–0.044 per run. keep an eye on its effect as other models are tried (step counts, rejected calls, report quality). Schema-valid isn't content-valid: a well-formed `verdict` can still carry wrong text.
 - **Run the tool, then check for the final-answer tool.** The `submit_report` early return (`:238-244`) must come *after* the tool runs, because it needs that call's `output` and `is_error`. Checking first read `is_error` before it was assigned.
 - **`tool_result.content` must be a string (or content blocks).** `check_env_file` used to return a `bool`, which the API rejects. Frameworks hide this by converting tool output to a string for you.
 > NOTE: `lookup_failed_attempts_by_ip`'s description is still `"IP tool"` (`:158`), with the good one commented out above it. Its effect on tool choice is worth watching; in a test run the agent still called it on step 1.
@@ -177,7 +177,7 @@ for step in range(1, MAX_STEPS + 1):
 
 **Purpose.** Rebuilds Week 1 with LangChain 1.x, in about a third of the code, and adds a `block_ip` tool that waits for human approval before it runs.
 
-**Key code.** `02-create-agent/agent.py:85-108`
+**Key code.** `02-create-agent/agent.py:86-110`
 ```python
 agent = create_agent(
     model=os.getenv("MODEL"),
@@ -191,7 +191,7 @@ agent = create_agent(
     checkpointer=InMemorySaver(),
 )
 ```
-Resume loop, `:115-130`:
+Resume loop, `:117-132`:
 ```python
 result = agent.invoke({"messages": [...]}, config=config, version="v2")
 while result.interrupts:
@@ -209,10 +209,10 @@ while result.interrupts:
 
 **Gotchas.**
 - Summarizing at 2,000 tokens is very aggressive. It was set low to watch summarization happen.
-- **One decision per action request.** The resume loop must append a decision for every `action_requests` entry, or the middleware rejects the resume. Anything other than approve/reject is currently treated as a reject, to fail closed (`:118-130`). Writing the real `edit` (`{"type": "edit", "edited_action": {"name": ..., "args": {...}}}`) is left as an exercise.
+- **One decision per action request.** The resume loop must append a decision for every `action_requests` entry, or the middleware rejects the resume. Anything other than approve/reject is currently treated as a reject, to fail closed (`:120-132`). Writing the real `edit` (`{"type": "edit", "edited_action": {"name": ..., "args": {...}}}`) is left as an exercise.
 - **The prompt must match the tools.** `SYSTEM` used to say "call submit_report", a tool this agent doesn't have. Prompts copied from Week 1 can point at tools that no longer exist.
 - **Summarization can erase evidence.** In a test run the 2,000-token trigger fired mid-investigation, and the summary claimed no logs had been examined. The agent recovered because the tool messages stayed in the kept window, but a summary like that is a silent failure. Raise the trigger, or summarize only conversations that run longer.
-- **Count usage with a callback, not from the result's messages.** The run ends with `[usage <model>: input … (cache_read …, cache_write …), output …]`, from a `UsageMetadataCallbackHandler` passed in `config["callbacks"]` (`02-create-agent/agent.py:112-113,135`; same in `03-MCP/agent.py:86-87,110`). The line ends with an estimated cost from `agents_lab.usage` (§3.7). Summarization replaces old messages (and their `usage_metadata`) with one summary, and its own model call never lands in `messages`. A Haiku probe of 02 (2026-12-18): 3 AI messages left in the result held 2,218 output tokens; the callback counted 4,439 for the run. LangChain's `input_tokens` already includes cache reads and writes, so don't add them again.
+- **Count usage with a callback, not from the result's messages.** The run ends with `[usage <model>: input … (cache_read …, cache_write …), output …]`, from a `UsageMetadataCallbackHandler` passed in `config["callbacks"]` (`02-create-agent/agent.py:114-115,137`; same in `03-MCP/agent.py:88-89,112`). The line ends with an estimated cost from `agents_lab.usage` (§3.7). Summarization replaces old messages (and their `usage_metadata`) with one summary, and its own model call never lands in `messages`. A Haiku probe of 02 (2026-12-18): 3 AI messages left in the result held 2,218 output tokens; the callback counted 4,439 for the run. LangChain's `input_tokens` already includes cache reads and writes, so don't add them again.
 
 ### 3.4 ops-mcp server (`03-MCP/`)
 
@@ -233,7 +233,7 @@ if __name__ == "__main__":
 ```
 Tools: `grep_log`, `read_file`, `lookup_ip`, `lookup_failed_attempts_by_ip`.
 
-Client, `03-MCP/agent.py:71-82`:
+Client, `03-MCP/agent.py:73-84`:
 ```python
 client = MultiServerMCPClient({"ops": {"transport": "stdio", "command": sys.executable,
                                        "args": [str(Path(__file__).parent / "server.py")]}})
@@ -254,8 +254,8 @@ agent = build_agent(tools)          # block_ip stays local: [block_ip, *mcp_tool
 - MCP tools are async-only, so the agent must use `ainvoke`/`astream`.
 - The blocklist file `03-MCP/data/blocklist.txt` is gitignored.
 - Debug with `npx @modelcontextprotocol/inspector`, pointing it at `uv run python 03-MCP/server.py`.
-- **A tool result must say what happened, approval included.** `block_ip` (`03-MCP/agent.py:33-41`) runs only after the HITL middleware gets "approve", but its docstring said "Requires human approval" and its result was just "IP X blocked for reason: …". On Haiku the final report called both blocks "pending approval, not confirmed", right after both results came back. The result now reads "Done: approved by a human and executed. IP X is now blocked at the firewall…", and the docstring says a "Done" result means approved and in place. 3 Haiku runs afterwards: every final report lists both blocks as done; "pending" appears only on manual follow-ups (isolate db01, rotate credentials). A rejected call comes back as the middleware's rejection message, not "Done", so the two cases stay distinguishable.
-  - 02's `block_ip` (`02-create-agent/agent.py:43-51`) had the same wording and got the same fix (2026-12-18). 3 Haiku runs afterwards: both blocks reported "done" / "approved and executed" every time. Sonnet 5.5, 3 runs each of 02 and 03 (2026-12-18): every run asks to block exactly 203.0.113.45 and 198.51.100.7, reports HIGH and lists both blocks as done ("DONE: Blocked …", "approved and in place"); follow-ups are marked "not done". Sonnet leaves the web scanner 192.0.2.88 unblocked as reconnaissance and offers to block it, and one 03 report adds a per-finding `findings` list beyond the requested JSON keys. In 04 no model reads `block_ip`'s result, so it keeps the short text.
+- **A tool result must say what happened, approval included.** `block_ip` (`03-MCP/agent.py:34-42`) runs only after the HITL middleware gets "approve", but its docstring said "Requires human approval" and its result was just "IP X blocked for reason: …". On Haiku the final report called both blocks "pending approval, not confirmed", right after both results came back. The result now reads "Done: approved by a human and executed. IP X is now blocked at the firewall…", and the docstring says a "Done" result means approved and in place. 3 Haiku runs afterwards: every final report lists both blocks as done; "pending" appears only on manual follow-ups (isolate db01, rotate credentials). A rejected call comes back as the middleware's rejection message, not "Done", so the two cases stay distinguishable.
+  - 02's `block_ip` (`02-create-agent/agent.py:44-52`) had the same wording and got the same fix (2026-12-18). 3 Haiku runs afterwards: both blocks reported "done" / "approved and executed" every time. Sonnet 5.5, 3 runs each of 02 and 03 (2026-12-18): every run asks to block exactly 203.0.113.45 and 198.51.100.7, reports HIGH and lists both blocks as done ("DONE: Blocked …", "approved and in place"); follow-ups are marked "not done". Sonnet leaves the web scanner 192.0.2.88 unblocked as reconnaissance and offers to block it, and one 03 report adds a per-finding `findings` list beyond the requested JSON keys. In 04 no model reads `block_ip`'s result, so it keeps the short text.
 
 ### 3.5 Triage graph (`04-langgraph/triage.py`, `langgraph.json`)
 
@@ -464,6 +464,10 @@ result = await graph.ainvoke(None, config=fork_config) # None = continue from th
 - **Prices are hand-copied** from the claude-api skill's model table (cached 2026-11), marked `shortcut:` in the code. They are list prices: no batch discount, and Haiku 5.5's higher rate above 100K-token prompts isn't modelled.
 - The figure is an estimate from token counts, not the bill. For the real spend, use the Console's usage page or the Usage and Cost API.
 - 04's eval prints its usage through `usage_lines()` too. 05's eval keeps its own `usage()` total (uncached input, cache read, cache write, output, summed from messages) and passes it to `cost_split()` in `usd()` (`05-multi-agent/eval.py:135-139`); its writes count as 5-minute, the caching middleware's default.
+
+**`strict.py`: strict tool use for `create_agent`.** `StrictToolsMiddleware` (`src/agents_lab/strict.py:5-21`) adds `strict=True` to `request.model_settings` in both `wrap_model_call` and `awrap_model_call` (02 is sync, 03 async). `create_agent` passes `model_settings` into `bind_tools`, and `ChatAnthropic.bind_tools(strict=True)` marks each tool strict and adds `additionalProperties: false`. A spy on `bind_tools` in a 02 run saw `strict=True` on all 4 model calls.
+- **Gotcha: every argument becomes required.** That conversion goes through `convert_to_openai_tool`, which follows OpenAI's strict rules and lists *every* property in `required`. So `grep_log`'s `file` and `max_lines` (which have defaults) must now always be sent. Anthropic's strict mode doesn't need that; 01's hand-built schemas keep them optional. Harmless here (the model fills in the defaults), but it changes the tool contract.
+- Why middleware: `create_agent` binds the tools itself, so there's no `bind_tools` call to pass `strict` to; middleware is the documented way to change how the model is called per request.
 
 > NOTE: Other shared helpers are still copied between weeks: `_safe`, `MCP_SERVERS`, `block_ip`, the HITL resume loop.
 
@@ -690,7 +694,7 @@ builder.add_edge("triage", "merge"); builder.add_edge("sweep", "merge")         
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCachingMiddleware()])   # agent.py:65-68, correlate.py:33-37
 ```
-The same middleware is the last entry in `02-create-agent/agent.py:104`, `03-MCP/agent.py:63` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
+The same middleware is the last entry in `02-create-agent/agent.py:106`, `03-MCP/agent.py:65` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
 
 Without LangChain, `01-raw-loop/agent.py:219-222` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
 The middleware wraps every model call and adds three `cache_control` breakpoints, checked offline by capturing the request payload:
@@ -1133,6 +1137,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-18 | 02 and 03: strict tool use via `StrictToolsMiddleware` (`src/agents_lab/strict.py`), which sets `strict=True` in `model_settings` so `create_agent`'s `bind_tools` sends strict schemas. Spy: `strict=True` on every model call. Haiku 02 ×2, 03 ×2 and Sonnet 02 ×1, 03 ×1: both IPs blocked every run, no tool errors. Side effect: optional args become required | Changing how create_agent binds tools with middleware; LangChain's strict conversion follows OpenAI's rules | `src/agents_lab/strict.py` (new), `02-create-agent/agent.py`, `03-MCP/agent.py`, `STUDY.md` | "02, 03: strict tool use via middleware (agents_lab.strict)" (see `git log`) |
 | 2026-12-18 | 01: strict tool use on every tool (`strict: true`, `additionalProperties: false`). Haiku ×3, Sonnet ×3, Opus ×1: one clean `submit_report` per run, no leaked XML; Haiku back to 3 steps | Schema-guaranteed tool inputs instead of retry-on-error | `01-raw-loop/agent.py`, `STUDY.md` | "01: strict tool use stops Haiku's malformed submit_report" (see `git log`) |
 | 2026-12-18 | 01 token line: sums all four usage classes (cache writes were missing) and ends with "≈ $…". New `cost_split()` in `agents_lab.usage` for pre-split totals; `cost()` and 05's `usd()` call it. One Haiku run: 5 steps ≈ $0.0025 (checked by hand); Haiku garbled `submit_report` args twice, recovered via the error `tool_result` | Raw-API usage fields; one pricing function for both usage conventions | `01-raw-loop/agent.py`, `src/agents_lab/usage.py`, `05-multi-agent/eval.py`, `STUDY.md` | "01: token line counts cache writes and shows cost (cost_split)" (see `git log`) |
 | 2026-12-18 | 04 and 05 evals: usage line ends with "≈ $…". 04 uses `usage_lines()`; 05 adds `usd()`, which rebuilds LangChain's usage shape from its split totals (self-check: the 2026-12-18 Haiku run ≈ $0.0883). 1-run Haiku check: 04 ≈ $0.0033, 05 ≈ $0.0098 | One cost function, adapted to two token-counting conventions | `04-langgraph/eval.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Evals: estimated cost on the 04 and 05 usage lines" (see `git log`) |
@@ -1587,6 +1592,12 @@ Cache writes. The raw API reports them in `cache_creation_input_tokens`, separat
 <details><summary>Answer</summary>
 
 Recovery cost two extra model calls each time, and it relied on the tool happening to raise: a schema with all-optional fields would have accepted the bad call silently. With strict mode the API constrains generation to the schema, so required fields are always present and types are right, and nothing reaches the tool that the schema forbids. It says nothing about content: a schema-valid `verdict` can still be wrong or contain junk, so checks on meaning (like `check_ips` in 04) stay necessary. It also needs `additionalProperties: false` on every object, and only some models support it.
+</details>
+
+65. In 01, strict mode is a key you put in each tool dict. Why do 02 and 03 need a middleware for it, and what changed in their tool schemas besides `strict`?
+<details><summary>Answer</summary>
+
+`create_agent` calls `bind_tools` itself on every model call, so you can't pass it `strict=True` directly. A middleware can rewrite the request first: `request.override(model_settings={..., "strict": True})`, and `create_agent` forwards `model_settings` into `bind_tools`. The schemas also gained `additionalProperties: false` (needed by strict mode) and, because LangChain's conversion follows OpenAI's strict rules, every property became required, including ones with defaults like `grep_log`'s `max_lines`.
 </details>
 
 ## 7. Ideas for the product version

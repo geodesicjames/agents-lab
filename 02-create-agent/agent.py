@@ -16,6 +16,7 @@ from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddl
 from langgraph.types import Command
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from agents_lab.usage import usage_lines
+from agents_lab.strict import StrictToolsMiddleware
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 from dotenv import load_dotenv
@@ -101,6 +102,7 @@ agent = create_agent(
             trigger=[("messages", 10), ("tokens",2000)],
             keep=("messages", 4),
         ),
+        StrictToolsMiddleware(),  # API guarantees tool inputs match each schema (see agents_lab.strict)
         AnthropicPromptCachingMiddleware(),  # each step resends tools + system + history: read them from cache
 
     ],
