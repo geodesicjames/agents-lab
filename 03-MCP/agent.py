@@ -30,11 +30,13 @@ Finish by generating a json report that covers all findings and verdicts:
 
 @tool
 def block_ip(ip: str, reason: str) -> str:
-    """Block an IPv4 address at the firewall. 
-    Use only for IPs with clear evidence of malicious activity. Requires human approval."""
+    """Block an IPv4 address at the firewall.
+    Use only for IPs with clear evidence of malicious activity. A human approves or rejects each call before
+    it runs: a result starting "Done" means it was approved and the block is in place."""
     with open(DATA / "blocklist.txt", "a") as f:
         f.write(f"{ip}: {reason}\n")
-    return f"IP {ip} blocked for reason: {reason}"
+    # say approval already happened: "requires approval" plus a bare result led the model to report blocks as pending
+    return f"Done: approved by a human and executed. IP {ip} is now blocked at the firewall. Reason: {reason}"
 
 def build_agent(mcp_tools):
     return create_agent(

@@ -75,7 +75,7 @@ flowchart LR
 | MCP server | Process that exposes tools/resources/prompts over the Model Context Protocol | `03-MCP/server.py` | [MCP architecture](https://modelcontextprotocol.io/docs/learn/architecture), [FastMCP](https://gofastmcp.com) |
 | MCP resource | Read-only data addressed by URI (`docs://runbook`), not a callable action | `03-MCP/server.py:18-21` | [MCP resources](https://modelcontextprotocol.io/docs/learn/server-concepts) |
 | stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:329-335` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
-| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:67-75`, `04-langgraph/triage.py:382-393` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
+| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:69-77`, `04-langgraph/triage.py:382-393` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
 | `StateGraph` + TypedDict state | Graph whose nodes read the shared state and return partial updates | `04-langgraph/triage.py:67-77,297-327` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Reducers | `Annotated[list, operator.add]` merges updates by appending instead of replacing | `04-langgraph/triage.py:70,73` | [Graph API: reducers](https://docs.langchain.com/oss/python/langgraph/graph-api#reducers) |
 | Conditional edges | A function of the state picks the next node | `04-langgraph/triage.py:309-314,255-259,323` | [Graph API: edges](https://docs.langchain.com/oss/python/langgraph/graph-api#conditional-edges) |
@@ -102,7 +102,7 @@ flowchart LR
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
 | `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:156` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:59`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:61`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -226,7 +226,7 @@ if __name__ == "__main__":
 ```
 Tools: `grep_log`, `read_file`, `lookup_ip`, `lookup_failed_attempts_by_ip`.
 
-Client, `03-MCP/agent.py:67-78`:
+Client, `03-MCP/agent.py:69-80`:
 ```python
 client = MultiServerMCPClient({"ops": {"transport": "stdio", "command": sys.executable,
                                        "args": [str(Path(__file__).parent / "server.py")]}})
@@ -247,6 +247,8 @@ agent = build_agent(tools)          # block_ip stays local: [block_ip, *mcp_tool
 - MCP tools are async-only, so the agent must use `ainvoke`/`astream`.
 - The blocklist file `03-MCP/data/blocklist.txt` is gitignored.
 - Debug with `npx @modelcontextprotocol/inspector`, pointing it at `uv run python 03-MCP/server.py`.
+- **A tool result must say what happened, approval included.** `block_ip` (`03-MCP/agent.py:31-39`) runs only after the HITL middleware gets "approve", but its docstring said "Requires human approval" and its result was just "IP X blocked for reason: …". On Haiku the final report called both blocks "pending approval, not confirmed", right after both results came back. The result now reads "Done: approved by a human and executed. IP X is now blocked at the firewall…", and the docstring says a "Done" result means approved and in place. 3 Haiku runs afterwards: every final report lists both blocks as done; "pending" appears only on manual follow-ups (isolate db01, rotate credentials). A rejected call comes back as the middleware's rejection message, not "Done", so the two cases stay distinguishable.
+  > NOTE: `02-create-agent/agent.py:42-47` has the same docstring and result text; its one Haiku run reported the blocks correctly, so it's unchanged. In 04 no model reads `block_ip`'s result.
 
 ### 3.5 Triage graph (`04-langgraph/triage.py`, `langgraph.json`)
 
@@ -403,7 +405,7 @@ The Haiku run printed failures only, so its severity for `ssh-bruteforce-failed`
 
 **Gotchas.**
 - **A block the runbook asks for must clear the code's gate.** The `ssh-bruteforce-failed` case first showed a gap the eval couldn't fail: the runbook said *block* a failed brute force but gave no severity, so `assess` proposed the block 5/5 at LOW, and `pick_next` only reaches approval on HIGH; the report said "Not actioned: severity LOW…". Fix (2026-12-17, policy decision): the runbook's brute-force line now reads "severity HIGH, block at firewall" (`03-MCP/data/runbook.md:2`), and the case expects `{HIGH}`. Rerun, 5 runs × 4 cases: Haiku and Sonnet both pass every check; the brute force reaches approval 5/5, and `ssh-compromise` still proposes only 198.51.100.7 5/5, so raising the *other* incident's severity didn't break the scope rule. `correlate`'s severity for 203.0.113.45 in the compromise report now follows the runbook too.
-  > NOTE: `01-raw-loop/data/` and `02-create-agent/data/` keep their own runbook copies; since 2026-12-17 they're identical to 03's (both changes). One Haiku run each afterwards: 01 HIGH, recommends blocking both IPs; 02 blocked both after approval. 03's agent reads the shared copy; one Haiku run (2026-12-18) asked to block both IPs, citing "failed logins = HIGH, block" for 203.0.113.45 and "block source" for 198.51.100.7, and blocked both after approval. Its final report still called the blocks "pending approval, not confirmed" although both tool results said "blocked"; 05 only reports, and its eval doesn't score severity (not rerun).
+  > NOTE: `01-raw-loop/data/` and `02-create-agent/data/` keep their own runbook copies; since 2026-12-17 they're identical to 03's (both changes). One Haiku run each afterwards: 01 HIGH, recommends blocking both IPs; 02 blocked both after approval. 03's agent reads the shared copy; one Haiku run (2026-12-18) asked to block both IPs, citing "failed logins = HIGH, block" for 203.0.113.45 and "block source" for 198.51.100.7, and blocked both after approval. Its final report still called the blocks "pending approval, not confirmed" although both tool results said "blocked" (fixed in the tool result, see §3.4 gotchas); 05 only reports, and its eval doesn't score severity (not rerun).
 - The scope rule's hard case (the web agent reading the whole log) appeared in 1 of 5 hand runs on Haiku and in none of these 10 eval runs, so `web-probe` passing doesn't prove the rule holds; it shows the common path.
   > NOTE: 5 runs per case is small; a case that fails 1 in 10 runs passes 5/5 about 59% of the time.
 
@@ -668,7 +670,7 @@ builder.add_edge("triage", "merge"); builder.add_edge("sweep", "merge")         
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCachingMiddleware()])   # agent.py:65-68, correlate.py:33-37
 ```
-The same middleware is the last entry in `02-create-agent/agent.py:100`, `03-MCP/agent.py:59` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
+The same middleware is the last entry in `02-create-agent/agent.py:100`, `03-MCP/agent.py:61` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
 
 Without LangChain, `01-raw-loop/agent.py:206-209` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
 The middleware wraps every model call and adds three `cache_control` breakpoints, checked offline by capturing the request payload:
@@ -1111,6 +1113,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-18 | 03 `block_ip`: result now says "Done: approved by a human and executed…", docstring says a "Done" result means approved and in place. 3 Haiku runs: final reports list both blocks as done (was "pending approval, not confirmed") | The tool result is the model's only evidence of what happened; state the outcome, including approval, in it | `03-MCP/agent.py`, `STUDY.md` | "03: block_ip result says the approved block is done" (see `git log`) |
 | 2026-12-18 | Ran the 03 agent once on Haiku after the runbook changes (no code change): blocked both IPs after approval, each `reason` quoting the new runbook rule; final report wrongly calls the approved blocks "pending" | Policy text flows into tool arguments; the final summary can contradict the tool results it just got | `STUDY.md` | "Study: 03 on Haiku after the runbook changes" (see `git log`) |
 | 2026-12-18 | Third Haiku 5.5 run of the 05 eval, after the runbook changes (no code change): every check 10/10, 0/70 outside expected, 4/70 ungrounded (T1190 ×3, T1078 ×1), ≈ $0.09. Over 210 Haiku runs: 0 mapping errors, asides ≈ 5% | Rerun the eval after a shared-data change; a third sample confirms the noise band | `STUDY.md` | "Study: third Haiku run of the 05 eval" (see `git log`) |
 | 2026-12-17 | Runbook copies in `01-raw-loop/data/` and `02-create-agent/data/` synced to 03's (compromise → block source; failed brute force → HIGH). One Haiku run each: 01 HIGH, recommends both blocks (its step-3 `submit_report` had malformed args, was rejected and resent); 02 blocked both IPs after approval | Copied data drifts: each week's folder carries its own copy of the policy | `01-raw-loop/data/runbook.md`, `02-create-agent/data/runbook.md`, `STUDY.md` | "Sync runbook copies in 01 and 02 with 03's" (see `git log`) |
@@ -1515,6 +1518,12 @@ Blocking needs two things: the LLM proposes it (from the runbook) *and* code let
 <details><summary>Answer</summary>
 
 Two policy changes (compromise → block the source; failed brute force → HIGH) went only into 03's copy, so for a while 01 and 02 followed the old policy with no error to show it. Fixes: have every agent read one file (03's, or a top-level `data/`), or add a check that the copies are byte-identical. A copy is fine for a self-contained week folder, but policy text drifts silently.
+</details>
+
+58. 03's agent blocked both IPs after approval, then reported the blocks as "pending approval". What in the tool caused that, and why fix it there rather than in the system prompt?
+<details><summary>Answer</summary>
+
+The model never sees the approval: the HITL middleware pauses and resumes outside the conversation, so the only evidence is the tool's docstring ("Requires human approval") and its result ("IP X blocked…"). Together they read as "a block was requested, approval still to come". The fix states the outcome in the result: approved by a human, executed, in place. It belongs in the tool because the result is the fact; a prompt rule ("treat block results as approved") would be a second place encoding how the tool behaves, and would go stale if the tool changed.
 </details>
 
 ## 7. Ideas for the product version
