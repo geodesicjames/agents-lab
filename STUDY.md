@@ -59,10 +59,11 @@ flowchart LR
 
 | Concept | What it is (one line) | Where in the code | Docs |
 | --- | --- | --- | --- |
-| Agent loop | Call the model, run the tools it asks for, send results back, repeat until no tool call | `01-raw-loop/agent.py:197-247` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) |
+| Agent loop | Call the model, run the tools it asks for, send results back, repeat until no tool call | `01-raw-loop/agent.py:201-251` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) |
+| Strict tool use | `"strict": True` on a tool (with `additionalProperties: false` on every object) makes the API guarantee inputs match its schema; keeps the guarantee forced `tool_choice` used to give | `01-raw-loop/agent.py:196` | [Strict tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use) |
 | Tool schema = prompt | The model sees only name, description and JSON schema, so the description is the instruction | `01-raw-loop/agent.py:124-192`, `05-multi-agent/tools.py:11-22` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| Forced tool choice (removed) | `tool_choice={"type":"tool",...}` used to make the model call one specific tool; current models (Sonnet 5.5, Opus 5.5) reject it with a 400, so 01 asks in a text block instead | `01-raw-loop/agent.py:210-213` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
-| Tool errors as results | Exceptions go back as `is_error` tool results so the model can recover | `01-raw-loop/agent.py:234-244` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
+| Forced tool choice (removed) | `tool_choice={"type":"tool",...}` used to make the model call one specific tool; current models (Sonnet 5.5, Opus 5.5) reject it with a 400, so 01 asks in a text block instead | `01-raw-loop/agent.py:214-217` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
+| Tool errors as results | Exceptions go back as `is_error` tool results so the model can recover | `01-raw-loop/agent.py:238-248` | [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
 | Path sandboxing | `_safe()` resolves paths and refuses anything outside `data/` | `03-MCP/server.py:23-28` | — |
 | Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:30-31,49`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
 | `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:33`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
@@ -102,7 +103,7 @@ flowchart LR
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
 | `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:163` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:215-218`, `02-create-agent/agent.py:104`, `03-MCP/agent.py:63`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:219-222`, `02-create-agent/agent.py:104`, `03-MCP/agent.py:63`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -138,7 +139,7 @@ reply = model.invoke("Reply with exactly: setup works")
 
 **Purpose.** Shows that an "agent" is just a loop: no framework, only the Anthropic SDK and hand-written JSON tool schemas.
 
-**Key code.** The loop, `01-raw-loop/agent.py:209-245` (condensed):
+**Key code.** The loop, `01-raw-loop/agent.py:213-249` (condensed):
 ```python
 for step in range(1, MAX_STEPS + 1):
     if step == MAX_STEPS:   # ask for the report in text; forced tool_choice is a 400 on current models
@@ -157,7 +158,7 @@ for step in range(1, MAX_STEPS + 1):
 - `_safe()` (`:41-46`) resolves the path *before* checking it, so `../.env` and symlinks can't escape `data/`.
 - `wrap_anthropic(...)` plus `@traceable(run_type="tool")` produce a LangSmith trace with model spans and tool spans.
 
-**Why this way.** It shows everything the frameworks later hide: message bookkeeping, tool dispatch, error handling, step limits and token accounting (a `total` Counter by billing class, printed by `tokens_line()` with an estimated cost, `01-raw-loop/agent.py:200-207`).
+**Why this way.** It shows everything the frameworks later hide: message bookkeeping, tool dispatch, error handling, step limits and token accounting (a `total` Counter by billing class, printed by `tokens_line()` with an estimated cost, `01-raw-loop/agent.py:204-211`).
 
 **Alternatives.** The rest of the repo: `create_agent` (3.3) and an explicit graph (3.5).
 
@@ -165,8 +166,10 @@ for step in range(1, MAX_STEPS + 1):
 - **One model call per step.** An earlier version called `messages.create` a second time without `tool_choice`, which silently undid the forced `submit_report` and doubled the cost.
 - **Forced `tool_choice` is gone on current models.** `{"type": "tool", "name": ...}` and `{"type": "any"}` return a 400 on Sonnet 5.5 and Opus 5.5 (the `MODEL` default is Sonnet 5.5), so any run that reached `MAX_STEPS` crashed instead of reporting. Replacements: ask in the prompt (done here), mark the tool `strict: true` for schema-valid arguments, or use structured outputs when you only need JSON back. The text block goes *after* the `tool_result` blocks: results must come first in that user message, and appending keeps the cached prefix intact (changing `tool_choice` would also have reset the message cache).
 - **The raw API splits usage by billing class, and the old token line missed one.** `resp.usage` has `input_tokens` (uncached only), `cache_read_input_tokens`, `cache_creation_input_tokens` and `output_tokens`. The line used to show input, cache reads and output, so cache writes (1.25× input, the priciest input class) were invisible. It now sums all four in a `Counter` and ends with "≈ $…" from `agents_lab.usage.cost_split()` (§3.7), which takes tokens already split this way. One Haiku run (2026-12-18): `[5 steps, 12 in / 10,523 cache read / 5,067 cache write / 3,474 out tokens, ≈ $0.0025]`. Writes are priced as 5-minute, auto-caching's default (`shortcut:` comment).
-- **Haiku sometimes garbles `submit_report`'s arguments.** In that run steps 3 and 4 sent the severity inside the `verdict` string as leftover XML (`</verdict>\n<parameter name="severity">HIGH`), so `severity` was missing; the tool raised, the error went back as a `tool_result`, and step 5 sent clean arguments. Same thing once on 2026-12-17. The loop's error handling recovers, at the cost of extra steps. `strict: true` on the tool schema would make the API enforce the schema (not tried).
-- **Run the tool, then check for the final-answer tool.** The `submit_report` early return (`:234-240`) must come *after* the tool runs, because it needs that call's `output` and `is_error`. Checking first read `is_error` before it was assigned.
+- **Haiku sometimes garbles `submit_report`'s arguments.** In that run steps 3 and 4 sent the severity inside the `verdict` string as leftover XML (`</verdict>\n<parameter name="severity">HIGH`), so `severity` was missing; the tool raised, the error went back as a `tool_result`, and step 5 sent clean arguments. Same thing once on 2026-12-17. The loop's error handling recovers, at the cost of extra steps.
+  - **Fix: strict tool use** (2026-12-18). `01-raw-loop/agent.py:196` rebuilds `TOOLS` with `"strict": True` and `"additionalProperties": False` on each `input_schema`, which strict mode requires on every object; the API then guarantees the arguments match the schema (constrained decoding), so a required field can't go missing. The `default` keyword in three schemas was accepted. Results, one `submit_report` call per run in every case and no XML in any report: Haiku 5.5 ×3, all 3 steps, ≈ $0.0011–0.0014 (the two runs before strict took 4–5 steps); Sonnet 5.5 ×3, 3 steps, ≈ $0.013–0.018; Opus 5.5 ×1, 4 steps (it read the whole log and looked up two more IPs), ≈ $0.045.
+  > NOTE: Watch item. Strict mode is on for 01 only; keep an eye on its effect as other models are tried (step counts, rejected calls, report quality). Schema-valid isn't content-valid: a well-formed `verdict` can still carry wrong text.
+- **Run the tool, then check for the final-answer tool.** The `submit_report` early return (`:238-244`) must come *after* the tool runs, because it needs that call's `output` and `is_error`. Checking first read `is_error` before it was assigned.
 - **`tool_result.content` must be a string (or content blocks).** `check_env_file` used to return a `bool`, which the API rejects. Frameworks hide this by converting tool output to a string for you.
 > NOTE: `lookup_failed_attempts_by_ip`'s description is still `"IP tool"` (`:158`), with the good one commented out above it. Its effect on tool choice is worth watching; in a test run the agent still called it on step 1.
 
@@ -689,7 +692,7 @@ create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCach
 ```
 The same middleware is the last entry in `02-create-agent/agent.py:104`, `03-MCP/agent.py:63` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
 
-Without LangChain, `01-raw-loop/agent.py:215-218` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
+Without LangChain, `01-raw-loop/agent.py:219-222` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
 The middleware wraps every model call and adds three `cache_control` breakpoints, checked offline by capturing the request payload:
 1. the **last tool definition**, which caches the whole tool list;
 2. the **system prompt**;
@@ -1130,6 +1133,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-18 | 01: strict tool use on every tool (`strict: true`, `additionalProperties: false`). Haiku ×3, Sonnet ×3, Opus ×1: one clean `submit_report` per run, no leaked XML; Haiku back to 3 steps | Schema-guaranteed tool inputs instead of retry-on-error | `01-raw-loop/agent.py`, `STUDY.md` | "01: strict tool use stops Haiku's malformed submit_report" (see `git log`) |
 | 2026-12-18 | 01 token line: sums all four usage classes (cache writes were missing) and ends with "≈ $…". New `cost_split()` in `agents_lab.usage` for pre-split totals; `cost()` and 05's `usd()` call it. One Haiku run: 5 steps ≈ $0.0025 (checked by hand); Haiku garbled `submit_report` args twice, recovered via the error `tool_result` | Raw-API usage fields; one pricing function for both usage conventions | `01-raw-loop/agent.py`, `src/agents_lab/usage.py`, `05-multi-agent/eval.py`, `STUDY.md` | "01: token line counts cache writes and shows cost (cost_split)" (see `git log`) |
 | 2026-12-18 | 04 and 05 evals: usage line ends with "≈ $…". 04 uses `usage_lines()`; 05 adds `usd()`, which rebuilds LangChain's usage shape from its split totals (self-check: the 2026-12-18 Haiku run ≈ $0.0883). 1-run Haiku check: 04 ≈ $0.0033, 05 ≈ $0.0098 | One cost function, adapted to two token-counting conventions | `04-langgraph/eval.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Evals: estimated cost on the 04 and 05 usage lines" (see `git log`) |
 | 2026-12-18 | `src/agents_lab/usage.py`: price table + `cost()` + `usage_lines()` with a self-test; 02 and 03 print the usage line through it, now ending "≈ $…". One Haiku run each: 02 ≈ $0.0048, 03 ≈ $0.0030 (02 checked by hand) | Pricing cached and uncached tokens separately; shared code in the installed package instead of copies | `src/agents_lab/usage.py` (new), `02-create-agent/agent.py`, `03-MCP/agent.py`, `STUDY.md` | "Add cost estimate to the 02/03 usage line (agents_lab.usage)" (see `git log`) |
@@ -1182,7 +1186,7 @@ _Questions to answer without looking at the code; answers in a collapsed `<detai
 1. In the raw loop, how does the code know the model wants another round, and where do tool results go in the message list?
 <details><summary>Answer</summary>
 
-`resp.stop_reason == "tool_use"`. Results are sent back as a **user** message holding `tool_result` blocks, each matched to its call by `tool_use_id` (`01-raw-loop/agent.py:225-245`).
+`resp.stop_reason == "tool_use"`. Results are sent back as a **user** message holding `tool_result` blocks, each matched to its call by `tool_use_id` (`01-raw-loop/agent.py:229-249`).
 </details>
 
 2. Why does `_safe()` call `.resolve()` before checking that the path is inside `data/`?
@@ -1577,6 +1581,12 @@ No. 05's `usage()` subtracts cache reads and writes, so its "input" is the uncac
 <details><summary>Answer</summary>
 
 Cache writes. The raw API reports them in `cache_creation_input_tokens`, separately from `input_tokens` (uncached) and `cache_read_input_tokens`. With automatic caching every step writes the new tail of the conversation, so writes are a large share of input, and they're the most expensive input class (1.25× the input price, against 0.1× for reads). A cost estimate from that line would have missed most of the input cost.
+</details>
+
+64. Haiku twice sent `submit_report` with `severity` folded into the `verdict` string. 01's error handling already recovered from it. Why add `strict: true` anyway, and what does it still not guarantee?
+<details><summary>Answer</summary>
+
+Recovery cost two extra model calls each time, and it relied on the tool happening to raise: a schema with all-optional fields would have accepted the bad call silently. With strict mode the API constrains generation to the schema, so required fields are always present and types are right, and nothing reaches the tool that the schema forbids. It says nothing about content: a schema-valid `verdict` can still be wrong or contain junk, so checks on meaning (like `check_ips` in 04) stay necessary. It also needs `additionalProperties: false` on every object, and only some models support it.
 </details>
 
 ## 7. Ideas for the product version

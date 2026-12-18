@@ -191,6 +191,10 @@ TOOLS = [
        
 ]
 
+# strict: the API guarantees tool inputs match the schema. Haiku 5.5 sometimes leaked XML into submit_report's
+# verdict and dropped `severity`; strict mode needs additionalProperties: false on every object schema.
+TOOLS = [{**t, "strict": True, "input_schema": {**t["input_schema"], "additionalProperties": False}} for t in TOOLS]
+
 
 # ---------- The agent loop ----------
 
