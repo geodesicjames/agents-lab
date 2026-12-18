@@ -132,6 +132,16 @@ def usage(messages: list) -> Counter:
     return total
 
 
+def usd(total: Counter, model: str) -> float | None:
+    """Estimated cost of a usage() total. usage() splits out cache tokens and merges the write TTLs, so rebuild
+    LangChain's shape for agents_lab.usage.cost(); writes count as 5-minute, the caching middleware's default."""
+    from agents_lab.usage import cost
+    return cost(model, {"input_tokens": total["input"] + total["cache_read"] + total["cache_write"],
+                        "output_tokens": total["output"],
+                        "input_token_details": {"cache_read": total["cache_read"],
+                                                "ephemeral_5m_input_tokens": total["cache_write"]}})
+
+
 def score(alert: int, messages: list, report: str) -> dict:
     """One alert's result: `messages` is the triage conversation, `report` what a reader gets (triage + sweep)."""
     from agent import grounding
@@ -187,8 +197,10 @@ async def main(runs: int) -> None:
               f"{sum(s['cached'] for s in sweeps) / max(1, sum(s['tokens'] for s in sweeps)):.0%} read from cache")
     total = sum((x["usage"] for x in results if isinstance(x, dict)), Counter())
     from agent import MODEL
+    estimate = usd(total, MODEL)
     print(f"\n=== usage, whole eval ({MODEL}, {time.monotonic() - start:.0f} s): "
-          + ", ".join(f"{k} {total[k]:,}" for k in ("input", "cache_read", "cache_write", "output")))
+          + ", ".join(f"{k} {total[k]:,}" for k in ("input", "cache_read", "cache_write", "output"))
+          + (f", ≈ ${estimate:.4f}" if estimate is not None else ", cost unknown: model not in PRICES"))
 
 
 if __name__ == "__main__":
@@ -221,6 +233,10 @@ if __name__ == "__main__":
         assert usage([m, AIMessage("x")]) == Counter(input=50, cache_read=700, cache_write=150, output=100)
         m.usage_metadata["input_token_details"].update(cache_creation=0, ephemeral_5m_input_tokens=150)   # LangChain's shape
         assert usage([m])["cache_write"] == 150
+        # the 2026-12-18 Haiku run: 1,028 uncached + 650,360 read + 167,431 written in, 121,478 out ≈ $0.0883
+        haiku = Counter(input=1_028, cache_read=650_360, cache_write=167_431, output=121_478)
+        assert abs(usd(haiku, "claude-haiku-5-5") - 0.08826) < 1e-4, usd(haiku, "claude-haiku-5-5")
+        assert usd(haiku, "not-a-model") is None
         print("\nok")
     else:
         asyncio.run(main(args.runs))

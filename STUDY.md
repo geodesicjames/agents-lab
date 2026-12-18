@@ -100,7 +100,7 @@ flowchart LR
 | `Send` fan-out (map-reduce) | A routing function returns `Send(node, payload)` objects: one task per item, each with its own input instead of the graph state | `05-multi-agent/pipeline.py:51-53` | [Graph API: Send](https://docs.langchain.com/oss/python/langgraph/graph-api#send) |
 | Supersteps / parallel join | Nodes started in the same step run concurrently; an edge from each into `merge` makes it run once, after all of them. `add_edge([a, b], c)` is an explicit join that waits for both even if the branches take different numbers of steps | `05-multi-agent/pipeline.py:73-77`, `04-langgraph/triage.py:316-319` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api), [Pregel](https://docs.langchain.com/oss/python/langgraph/pregel) |
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
-| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:156` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
+| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:166` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
 | Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:104`, `03-MCP/agent.py:63`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
@@ -108,7 +108,7 @@ flowchart LR
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | Grounding check | Compare cited IDs/links in the answer with what retrieval actually returned | `05-multi-agent/agent.py:54-63` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Cost estimate from usage | Uncached input, cache reads, cache writes (5m/1h) and output each priced separately; LangChain's `input_tokens` already includes the cache parts | `src/agents_lab/usage.py:13-23` | [Prompt caching: pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
-| Token usage via callbacks | `UsageMetadataCallbackHandler` in `config["callbacks"]` sums usage per model over every call in a run, nested agents and summarization included | `04-langgraph/eval.py:91`, `02-create-agent/agent.py:112-113`, `03-MCP/agent.py:86-87` | [Messages: token usage](https://docs.langchain.com/oss/python/langchain/models#token-usage) |
+| Token usage via callbacks | `UsageMetadataCallbackHandler` in `config["callbacks"]` sums usage per model over every call in a run, nested agents and summarization included | `04-langgraph/eval.py:92`, `02-create-agent/agent.py:112-113`, `03-MCP/agent.py:86-87` | [Messages: token usage](https://docs.langchain.com/oss/python/langchain/models#token-usage) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py`, `04-langgraph/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Eval-driven iteration | Eval → read a failing trace → fix at the layer that caused it (retrieval, tool description, prompt, eval) → rerun every case | STUDY.md §3.9, `05-multi-agent/eval.py` | [Evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:41`, `05-multi-agent/eval.py:55-58` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
@@ -381,9 +381,9 @@ Studio, `langgraph.json` + `studio_graph` (`:338-343`):
 **Key code.**
 - Cases (`:23-42`): alert text, expected route, *allowed* severities, the exact IP set to propose, IPs that must appear under "Other incidents" (`flag`) and IPs that must not (`not_flag`, the alert's own source). `ssh-bruteforce-failed` mirrors `ssh-compromise`: there the compromise (198.51.100.7) is the *other* incident, so it tests `correlate` in both directions.
 - `score()` (`:47-58`) checks `type`, `severity`, `blocks`, `flagged`, `scoped`, reading only the final state. "Other" IPs are the *first* IP on each incident line (its source), so a summary that mentions the alert's IP doesn't count as flagging it.
-- `run_case()` (`:70-79`): `ainvoke`; if the result has `__interrupt__`, resume with `Command(resume="reject")`. `approve` fails closed, so `act` never runs. The eval scores the *proposal* (`ips_to_block` after `check_ips`), and `main()` asserts the blocklist bytes are unchanged (`:106`).
-- `InMemorySaver()` (`:95`): interrupt/resume needs a checkpointer, but eval threads don't belong in Postgres.
-- `UsageMetadataCallbackHandler` (`:91`) passed in `config["callbacks"]`: callbacks propagate to every model call, including the nested web agent's. Needed because classify/assess/correlate use `with_structured_output`, so their usage never lands in a `messages` list the way 05's agents' does.
+- `run_case()` (`:70-79`): `ainvoke`; if the result has `__interrupt__`, resume with `Command(resume="reject")`. `approve` fails closed, so `act` never runs. The eval scores the *proposal* (`ips_to_block` after `check_ips`), and `main()` asserts the blocklist bytes are unchanged (`:107`).
+- `InMemorySaver()` (`:96`): interrupt/resume needs a checkpointer, but eval threads don't belong in Postgres.
+- `UsageMetadataCallbackHandler` (`:92`), printed at the end through `agents_lab.usage.usage_lines()` with an estimated cost (§3.7), passed in `config["callbacks"]`: callbacks propagate to every model call, including the nested web agent's. Needed because classify/assess/correlate use `with_structured_output`, so their usage never lands in a `messages` list the way 05's agents' does.
 - `summarize()` (`:61-67`) prints every distinct outcome with a count, failing ones marked ✗: with an allowed set like `{LOW, MEDIUM}`, "5/5 pass" alone doesn't say which one the graph picked.
 
 **Results, 5 runs × 4 cases (2026-12-17):**
@@ -458,7 +458,7 @@ result = await graph.ainvoke(None, config=fork_config) # None = continue from th
 **Gotchas.**
 - **Prices are hand-copied** from the claude-api skill's model table (cached 2026-11), marked `shortcut:` in the code. They are list prices: no batch discount, and Haiku 5.5's higher rate above 100K-token prompts isn't modelled.
 - The figure is an estimate from token counts, not the bill. For the real spend, use the Console's usage page or the Usage and Cost API.
-- 04's and 05's evals still print usage with their own code, without cost.
+- 04's eval prints its usage through `usage_lines()` too. 05's eval keeps its own `usage()` total (uncached input, cache read, cache write, output, summed from messages) and converts it back to LangChain's shape in `usd()` (`05-multi-agent/eval.py:135-142`) before calling `cost()`; its writes count as 5-minute, the caching middleware's default.
 
 > NOTE: Other shared helpers are still copied between weeks: `_safe`, `MCP_SERVERS`, `block_ip`, the HITL resume loop.
 
@@ -695,7 +695,7 @@ The middleware wraps every model call and adds three `cache_control` breakpoints
 
 The request is laid out as tools → system → messages, and caching is a **prefix match**: a breakpoint caches everything before it. Step 2 of a run reads step 1's request from cache and pays full price only for the new tool result.
 
-**Measuring it.** LangChain puts cache reads in `usage_metadata["input_token_details"]["cache_read"]`, and they are **already included** in `input_tokens`/`total_tokens`. So `tokens()` in the eval still counts what the model processed, not what you pay. `cached()` (`eval.py:115-118`) sums the cache reads, and each case's averages line, and the sweep's, now ends with "N% read from cache". `usage()` (`:121-132`) splits every model call's tokens into the four billing classes (uncached input, cache read, cache write, output), and the eval prints the totals for the whole run with the model name and wall time, so you can price a run.
+**Measuring it.** LangChain puts cache reads in `usage_metadata["input_token_details"]["cache_read"]`, and they are **already included** in `input_tokens`/`total_tokens`. So `tokens()` in the eval still counts what the model processed, not what you pay. `cached()` (`eval.py:115-118`) sums the cache reads, and each case's averages line, and the sweep's, now ends with "N% read from cache". `usage()` (`:121-132`) splits every model call's tokens into the four billing classes (uncached input, cache read, cache write, output), and the eval prints the totals for the whole run with the model name and wall time, ending with an estimated cost ("≈ $…", from `usd()` → `agents_lab.usage.cost()`, §3.7).
 
 **Measured** (2026-12-16, 10 batches = 10 sweeps + 70 triage runs, Sonnet 5.5; token split checked against the LangSmith traces):
 
@@ -1128,6 +1128,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-18 | 04 and 05 evals: usage line ends with "≈ $…". 04 uses `usage_lines()`; 05 adds `usd()`, which rebuilds LangChain's usage shape from its split totals (self-check: the 2026-12-18 Haiku run ≈ $0.0883). 1-run Haiku check: 04 ≈ $0.0033, 05 ≈ $0.0098 | One cost function, adapted to two token-counting conventions | `04-langgraph/eval.py`, `05-multi-agent/eval.py`, `STUDY.md` | "Evals: estimated cost on the 04 and 05 usage lines" (see `git log`) |
 | 2026-12-18 | `src/agents_lab/usage.py`: price table + `cost()` + `usage_lines()` with a self-test; 02 and 03 print the usage line through it, now ending "≈ $…". One Haiku run each: 02 ≈ $0.0048, 03 ≈ $0.0030 (02 checked by hand) | Pricing cached and uncached tokens separately; shared code in the installed package instead of copies | `src/agents_lab/usage.py` (new), `02-create-agent/agent.py`, `03-MCP/agent.py`, `STUDY.md` | "Add cost estimate to the 02/03 usage line (agents_lab.usage)" (see `git log`) |
 | 2026-12-18 | 02 and 03 print a `[usage …]` line at the end of the run, from a `UsageMetadataCallbackHandler` in the run config. One Haiku run each: 02 13,206 in (2,713 cache read, 7,167 write) / 5,311 out; 03 11,195 in (3,916 / 5,667) / 4,296 out. Probe: the result's messages hold half the output tokens the callback counts | Usage from callbacks survives summarization; message-level usage doesn't | `02-create-agent/agent.py`, `03-MCP/agent.py`, `STUDY.md` | "02, 03: print token usage from a callback handler" (see `git log`) |
 | 2026-12-18 | Ran 02 and 03 on Sonnet 5.5, 3 runs each (no code change): both IPs blocked and reported done in all 6, HIGH, follow-ups "not done"; the web scanner left unblocked with an offer | The `block_ip` result fix tuned on Haiku holds on Sonnet | `STUDY.md` | "Study: 02 and 03 on Sonnet after the block_ip fix" (see `git log`) |
@@ -1561,6 +1562,12 @@ No: the wording matters only where a model reads the result. In 02 and 03 the ag
 <details><summary>Answer</summary>
 
 5,960: in LangChain, `input_tokens` already includes cache reads and writes, so uncached = 18,716 − 3,588 − 9,168. Pricing all 18,716 at the input rate would overstate reads (billed at 0.1×) and understate writes (1.25×). The raw Anthropic API is the other way round: its `input_tokens` *excludes* cache tokens, so a cost function written for one source is wrong for the other.
+</details>
+
+62. 05's eval reports "input 1,028" for a run whose model calls read 650,360 tokens from cache, while 04's reports "input 14,865" with cache_read 2,027. Are both input figures the same kind of number?
+<details><summary>Answer</summary>
+
+No. 05's `usage()` subtracts cache reads and writes, so its "input" is the uncached part only. 04 prints LangChain's `input_tokens`, which includes them. That's why 05's `usd()` adds the cache parts back before calling the shared `cost()`, which expects LangChain's convention. Mixing the two without converting would bill 650,360 cached tokens at full price, or not at all.
 </details>
 
 ## 7. Ideas for the product version

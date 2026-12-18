@@ -84,6 +84,7 @@ async def main(runs: int) -> None:
     from langchain_mcp_adapters.client import MultiServerMCPClient
     from langchain_mcp_adapters.tools import load_mcp_tools
     from langgraph.checkpoint.memory import InMemorySaver
+    from agents_lab.usage import usage_lines
     from triage import DATA, MCP_SERVERS, MODEL, build_graph
 
     blocklist = DATA / "blocklist.txt"
@@ -104,11 +105,8 @@ async def main(runs: int) -> None:
     print("\nreached approval (answered reject):", dict(approvals))
     after = blocklist.read_bytes() if blocklist.exists() else None
     assert before == after, "blocklist changed during the eval: act must never run here"
-    for model, u in usage.usage_metadata.items():
-        d = u.get("input_token_details", {})
-        writes = d.get("ephemeral_5m_input_tokens", 0) + d.get("ephemeral_1h_input_tokens", 0) or d.get("cache_creation", 0)
-        print(f"=== usage, whole eval ({model}, {time.monotonic() - start:.0f} s): input {u['input_tokens']:,} "
-              f"(cache_read {d.get('cache_read', 0):,}, cache_write {writes:,}), output {u['output_tokens']:,}")
+    print(f"=== usage, whole eval ({time.monotonic() - start:.0f} s):")
+    print(*usage_lines(usage.usage_metadata), sep="\n")
     print(f"MODEL={MODEL}")
 
 
