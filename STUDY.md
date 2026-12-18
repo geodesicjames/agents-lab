@@ -66,12 +66,12 @@ flowchart LR
 | Path sandboxing | `_safe()` resolves paths and refuses anything outside `data/` | `03-MCP/server.py:23-28` | — |
 | Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:28-29,47`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
 | `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:33`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
-| `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:41-79` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:81-104`, `04-langgraph/triage.py:114-124`, `05-multi-agent/agent.py:65-68` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
-| Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:85-102` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
-| HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:86-89,113-125` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
-| ToolRetryMiddleware | Retries failing calls to named tools | `02-create-agent/agent.py:90-94` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
-| SummarizationMiddleware | Compresses old messages once a message/token threshold is hit | `02-create-agent/agent.py:95-99` | [Short-term memory](https://docs.langchain.com/oss/python/langchain/short-term-memory) |
+| `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:41-81` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
+| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:83-106`, `04-langgraph/triage.py:114-124`, `05-multi-agent/agent.py:65-68` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
+| Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:87-104` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:88-91,115-127` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
+| ToolRetryMiddleware | Retries failing calls to named tools | `02-create-agent/agent.py:92-96` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| SummarizationMiddleware | Compresses old messages once a message/token threshold is hit | `02-create-agent/agent.py:97-101` | [Short-term memory](https://docs.langchain.com/oss/python/langchain/short-term-memory) |
 | MCP server | Process that exposes tools/resources/prompts over the Model Context Protocol | `03-MCP/server.py` | [MCP architecture](https://modelcontextprotocol.io/docs/learn/architecture), [FastMCP](https://gofastmcp.com) |
 | MCP resource | Read-only data addressed by URI (`docs://runbook`), not a callable action | `03-MCP/server.py:18-21` | [MCP resources](https://modelcontextprotocol.io/docs/learn/server-concepts) |
 | stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:329-335` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
@@ -84,7 +84,7 @@ flowchart LR
 | Deterministic guardrail node | Plain code checks LLM output (valid IP, seen in evidence, not internal) | `04-langgraph/triage.py:129-151` | — |
 | Agent as a node (subgraph) | A `create_agent` graph invoked inside a node; it shows up as a subgraph in streams | `04-langgraph/triage.py:199-201` | [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
 | `interrupt()` | Pauses the graph inside a node; `Command(resume=...)` restarts that node with the value | `04-langgraph/triage.py:155-160,405` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
-| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:103`, `04-langgraph/triage.py:387-393` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:105`, `04-langgraph/triage.py:387-393` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
 | Threads | `config={"configurable": {"thread_id": ...}}` selects which saved conversation/run to continue | `04-langgraph/triage.py:396-399` | [Persistence: threads](https://docs.langchain.com/oss/python/langgraph/persistence#threads) |
 | Idempotent side effects | `block_ip` does nothing if the IP is already listed, because nodes re-run on resume/fork | `04-langgraph/triage.py:80-92` | [Durable execution](https://docs.langchain.com/oss/python/langgraph/durable-execution) |
 | Streaming modes | `updates`, `custom` (`get_stream_writer`), `messages` (tokens), `subgraphs=True` | `04-langgraph/triage.py:183-192,345-380` | [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming) |
@@ -102,7 +102,7 @@ flowchart LR
 | `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
 | `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:156` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:100`, `03-MCP/agent.py:61`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:65-68`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:206-209`, `02-create-agent/agent.py:102`, `03-MCP/agent.py:61`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:115-132` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]` | `05-multi-agent/correlate.py:22-37` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -171,7 +171,7 @@ for step in range(1, MAX_STEPS + 1):
 
 **Purpose.** Rebuilds Week 1 with LangChain 1.x, in about a third of the code, and adds a `block_ip` tool that waits for human approval before it runs.
 
-**Key code.** `02-create-agent/agent.py:81-104`
+**Key code.** `02-create-agent/agent.py:83-106`
 ```python
 agent = create_agent(
     model=os.getenv("MODEL"),
@@ -185,7 +185,7 @@ agent = create_agent(
     checkpointer=InMemorySaver(),
 )
 ```
-Resume loop, `:110-125`:
+Resume loop, `:112-127`:
 ```python
 result = agent.invoke({"messages": [...]}, config=config, version="v2")
 while result.interrupts:
@@ -203,7 +203,7 @@ while result.interrupts:
 
 **Gotchas.**
 - Summarizing at 2,000 tokens is very aggressive. It was set low to watch summarization happen.
-- **One decision per action request.** The resume loop must append a decision for every `action_requests` entry, or the middleware rejects the resume. Anything other than approve/reject is currently treated as a reject, to fail closed (`:113-125`). Writing the real `edit` (`{"type": "edit", "edited_action": {"name": ..., "args": {...}}}`) is left as an exercise.
+- **One decision per action request.** The resume loop must append a decision for every `action_requests` entry, or the middleware rejects the resume. Anything other than approve/reject is currently treated as a reject, to fail closed (`:115-127`). Writing the real `edit` (`{"type": "edit", "edited_action": {"name": ..., "args": {...}}}`) is left as an exercise.
 - **The prompt must match the tools.** `SYSTEM` used to say "call submit_report", a tool this agent doesn't have. Prompts copied from Week 1 can point at tools that no longer exist.
 - **Summarization can erase evidence.** In a test run the 2,000-token trigger fired mid-investigation, and the summary claimed no logs had been examined. The agent recovered because the tool messages stayed in the kept window, but a summary like that is a silent failure. Raise the trigger, or summarize only conversations that run longer.
 
@@ -248,7 +248,7 @@ agent = build_agent(tools)          # block_ip stays local: [block_ip, *mcp_tool
 - The blocklist file `03-MCP/data/blocklist.txt` is gitignored.
 - Debug with `npx @modelcontextprotocol/inspector`, pointing it at `uv run python 03-MCP/server.py`.
 - **A tool result must say what happened, approval included.** `block_ip` (`03-MCP/agent.py:31-39`) runs only after the HITL middleware gets "approve", but its docstring said "Requires human approval" and its result was just "IP X blocked for reason: …". On Haiku the final report called both blocks "pending approval, not confirmed", right after both results came back. The result now reads "Done: approved by a human and executed. IP X is now blocked at the firewall…", and the docstring says a "Done" result means approved and in place. 3 Haiku runs afterwards: every final report lists both blocks as done; "pending" appears only on manual follow-ups (isolate db01, rotate credentials). A rejected call comes back as the middleware's rejection message, not "Done", so the two cases stay distinguishable.
-  > NOTE: `02-create-agent/agent.py:42-47` has the same docstring and result text; its one Haiku run reported the blocks correctly, so it's unchanged. In 04 no model reads `block_ip`'s result.
+  - 02's `block_ip` (`02-create-agent/agent.py:41-49`) had the same wording and got the same fix (2026-12-18). 3 Haiku runs afterwards: both blocks reported "done" / "approved and executed" every time. In 04 no model reads `block_ip`'s result, so it keeps the short text.
 
 ### 3.5 Triage graph (`04-langgraph/triage.py`, `langgraph.json`)
 
@@ -670,7 +670,7 @@ builder.add_edge("triage", "merge"); builder.add_edge("sweep", "merge")         
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCachingMiddleware()])   # agent.py:65-68, correlate.py:33-37
 ```
-The same middleware is the last entry in `02-create-agent/agent.py:100`, `03-MCP/agent.py:61` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
+The same middleware is the last entry in `02-create-agent/agent.py:102`, `03-MCP/agent.py:61` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
 
 Without LangChain, `01-raw-loop/agent.py:206-209` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
 The middleware wraps every model call and adds three `cache_control` breakpoints, checked offline by capturing the request payload:
@@ -1113,6 +1113,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-18 | 02 `block_ip`: same docstring and result fix as 03 ("Done: approved by a human and executed…"). 3 Haiku runs: both blocks reported done every time | Same tool contract fix applied wherever a model reads the result | `02-create-agent/agent.py`, `STUDY.md` | "02: block_ip result says the approved block is done" (see `git log`) |
 | 2026-12-18 | 03 `block_ip`: result now says "Done: approved by a human and executed…", docstring says a "Done" result means approved and in place. 3 Haiku runs: final reports list both blocks as done (was "pending approval, not confirmed") | The tool result is the model's only evidence of what happened; state the outcome, including approval, in it | `03-MCP/agent.py`, `STUDY.md` | "03: block_ip result says the approved block is done" (see `git log`) |
 | 2026-12-18 | Ran the 03 agent once on Haiku after the runbook changes (no code change): blocked both IPs after approval, each `reason` quoting the new runbook rule; final report wrongly calls the approved blocks "pending" | Policy text flows into tool arguments; the final summary can contradict the tool results it just got | `STUDY.md` | "Study: 03 on Haiku after the runbook changes" (see `git log`) |
 | 2026-12-18 | Third Haiku 5.5 run of the 05 eval, after the runbook changes (no code change): every check 10/10, 0/70 outside expected, 4/70 ungrounded (T1190 ×3, T1078 ×1), ≈ $0.09. Over 210 Haiku runs: 0 mapping errors, asides ≈ 5% | Rerun the eval after a shared-data change; a third sample confirms the noise band | `STUDY.md` | "Study: third Haiku run of the 05 eval" (see `git log`) |
@@ -1524,6 +1525,12 @@ Two policy changes (compromise → block the source; failed brute force → HIGH
 <details><summary>Answer</summary>
 
 The model never sees the approval: the HITL middleware pauses and resumes outside the conversation, so the only evidence is the tool's docstring ("Requires human approval") and its result ("IP X blocked…"). Together they read as "a block was requested, approval still to come". The fix states the outcome in the result: approved by a human, executed, in place. It belongs in the tool because the result is the fact; a prompt rule ("treat block results as approved") would be a second place encoding how the tool behaves, and would go stale if the tool changed.
+</details>
+
+59. 02 and 03 now return "Done: approved by a human and executed…" from `block_ip`, but 04 still returns "IP X blocked for reason: …". Is that inconsistent?
+<details><summary>Answer</summary>
+
+No: the wording matters only where a model reads the result. In 02 and 03 the agent's next model call sees the `ToolMessage` and writes the report from it. In 04, `act` calls `block_ip` as plain Python and `report` is a template, so the string only lands in `actions` for a human to read. Approval there is a graph step (`approve`) recorded in state, not something a model has to infer.
 </details>
 
 ## 7. Ideas for the product version
