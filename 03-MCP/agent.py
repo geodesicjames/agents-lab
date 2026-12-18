@@ -7,6 +7,7 @@ from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolRetryMiddleware, SummarizationMiddleware
 from langgraph.types import Command
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 import asyncio
@@ -81,7 +82,8 @@ async def main():
 
     question = " ".join(sys.argv[1:]) or "Review last night's logs and block attacker IPs."
 
-    config = {"configurable": {"thread_id": "1"}}
+    usage = UsageMetadataCallbackHandler()  # every model call in the run, summarization included
+    config = {"configurable": {"thread_id": "1"}, "callbacks": [usage]}
 
     result =await agent.ainvoke({"messages": [{"role": "user", "content": question}]},
                           config=config, version="v2")
@@ -104,6 +106,11 @@ async def main():
     #print(result.value["messages"][-1]["content"])
     for m in result.value["messages"]:
         m.pretty_print()
+    for model, u in usage.usage_metadata.items():  # LangChain's input_tokens already includes cache reads and writes
+        d = u.get("input_token_details", {})
+        writes = d.get("ephemeral_5m_input_tokens", 0) + d.get("ephemeral_1h_input_tokens", 0) or d.get("cache_creation", 0)
+        print(f"[usage {model}: input {u['input_tokens']:,} (cache_read {d.get('cache_read', 0):,}, "
+              f"cache_write {writes:,}), output {u['output_tokens']:,}]")
 
 if __name__ == "__main__":
     asyncio.run(main())
