@@ -7,8 +7,10 @@ import re
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
+from langchain_core.messages import HumanMessage
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 MODEL = os.getenv("MODEL", "claude-haiku-5-5")
@@ -62,10 +64,36 @@ def grounding(messages: list) -> dict[str, set[str]]:
         "unretrieved_ids": set(TECHNIQUE_ID.findall(report)) - set(TECHNIQUE_ID.findall(retrieved)),
     }
 
+GROUNDING_NOTE = "[grounding check]"
+MAX_REGROUNDS = 2  # each resend is a model call; after this many the report goes out as is, and the eval still flags it
+
+
+class GroundingCheck(AgentMiddleware):
+    """Send the final report back if it names a technique ID or link that search_mitre_attack never returned.
+
+    The prompt rule alone left about 5% of Haiku reports with such an ID (usually one ruled out by name, e.g. T1190).
+    """
+
+    @hook_config(can_jump_to=["model"])
+    def after_model(self, state, runtime):
+        messages = state["messages"]
+        if messages[-1].tool_calls:  # still investigating: only the final report is checked
+            return None
+        g = grounding(messages)
+        bad = sorted(g["unretrieved_ids"] | g["unsourced_links"])
+        tries = sum(m.type == "human" and m.text.startswith(GROUNDING_NOTE) for m in messages)
+        if not bad or tries >= MAX_REGROUNDS:
+            return None
+        note = (f"{GROUNDING_NOTE} Your report names {', '.join(bad)}, which search_mitre_attack did not return in this "
+                "investigation. Either search for it, or remove the ID or link and describe the behaviour in words. "
+                "Then send the whole report again, ending with the TECHNIQUES line.")
+        return {"messages": [HumanMessage(note)], "jump_to": "model"}
+
+
 def build_agent(tools):
     # caching: each loop step resends tools + system + the conversation so far; cache them instead of paying full price
     return create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=SYSTEM,
-                        middleware=[AnthropicPromptCachingMiddleware()])
+                        middleware=[AnthropicPromptCachingMiddleware(), GroundingCheck()])
 
 
 if __name__ == "__main__":
@@ -80,6 +108,14 @@ if __name__ == "__main__":
         got = grounding(msgs)
         assert got["unsourced_links"] == {"https://attack.mitre.org/techniques/T1078/"}, got
         assert got["unretrieved_ids"] == {"T1078", "T1190"}, got
+        check = GroundingCheck().after_model
+        out = check({"messages": msgs}, None)
+        assert out["jump_to"] == "model" and "T1078, T1190" in out["messages"][0].text, out
+        clean = [msgs[0], AIMessage("T1110.001 https://attack.mitre.org/techniques/T1110/001/\nTECHNIQUES: T1110.001")]
+        assert check({"messages": clean}, None) is None
+        assert check({"messages": [*msgs[:1], AIMessage("", tool_calls=[{"name": "grep_log", "args": {}, "id": "2"}])]}, None) is None
+        capped = [msgs[0], *[HumanMessage(f"{GROUNDING_NOTE} …")] * MAX_REGROUNDS, msgs[1]]
+        assert check({"messages": capped}, None) is None  # out of resends: let it through
         print("ok")
     else:  # the old entry point: run the demo alerts through the pipeline graph
         from pipeline import main

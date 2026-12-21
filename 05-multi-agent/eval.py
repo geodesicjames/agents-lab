@@ -101,6 +101,8 @@ def summarize(results: list, cases: list[tuple[str, str, set[str], set[str]]], r
         ungrounded = Counter(x for r in rs for x in r["ungrounded"])
         print(f"runs with ungrounded IDs/links: {sum(bool(r['ungrounded']) for r in rs)}/{len(rs)}"
               + (f"  {dict(ungrounded)}" if ungrounded else ""))
+        sent_back = [r.get("regrounds", 0) for r in rs]  # the grounding check caught these before the report went out
+        print(f"runs sent back by the grounding check: {sum(map(bool, sent_back))}/{len(rs)} ({sum(sent_back)} resends)")
         print(f"avg searches {sum(r['searches'] for r in rs) / len(rs):.1f}, "
               f"avg tokens {sum(r['tokens'] for r in rs) / len(rs):,.0f}, "
               f"{sum(r['cached'] for r in rs) / max(1, sum(r['tokens'] for r in rs)):.0%} read from cache")
@@ -141,7 +143,7 @@ def usd(total: Counter, model: str) -> float | None:
 
 def score(alert: int, messages: list, report: str) -> dict:
     """One alert's result: `messages` is the triage conversation, `report` what a reader gets (triage + sweep)."""
-    from agent import grounding
+    from agent import GROUNDING_NOTE, grounding
 
     g = grounding(messages)
     return {
@@ -150,6 +152,7 @@ def score(alert: int, messages: list, report: str) -> dict:
         "ungrounded": g["unsourced_links"] | g["unretrieved_ids"],
         "flagged": other_activity_ips(report),
         "searches": sum(m.type == "tool" and m.name == "search_mitre_attack" for m in messages),
+        "regrounds": sum(m.type == "human" and m.text.startswith(GROUNDING_NOTE) for m in messages),
         "tokens": tokens(messages),
         "cached": cached(messages),
         "usage": usage(messages),
