@@ -911,6 +911,8 @@ The two failures were the same open question: **what is "the activity the alert 
   **Third Haiku run, after the runbook changes** (10 batches, 2026-12-18; runbook now says block the compromise source and rates a failed brute force HIGH): every check 10/10, 0/70 outside expected, every case flags 198.51.100.7 10/10, sweeps 3 incidents 10/10. Ungrounded **4/70** (T1190 ×3 in misleading-sqli, T1078 ×1 in ssh-bruteforce-failed). Usage: 1,028 input, 650,360 cache read, 167,431 cache write, 121,478 output; ≈ $0.09, 227 s. Over three Haiku runs: 0/210 outside expected, ungrounded 11/210 (≈ 5%). The runbook change didn't move anything this eval scores, which is expected: 05 doesn't recommend actions, and the eval doesn't score the sweep's severities.
 
   **Second Sonnet run, after the runbook changes** (10 batches, 2026-12-18): every check 10/10, 0/70 outside expected, every case flags 198.51.100.7 10/10, sweeps 3 incidents 10/10. Ungrounded **1/70** (T1110.003 in ssh-bruteforce-failed; the first Sonnet run had 0/70). web-probe cites T1595.003 10/10, as in the first Sonnet run. Usage: 630 input, 545,441 cache read, 112,191 cache write, 75,607 output; ≈ $1.09, 213 s. Over both Sonnet runs: 0/140 outside expected, 1/140 ungrounded, against Haiku's ≈ 5% at about 1/12 the cost.
+
+  **Fourth Haiku run** (5 batches, 2026-12-21, no code change): every check 5/5, 0/35 outside expected, every case flags 198.51.100.7 5/5, sweeps 3 incidents 5/5. Ungrounded **0/35**: the first Haiku run with no asides. web-probe cites T1595.002 4/5 and T1595.003 1/5. Usage: 536 input, 330,315 cache read, 90,066 cache write, 59,201 output; ≈ $0.044, 110 s. Over four Haiku runs: 0/245 outside expected, ungrounded 11/245 (≈ 4.5%). A zero from 35 samples fits that rate (≈ 20% chance of no asides at 4.5%), so this doesn't show the asides are gone.
 - **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
@@ -1141,6 +1143,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-21 | Fourth Haiku 5.5 run of the 05 eval, 5 batches (no code change): every check 5/5, 0/35 outside expected, 0/35 ungrounded, ≈ $0.044, 110 s. Over 245 Haiku runs: 0 mapping errors, asides ≈ 4.5% | A clean small sample is consistent with a low nonzero rate | `STUDY.md` | "Study: 05 eval rerun on Haiku" (see `git log`) |
 | 2026-12-21 | 04 eval rerun on Haiku 5.5, 5 runs × 4 cases (no code change): every check 5/5, same outcomes as Sonnet, ≈ $0.016, 28 s | Repeat run: 04's decisions are stable on Haiku too, at ~1/15 of Sonnet's cost | `STUDY.md` | "Study: 04 eval rerun on Haiku" (see `git log`) |
 | 2026-12-18 | 02 and 03 rerun on Haiku 5.5, 3 runs each, strict tools (no code change): both IPs blocked and reported done in all 6, HIGH, no tool errors, no leaked markup, ≈ $0.002–0.004 | Strict-mode watch on Haiku for the create_agent versions: clean | `STUDY.md` | "Study: 02 and 03 rerun on Haiku" (see `git log`) |
 | 2026-12-18 | 01 rerun on Sonnet 5.5 ×3 with strict tools + the markup check (no code change): never fired, 3 steps, one call, HIGH, all four runbook actions, ≈ $0.012–0.018 | The content check costs Sonnet nothing; it only fires on Haiku so far | `STUDY.md` | "Study: 01 rerun on Sonnet with the markup check" (see `git log`) |
@@ -1617,6 +1620,12 @@ Recovery cost two extra model calls each time, and it relied on the tool happeni
 <details><summary>Answer</summary>
 
 Strict mode constrains the *shape*: required fields present, right types, no extra keys. A string can hold anything, so leftover markup inside `verdict` is schema-valid, and Haiku now also sends a real `severity`, so nothing failed. The content check is code that knows what a verdict shouldn't contain. Raising in the tool reuses the loop's existing contract: the exception becomes an `is_error` `tool_result`, the model reads the message ("resend with plain text") and tries again. It costs a step per leak (5 of 11 Haiku calls in the test), and needs the step limit to leave room for it.
+</details>
+
+67. The fourth Haiku run of the 05 eval had 0/35 ungrounded reports, after earlier runs of 2/70, 5/70 and 4/70. Has the aside problem gone away? What would you need to say so?
+<details><summary>Answer</summary>
+
+No. At the pooled rate of ≈ 4.5%, the chance of 35 runs with no asides is 0.955^35 ≈ 0.20, so a clean run is an ordinary result. Nothing changed in the code either, so there is no reason to expect a new rate. To claim a lower rate you need a change that explains it and enough runs to tell the rates apart: with 0 events in n runs, the 95% upper bound is about 3/n, so showing the rate is under 1% takes about 300 clean runs.
 </details>
 
 ## 7. Ideas for the product version
