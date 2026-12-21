@@ -10,6 +10,7 @@ from langgraph.types import Command
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from agents_lab.usage import usage_lines
 from agents_lab.strict import StrictToolsMiddleware
+from agents_lab.report import Report
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 
 import asyncio
@@ -25,8 +26,8 @@ MAX_STEPS = 10
 
 SYSTEM = """You are a security analyst assistant. Investigate using the tools.
 Base every claim on tool output; cite log lines. If evidence is missing, say so.
-Finish by generating a json report that covers all findings and verdicts:
-{"verdict": ..., "severity": "LOW|MEDIUM|HIGH", "actions": [...]}"""
+Finish with the report: the verdict, the overall severity, and every action, marked done if a tool
+already did it in this run and to_do if a person still has to."""
 
 
 # ---------- Tools: plain Python functions ----------
@@ -46,6 +47,7 @@ def build_agent(mcp_tools):
         model=MODEL,
         tools=[block_ip, *mcp_tools],
         system_prompt=SYSTEM,
+        response_format=Report,  # final answer: a validated Report in result["structured_response"]
         middleware=[
             HumanInTheLoopMiddleware(interrupt_on={
                 "block_ip": {"allowed_decisions": ["approve", "edit", "reject"]},
@@ -109,6 +111,7 @@ async def main():
     #print(result.value["messages"][-1]["content"])
     for m in result.value["messages"]:
         m.pretty_print()
+    print(result.value["structured_response"].model_dump_json(indent=2))
     print(*usage_lines(usage.usage_metadata), sep="\n")
 
 if __name__ == "__main__":
