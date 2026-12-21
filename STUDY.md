@@ -913,6 +913,8 @@ The two failures were the same open question: **what is "the activity the alert 
   **Second Sonnet run, after the runbook changes** (10 batches, 2026-12-18): every check 10/10, 0/70 outside expected, every case flags 198.51.100.7 10/10, sweeps 3 incidents 10/10. Ungrounded **1/70** (T1110.003 in ssh-bruteforce-failed; the first Sonnet run had 0/70). web-probe cites T1595.003 10/10, as in the first Sonnet run. Usage: 630 input, 545,441 cache read, 112,191 cache write, 75,607 output; ≈ $1.09, 213 s. Over both Sonnet runs: 0/140 outside expected, 1/140 ungrounded, against Haiku's ≈ 5% at about 1/12 the cost.
 
   **Fourth Haiku run** (5 batches, 2026-12-21, no code change): every check 5/5, 0/35 outside expected, every case flags 198.51.100.7 5/5, sweeps 3 incidents 5/5. Ungrounded **0/35**: the first Haiku run with no asides. web-probe cites T1595.002 4/5 and T1595.003 1/5. Usage: 536 input, 330,315 cache read, 90,066 cache write, 59,201 output; ≈ $0.044, 110 s. Over four Haiku runs: 0/245 outside expected, ungrounded 11/245 (≈ 4.5%). A zero from 35 samples fits that rate (≈ 20% chance of no asides at 4.5%), so this doesn't show the asides are gone.
+
+  **Third Sonnet run** (5 batches, 2026-12-21, no code change): every check 5/5, 0/35 outside expected, 0/35 ungrounded, every case flags 198.51.100.7 5/5, sweeps 3 incidents 5/5. web-probe cites T1595.003 5/5 (once together with T1595.002), as in both earlier Sonnet runs; misleading-sqli cites T1595.002 4/5. Usage: 316 input, 262,383 cache read, 67,827 cache write, 37,400 output; ≈ $0.57, 111 s. Over three Sonnet runs: 0/175 outside expected, 1/175 ungrounded, against Haiku's 0/245 and 11/245 at about 1/13 the cost (≈ $0.044 vs ≈ $0.57 for the same 5 batches).
 - **Mapping and flagging are scored separately.** Before `must_flag`, "map nothing but flag the db01 compromise" was half invisible: the eval confirmed nothing was mapped, and the flag had to be checked by hand in the traces. The flag check is a string match on a section heading, so it depends on the agent keeping the heading "Other activity" that the prompt asks for. If you rename it in the prompt, rename it in `other_activity_ips()`.
 - **The expected set is where scope gets decided.** "Map only the activity the alert is about" is clear for some alerts and ambiguous for others (same host? same IP? same incident chain?). The eval makes that ambiguity visible as citations outside expected. Settle it with a sharper prompt rule *and* matching expected sets, never one without the other.
 - **Recall and precision need separate lines.** "All expected found" measures recall only, and stayed 10/10 for the web alert during the regression. "Citing outside expected" is the precision side. A nonzero count means either an off-alert mapping or a technique you should add to `EXPECTED`.
@@ -1143,6 +1145,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-21 | Third Sonnet 5.5 run of the 05 eval, 5 batches (no code change): every check 5/5, 0/35 outside expected, 0/35 ungrounded, ≈ $0.57, 111 s. Over 175 Sonnet runs: 0 mapping errors, 1 aside | Same 5-batch sample on both models: the quality gap is the asides rate (≈ 0.6% vs ≈ 4.5%), the cost gap ≈ 13× | `STUDY.md` | "Study: 05 eval rerun on Sonnet" (see `git log`) |
 | 2026-12-21 | Fourth Haiku 5.5 run of the 05 eval, 5 batches (no code change): every check 5/5, 0/35 outside expected, 0/35 ungrounded, ≈ $0.044, 110 s. Over 245 Haiku runs: 0 mapping errors, asides ≈ 4.5% | A clean small sample is consistent with a low nonzero rate | `STUDY.md` | "Study: 05 eval rerun on Haiku" (see `git log`) |
 | 2026-12-21 | 04 eval rerun on Haiku 5.5, 5 runs × 4 cases (no code change): every check 5/5, same outcomes as Sonnet, ≈ $0.016, 28 s | Repeat run: 04's decisions are stable on Haiku too, at ~1/15 of Sonnet's cost | `STUDY.md` | "Study: 04 eval rerun on Haiku" (see `git log`) |
 | 2026-12-18 | 02 and 03 rerun on Haiku 5.5, 3 runs each, strict tools (no code change): both IPs blocked and reported done in all 6, HIGH, no tool errors, no leaked markup, ≈ $0.002–0.004 | Strict-mode watch on Haiku for the create_agent versions: clean | `STUDY.md` | "Study: 02 and 03 rerun on Haiku" (see `git log`) |
@@ -1626,6 +1629,12 @@ Strict mode constrains the *shape*: required fields present, right types, no ext
 <details><summary>Answer</summary>
 
 No. At the pooled rate of ≈ 4.5%, the chance of 35 runs with no asides is 0.955^35 ≈ 0.20, so a clean run is an ordinary result. Nothing changed in the code either, so there is no reason to expect a new rate. To claim a lower rate you need a change that explains it and enough runs to tell the rates apart: with 0 events in n runs, the 95% upper bound is about 3/n, so showing the rate is under 1% takes about 300 clean runs.
+</details>
+
+68. On the same 5 batches, Sonnet cost ≈ $0.57 and Haiku ≈ $0.044, and both scored 35/35 on every check. Pooled over all runs, Sonnet has 1/175 ungrounded and Haiku 11/245. Which would you deploy, and what fact about the reports decides it?
+<details><summary>Answer</summary>
+
+Mapping is equal (0 outside expected on both), so the only quality difference is the asides: IDs named in prose without a search behind them, ≈ 0.6% vs ≈ 4.5% of reports. If a human reads each report and treats IDs in prose as hints, Haiku at about 1/13 the cost is the better trade. If anything downstream parses or trusts every ID in the report, choose Sonnet. Or keep Haiku and add a code check (like 01's `LEAKED_MARKUP`) that rejects reports naming IDs the search didn't return, so the model resends.
 </details>
 
 ## 7. Ideas for the product version
