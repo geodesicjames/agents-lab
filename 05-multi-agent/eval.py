@@ -161,9 +161,11 @@ def score(alert: int, messages: list, report: str) -> dict:
 
 async def one_batch(graph, run: int) -> list:
     """One pipeline run over every case: 1 sweep + a triage branch per alert, in parallel, as in production."""
+    from memory import Context  # here, not at the top: --selfcheck imports nothing heavy
     state = await graph.ainvoke(
         {"alerts": [alert for _, alert, *_ in CASES]},
         config={"tags": ["eval"], "metadata": {"run": run}, "max_concurrency": CONCURRENCY},  # caps parallel branches
+        context=Context(tenant=f"eval-{run}"),  # each batch starts with empty memory, so batches stay independent
     )
     triaged = sorted(state["triaged"], key=lambda t: t["index"])
     sweep_stats = {"sweep": run, "ips": {i.ip for i in state["incidents"]}, "incidents": len(state["incidents"]),
@@ -174,10 +176,11 @@ async def one_batch(graph, run: int) -> list:
 
 
 async def main(runs: int) -> None:
+    from langgraph.store.memory import InMemoryStore
     from pipeline import pipeline
 
     start = time.monotonic()
-    async with pipeline() as graph:
+    async with pipeline(InMemoryStore()) as graph:  # never Postgres: real past reports would leak into the scores
         print(f"{runs} batches of 1 sweep + {len(CASES)} alerts, {CONCURRENCY} branches at a time")
         results = []
         for r in range(runs):  # batches in sequence; parallelism is inside each graph run

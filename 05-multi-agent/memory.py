@@ -1,0 +1,122 @@
+"""Long-term memory for the triage pipeline: past incidents in a LangGraph store, looked up by IP.
+
+Checkpointer vs store: a checkpointer saves one thread's state step by step (Week 4: resume, time travel). A store
+holds data any thread or run can read: here, every finished triage report, so a later alert about the same IP
+can see what was concluded before.
+
+Layout: namespace (tenant, "incidents", ip with dashes) -> key incident id -> {"alert", "report", "techniques", "triaged_at"}.
+A report is stored once under each of the alert's own IPs (`alert_ips`), so a lookup is a namespace read, not a scan. The tenant comes
+from the run's context (`Context`), so the eval can give each batch its own empty memory.
+
+Self-check: uv run python 05-multi-agent/memory.py
+"""
+import os
+import re
+import uuid
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from langchain.tools import ToolRuntime, tool
+from langgraph.store.base import BaseStore
+
+IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+TECHNIQUES_LINE = re.compile(r"^\W*TECHNIQUES:.*$", re.MULTILINE)
+SHOWN = 3  # newest incidents per lookup
+
+
+@dataclass
+class Context:
+    """Run-scoped settings, passed as `graph.ainvoke(..., context=Context(...))`; nested agents inherit it."""
+    tenant: str = "default"
+
+
+def tenant_of(runtime) -> str:
+    """The run's tenant; a run started without a context (e.g. from Studio) uses the default."""
+    return runtime.context.tenant if runtime.context else Context.tenant
+
+
+def namespace(tenant: str, ip: str) -> tuple[str, ...]:
+    # labels can't contain "." (Postgres stores the namespace as "a.b.c"), so 198.51.100.7 becomes 198-51-100-7
+    return (tenant, "incidents", ip.replace(".", "-"))
+
+
+def alert_ips(alert: str, messages: list) -> list[str]:
+    """The alert's own IPs: those in the alert text plus those the agent looked up as the source.
+
+    Not every IP in the report: reports name other IPs to rule them out ("203.0.113.45 is out of scope"), and filing
+    the incident under those would show it in unrelated lookups. Falls back to the report's IPs if both are empty.
+    """
+    looked_up = {c["args"].get("ip", "") for m in messages for c in getattr(m, "tool_calls", None) or []
+                 if c["name"] == "search_past_incidents"}
+    ips = set(IPV4.findall(alert)) | {ip for ip in looked_up if IPV4.fullmatch(ip)}
+    return sorted(ips or set(IPV4.findall(messages[-1].text)))
+
+
+async def remember(store: BaseStore, tenant: str, alert: str, report: str, ips: list[str]) -> None:
+    """Save one triage report under each of the given IPs."""
+    lines = TECHNIQUES_LINE.findall(report)
+    value = {"alert": alert, "report": report, "techniques": lines[-1].strip() if lines else "TECHNIQUES: ?",
+             "triaged_at": datetime.now(UTC).isoformat(timespec="seconds")}
+    key = uuid.uuid4().hex  # same key in every IP's namespace: one incident, several index entries
+    for ip in ips:
+        await store.aput(namespace(tenant, ip), key, value)
+
+
+async def past_incidents(store: BaseStore, tenant: str, ip: str) -> str:
+    items = await store.asearch(namespace(tenant, ip), limit=100)
+    if not items:
+        return f"No past incidents mention {ip}."
+    items.sort(key=lambda i: i.value["triaged_at"], reverse=True)
+    shown = "\n\n".join(
+        f"Triaged {i.value['triaged_at']}. Alert: {i.value['alert']}\n{i.value['techniques']}\n"
+        f"Report excerpt: {i.value['report'][:500]}"
+        for i in items[:SHOWN])
+    return f"{len(items)} past incident(s) mention {ip}; newest {min(SHOWN, len(items))}:\n\n{shown}"
+
+
+@tool
+async def search_past_incidents(ip: str, runtime: ToolRuntime[Context]) -> str:
+    """Look up earlier triaged alerts that involved an IP address, newest first.
+
+    Call it once you know the alert's source IP, to see whether that IP was seen before and what was concluded.
+    Past reports are context, not evidence: confirm everything in today's logs, and search ATT&CK yourself
+    before naming a technique, even one a past report mapped.
+    """
+    if runtime.store is None:
+        return "Incident memory is not configured for this run."
+    return await past_incidents(runtime.store, tenant_of(runtime), ip)
+
+
+@asynccontextmanager
+async def postgres_store():
+    """The persistent store (Postgres 18, same database as the Week 4 checkpointer)."""
+    from langgraph.store.postgres.aio import AsyncPostgresStore
+    async with AsyncPostgresStore.from_conn_string(os.environ["POSTGRES_URI"]) as store:
+        await store.setup()  # creates/migrates the store tables; safe to run every time
+        yield store
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    from langgraph.store.memory import InMemoryStore
+
+    async def selfcheck():
+        from langchain_core.messages import AIMessage
+        store = InMemoryStore()
+        report = ("198.51.100.7 logged in as postgres on db01, then fetched x.sh; 203.0.113.45 is out of scope.\n"
+                  "TECHNIQUES: T1110.001, T1078")
+        lookup = AIMessage("", tool_calls=[{"name": "search_past_incidents", "args": {"ip": "198.51.100.7"}, "id": "1"}])
+        ips = alert_ips("SIEM alert: db01", [lookup, AIMessage(report)])
+        assert ips == ["198.51.100.7"], ips  # the ruled-out 203.0.113.45 is not indexed
+        assert alert_ips("C2 203.0.113.99 contacted db01", [AIMessage("not in logs")]) == ["203.0.113.99"]
+        assert alert_ips("SIEM alert: db01", [AIMessage(report)]) == ["198.51.100.7", "203.0.113.45"]  # fallback
+        await remember(store, "t1", "SIEM alert: db01", report, ips)
+        found = await past_incidents(store, "t1", "198.51.100.7")
+        assert found.startswith("1 past incident(s)") and "TECHNIQUES: T1110.001, T1078" in found, found
+        assert (await past_incidents(store, "t1", "203.0.113.45")).startswith("No past")
+        assert (await past_incidents(store, "t2", "198.51.100.7")).startswith("No past"), "tenants must not share"
+        print("ok")
+
+    asyncio.run(selfcheck())

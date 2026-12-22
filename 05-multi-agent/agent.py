@@ -40,6 +40,9 @@ Map only attacker activity. A legitimate action, such as an expected login or a 
 even when it succeeded and even just to describe it; if nothing malicious happened, use `TECHNIQUES: none`.
 Write a technique ID only if search_mitre_attack returned it in this investigation, including techniques you rule out;
 to rule out something you didn't search for, describe the behaviour in words, without an ID.
+History: once you know the alert's source IP, call search_past_incidents with it. If it was seen before, add one line
+`History: <date>: <what was concluded then>`. A past report is context, not evidence: the rules above still apply,
+so confirm today's activity in the logs and search ATT&CK yourself before naming any technique.
 End with one line listing only the technique IDs you mapped, e.g. `TECHNIQUES: T1110.001, T1105` (or `TECHNIQUES: none`)."""
 
 ALERTS = [
