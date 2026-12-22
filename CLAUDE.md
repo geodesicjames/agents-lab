@@ -36,8 +36,10 @@ concept to its official docs page. Prefer short excerpts with explanation over w
 uncertain or temporary with `> NOTE:`.
 
 ## Current focus
-Week 5: agentic RAG first: a retrieval tool the agent calls on demand. There is no existing RAG to reuse;
-the vector store is still to be chosen.
+Week 5 is built (2026-12-22): ATT&CK retrieval (fastembed + InMemoryVectorStore + BM25 hybrid) and an exact
+mitigations lookup, long-term memory of past incidents (LangGraph store, Postgres), supervisor and handoff variants
+(`TRIAGE=supervisor|handoffs`; the single agent stays the default), and a batch approval gate. `regress.py` reruns
+01–05 on one model. Next: Week 6 (Deep Agents), not started.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -46,7 +48,7 @@ the vector store is still to be chosen.
 - **Week 4 — LangGraph (done).** Typed-dict state, nodes, conditional edges, reducers, MemorySaver →
   Postgres checkpointer, threads, streaming. Build a triage graph that calls ops-mcp tools
   (classify → route to 3 branches → merge → respond). Debug in LangGraph Studio.
-- **current week - Week 5 — Agentic RAG, memory, multi-agent.** Retrieval as a tool the agent calls on
+- **Week 5 — Agentic RAG, memory, multi-agent (built).** Retrieval as a tool the agent calls on
   demand; short-term (checkpointer) vs long-term memory (LangGraph store); supervisor and handoff patterns;
   when not to go multi-agent. Interrupts and time travel were covered in Week 4. Build a supervisor with
   two subagents (researcher, writer), a retrieval tool over runbooks and past incidents, and an approval gate.
@@ -65,4 +67,7 @@ the vector store is still to be chosen.
 ## Layout
 - `03-MCP/` — ops-mcp server (`data/`: sample log, runbook, blocklist)
 - `04-langgraph/` — triage graph (`triage.py`), `history.py`, `fork.py`; `langgraph.json` at the root
-- `05-multi-agent/` — Week 5 (not created yet)
+- `05-multi-agent/` — Week 5: `pipeline.py` (batch graph: triage per alert ∥ sweep → merge → remember → approve → act),
+  `agent.py` (triage agent, grounding check), `attack.py`/`hybrid.py`/`tools.py` (ATT&CK retrieval, mitigations),
+  `memory.py` (store), `supervisor.py`, `handoffs.py`, `gate.py`, `correlate.py` (sweep), `eval.py`
+- `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
