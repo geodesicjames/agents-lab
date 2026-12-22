@@ -6,7 +6,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
 
 ## 1. Big picture
 
-- **What it does:** A security-alert triage assistant, built up one layer per week of the learning plan. The domain is fixed throughout: one sample auth/nginx log (`sample.log`), a small threat-intel file (`ip_intel.json`) and a three-rule SSH runbook (`runbook.md`). Week 1 investigates that log with a hand-written tool loop against the Anthropic SDK. Week 2 rebuilds it with LangChain's `create_agent` plus middleware (human approval, retries, summarization). Week 3 moves the log/IP tools into **ops-mcp**, a FastMCP server, and loads them into an agent over stdio via `langchain-mcp-adapters`. Week 4 replaces the free-form agent with an explicit **LangGraph triage graph**: classify the alert → investigate (fixed tool calls for SSH, a nested `create_agent` for web, nothing for benign) → assess against the runbook with structured output → validate the IPs in code → pause for human approval → block → report. State is checkpointed in Postgres, so threads can be inspected (`history.py`) and forked (`fork.py`). Week 5 (in progress) adds **agentic RAG**: MITRE ATT&CK techniques embedded locally into an in-memory vector store, searched with hybrid vector + BM25 retrieval, and exposed as a `search_mitre_attack` tool that a triage agent calls on demand. A separate **correlation sweep** agent reviews the whole log once per batch of alerts, and its incidents are merged into each report as "Other activity". The batch runs as a **LangGraph pipeline graph** (`pipeline.py`, Studio graph `soc_pipeline`): one triage branch per alert (`Send`) plus the sweep, in parallel, then a `merge` node, then a `remember` node that saves each triage report as **long-term memory** in a LangGraph store (Postgres), keyed by the alert's IP, so the next run's triage agent can call `search_past_incidents`. A multi-run **eval** (`eval.py`, 7 cases) runs that graph once per batch. With `TRIAGE=supervisor`, each triage branch runs a **supervisor** agent instead, with a researcher and a writer subagent wrapped as tools (`supervisor.py`). On the eval it costs 2.7× as much for no gain, so the single agent stays the default.
+- **What it does:** A security-alert triage assistant, built up one layer per week of the learning plan. The domain is fixed throughout: one sample auth/nginx log (`sample.log`), a small threat-intel file (`ip_intel.json`) and a three-rule SSH runbook (`runbook.md`). Week 1 investigates that log with a hand-written tool loop against the Anthropic SDK. Week 2 rebuilds it with LangChain's `create_agent` plus middleware (human approval, retries, summarization). Week 3 moves the log/IP tools into **ops-mcp**, a FastMCP server, and loads them into an agent over stdio via `langchain-mcp-adapters`. Week 4 replaces the free-form agent with an explicit **LangGraph triage graph**: classify the alert → investigate (fixed tool calls for SSH, a nested `create_agent` for web, nothing for benign) → assess against the runbook with structured output → validate the IPs in code → pause for human approval → block → report. State is checkpointed in Postgres, so threads can be inspected (`history.py`) and forked (`fork.py`). Week 5 (in progress) adds **agentic RAG**: MITRE ATT&CK techniques embedded locally into an in-memory vector store, searched with hybrid vector + BM25 retrieval, and exposed as a `search_mitre_attack` tool that a triage agent calls on demand. A separate **correlation sweep** agent reviews the whole log once per batch of alerts, and its incidents are merged into each report as "Other activity". The batch runs as a **LangGraph pipeline graph** (`pipeline.py`, Studio graph `soc_pipeline`): one triage branch per alert (`Send`) plus the sweep, in parallel, then a `merge` node, then a `remember` node that saves each triage report as **long-term memory** in a LangGraph store (Postgres), keyed by the alert's IP, so the next run's triage agent can call `search_past_incidents`. Last comes an **approval gate**: code proposes a block for every HIGH incident, one `interrupt` asks a human to approve or reject each IP, and an `act` node blocks the approved ones. A multi-run **eval** (`eval.py`, 7 cases) runs that graph once per batch. With `TRIAGE=supervisor`, each triage branch runs a **supervisor** agent instead, with a researcher and a writer subagent wrapped as tools (`supervisor.py`). On the eval it costs 2.7× as much for no gain, so the single agent stays the default.
 - **How to run it:** `uv run langgraph dev` (Studio), `npx @modelcontextprotocol/inspector` (MCP). Postgres checkpointer via `POSTGRES_URI`; tracing in LangSmith. Per component, from the repo root:
   - `uv run python 00-setup/check_env.py`: packages, keys, one traced model call
   - `uv run python 01-raw-loop/agent.py "question"` / `02-create-agent/agent.py` / `03-MCP/agent.py`
@@ -14,7 +14,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 04-langgraph/eval.py --runs 5`: multi-run eval of the triage graph (4 cases; approvals answered "reject", in-memory checkpointer). `--selfcheck` tests only the scoring; `MODEL=claude-sonnet-5-5` to compare models
   - `uv run python 04-langgraph/history.py <thread_id>` and `fork.py <thread_id> <step> <as_node> '<json>'`
   - `uv run python 05-multi-agent/attack.py`: builds or loads the ATT&CK index and checks retrieval quality. `tools.py` and `embeddings.py` self-test the same way. `agent.py --selfcheck` tests only the grounding check; plain `agent.py` still runs the demo, through the pipeline
-  - `uv run python 05-multi-agent/pipeline.py`: the two demo alerts through the pipeline graph (sweep + 2 triage branches in parallel → merge → remember), about 17 s. Run it twice: the second run's reports get a `History:` line from the first run's memory. `TRIAGE=supervisor` runs each triage through the supervisor instead (also for `eval.py` and `regress.py`). `memory.py` self-tests the store code (no model calls). Studio: graph `soc_pipeline`, input `{"alerts": ["<alert text>", ...]}`
+  - `uv run python 05-multi-agent/pipeline.py`: the two demo alerts through the pipeline graph (sweep + 2 triage branches in parallel → merge → remember → approval prompt → act), about 17 s plus your answers. The real blocklist already has both sample IPs, so to see the prompt run `BLOCKLIST=/tmp/bl.txt` with an empty file. Run it twice: the second run's reports get a `History:` line from the first run's memory. `TRIAGE=supervisor` runs each triage through the supervisor instead (also for `eval.py` and `regress.py`). `memory.py` self-tests the store code (no model calls). Studio: graph `soc_pipeline`, input `{"alerts": ["<alert text>", ...]}`
   - `uv run python 05-multi-agent/correlate.py`: self-test of the merge step (no model calls); the sweep itself runs inside the pipeline graph
   - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running N batches (one pipeline graph run each: 1 sweep + every case) and printing citation frequencies. `--selfcheck` tests only the scoring
 - **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock`: langchain 1.5.2, langchain-core 1.8.4, langgraph 1.2.24, langchain-anthropic 1.7.12, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.16.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-haiku-5-5` since 2026-12-17 (was `claude-sonnet-5-5`; see the Sonnet vs Haiku results in §3.8). Override per run with `MODEL=claude-sonnet-5-5 uv run ...`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
@@ -50,6 +50,8 @@ flowchart LR
     Corr[correlation sweep<br/>correlate.py, once per batch] -->|stdio| MCP
     RAG & Corr --> Merge[merge node<br/>with_other_activity]
     Merge --> Rem[remember node]
+    Rem --> Gate[approve node<br/>interrupt, per-IP decision] -->|approved| Act[act node<br/>block_ip]
+    Act --> BL
     Rem -->|aput| Store[(LangGraph store<br/>AsyncPostgresStore)]
     RAG --> Past[search_past_incidents tool] -->|asearch| Store
     RAG --> Search[search_mitre_attack tool]
@@ -73,9 +75,9 @@ flowchart LR
 | Content checks on tool input | Code checks what a schema can't (leaked markup in a string, an empty list) and raises, so the error result makes the model resend | `01-raw-loop/agent.py:80-99` | [Strict tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/strict-tool-use), [Anthropic tool use](https://docs.claude.com/en/docs/agents-and-tools/tool-use/implement-tool-use) |
 | Path sandboxing | `_safe()` resolves paths and refuses anything outside `data/` | `03-MCP/server.py:23-28` | — |
 | Tracing | `wrap_anthropic` / `@traceable` / env vars send every call to LangSmith | `01-raw-loop/agent.py:30-31,49`; `.env.example` | [LangSmith observability](https://docs.langchain.com/langsmith/observability-quickstart) |
-| `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:33`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
+| `init_chat_model` | Provider-agnostic chat model factory from a model string | `04-langgraph/triage.py:34`, `00-setup/check_env.py:36` | [Models](https://docs.langchain.com/oss/python/langchain/models) |
 | `@tool` | Turns a typed, docstringed function into a LangChain tool | `02-create-agent/agent.py:45-85` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
-| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:87-112`, `04-langgraph/triage.py:114-124`, `05-multi-agent/agent.py:93-96` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
+| `create_agent` | LangChain 1.x prebuilt agent: a LangGraph graph with model and tools nodes | `02-create-agent/agent.py:87-112`, `04-langgraph/triage.py:101-111`, `05-multi-agent/agent.py:93-96` | [Agents](https://docs.langchain.com/oss/python/langchain/agents) |
 | Middleware | Hooks around the model and tool calls inside `create_agent` | `02-create-agent/agent.py:92-110` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | `after_model` hook + `jump_to` | A middleware hook that runs after each model call and can send the agent back (`jump_to: "model"`) with a message appended; declared with `@hook_config(can_jump_to=[...])`. Used as an output gate: check the final answer in code, ask for a rewrite | `05-multi-agent/agent.py:67-90` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | HumanInTheLoopMiddleware | Interrupts before chosen tool calls; resume with approve/edit/reject decisions | `02-create-agent/agent.py:93-96,120-132` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) |
@@ -83,40 +85,41 @@ flowchart LR
 | SummarizationMiddleware | Compresses old messages once a message/token threshold is hit | `02-create-agent/agent.py:102-106` | [Short-term memory](https://docs.langchain.com/oss/python/langchain/short-term-memory) |
 | MCP server | Process that exposes tools/resources/prompts over the Model Context Protocol | `03-MCP/server.py` | [MCP architecture](https://modelcontextprotocol.io/docs/learn/architecture), [FastMCP](https://gofastmcp.com) |
 | MCP resource | Read-only data addressed by URI (`docs://runbook`), not a callable action | `03-MCP/server.py:18-21` | [MCP resources](https://modelcontextprotocol.io/docs/learn/server-concepts) |
-| stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:329-335` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
-| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:75-83`, `04-langgraph/triage.py:382-393` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
-| `StateGraph` + TypedDict state | Graph whose nodes read the shared state and return partial updates | `04-langgraph/triage.py:67-77,297-327` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) |
-| Reducers | `Annotated[list, operator.add]` merges updates by appending instead of replacing | `04-langgraph/triage.py:70,73` | [Graph API: reducers](https://docs.langchain.com/oss/python/langgraph/graph-api#reducers) |
-| Conditional edges | A function of the state picks the next node | `04-langgraph/triage.py:309-314,255-259,323` | [Graph API: edges](https://docs.langchain.com/oss/python/langgraph/graph-api#conditional-edges) |
-| `Command` (goto + update) | A node returns its state update and the next node together | `04-langgraph/triage.py:152-165` | [Graph API: Command](https://docs.langchain.com/oss/python/langgraph/graph-api#command) |
-| Structured output | `with_structured_output(PydanticModel)` makes the model return validated fields | `04-langgraph/triage.py:43-55` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
-| Deterministic guardrail node | Plain code checks LLM output (valid IP, seen in evidence, not internal) | `04-langgraph/triage.py:129-151` | — |
-| Agent as a node (subgraph) | A `create_agent` graph invoked inside a node; it shows up as a subgraph in streams | `04-langgraph/triage.py:199-201` | [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
-| `interrupt()` | Pauses the graph inside a node; `Command(resume=...)` restarts that node with the value | `04-langgraph/triage.py:155-160,405` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
-| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:111`, `04-langgraph/triage.py:387-393` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
-| Threads | `config={"configurable": {"thread_id": ...}}` selects which saved conversation/run to continue | `04-langgraph/triage.py:396-399` | [Persistence: threads](https://docs.langchain.com/oss/python/langgraph/persistence#threads) |
-| Idempotent side effects | `block_ip` does nothing if the IP is already listed, because nodes re-run on resume/fork | `04-langgraph/triage.py:80-92` | [Durable execution](https://docs.langchain.com/oss/python/langgraph/durable-execution) |
-| Streaming modes | `updates`, `custom` (`get_stream_writer`), `messages` (tokens), `subgraphs=True` | `04-langgraph/triage.py:183-192,345-380` | [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming) |
+| stdio transport | Client spawns the server as a subprocess and talks JSON-RPC over stdin/stdout | `03-MCP/server.py:71-72`, `04-langgraph/triage.py:316-322` | [MCP transports](https://modelcontextprotocol.io/docs/learn/architecture) |
+| `MultiServerMCPClient` / `load_mcp_tools` | Convert MCP tools into LangChain tools; `.session()` keeps one server process open | `03-MCP/agent.py:75-83`, `04-langgraph/triage.py:369-380` | [MCP in LangChain](https://docs.langchain.com/oss/python/langchain/mcp) |
+| `StateGraph` + TypedDict state | Graph whose nodes read the shared state and return partial updates | `04-langgraph/triage.py:68-78,297-327` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) |
+| Reducers | `Annotated[list, operator.add]` merges updates by appending instead of replacing | `04-langgraph/triage.py:71,73` | [Graph API: reducers](https://docs.langchain.com/oss/python/langgraph/graph-api#reducers) |
+| Conditional edges | A function of the state picks the next node | `04-langgraph/triage.py:296-301,255-259,323` | [Graph API: edges](https://docs.langchain.com/oss/python/langgraph/graph-api#conditional-edges) |
+| `Command` (goto + update) | A node returns its state update and the next node together | `04-langgraph/triage.py:139-152` | [Graph API: Command](https://docs.langchain.com/oss/python/langgraph/graph-api#command) |
+| Structured output | `with_structured_output(PydanticModel)` makes the model return validated fields | `04-langgraph/triage.py:44-56` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
+| Deterministic guardrail node | Plain code checks LLM output (valid IP, seen in evidence, not internal) | `04-langgraph/triage.py:116-138` | — |
+| Agent as a node (subgraph) | A `create_agent` graph invoked inside a node; it shows up as a subgraph in streams | `04-langgraph/triage.py:186-188` | [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
+| `interrupt()` | Pauses the graph inside a node; `Command(resume=...)` restarts that node with the value | `04-langgraph/triage.py:142-147,405` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Checkpointer | Saves state after every step, keyed by `thread_id` (InMemorySaver → AsyncPostgresSaver) | `02-create-agent/agent.py:111`, `04-langgraph/triage.py:374-380` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Threads | `config={"configurable": {"thread_id": ...}}` selects which saved conversation/run to continue | `04-langgraph/triage.py:383-386` | [Persistence: threads](https://docs.langchain.com/oss/python/langgraph/persistence#threads) |
+| Idempotent side effects | `block_ip` does nothing if the IP is already listed, because nodes re-run on resume/fork | `src/agents_lab/blocklist.py:14-22` (04 `act`, 05 `gate.act`) | [Durable execution](https://docs.langchain.com/oss/python/langgraph/durable-execution) |
+| Streaming modes | `updates`, `custom` (`get_stream_writer`), `messages` (tokens), `subgraphs=True` | `04-langgraph/triage.py:170-179,345-380` | [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming) |
 | State history | `aget_state_history` lists every checkpoint of a thread, newest first | `04-langgraph/history.py:25-37` | [Time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel) |
 | Time travel / fork | `aupdate_state(old_config, values, as_node=...)` makes a branch; `ainvoke(None, cfg)` continues it | `04-langgraph/fork.py:28-40` | [Time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel) |
-| `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:338-343` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
+| `langgraph.json` + Studio | Registers graphs for `langgraph dev`; the server supplies its own checkpointer | `langgraph.json`, `04-langgraph/triage.py:325-330` | [Studio](https://docs.langchain.com/langsmith/studio), [CLI config](https://docs.langchain.com/langsmith/cli) |
 | Embeddings | Text → vector; queries and documents can be embedded differently | `05-multi-agent/embeddings.py:9-21` | [Embeddings](https://docs.langchain.com/oss/python/integrations/text_embedding), [FastEmbed](https://qdrant.github.io/fastembed/) |
 | Vector store | Stores (vector, Document) pairs; similarity search with scores | `05-multi-agent/attack.py:61-67` | [Vector stores](https://docs.langchain.com/oss/python/integrations/vectorstores) |
 | Agentic RAG | Retrieval exposed as a tool; the agent decides when and what to search | `05-multi-agent/tools.py:10-43`, `05-multi-agent/agent.py:93-96` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
 | BM25 | Keyword ranking: term frequency × rarity (IDF), normalized for document length | `05-multi-agent/hybrid.py:24-43` | [Okapi BM25](https://en.wikipedia.org/wiki/Okapi_BM25) |
 | Hybrid search + RRF | Fuse vector and keyword *rankings* with Σ 1/(60 + rank); no score calibration needed | `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval), [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) |
-| Correlation step | 05: a separate agent sweeps the whole log once per batch; code merges its incidents into every report. 04: one structured call lists the out-of-scope incidents in this alert's findings | `05-multi-agent/correlate.py`, `05-multi-agent/pipeline.py:60-66`, `04-langgraph/triage.py:228-253` | [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
+| Correlation step | 05: a separate agent sweeps the whole log once per batch; code merges its incidents into every report. 04: one structured call lists the out-of-scope incidents in this alert's findings | `05-multi-agent/correlate.py`, `05-multi-agent/pipeline.py:60-66`, `04-langgraph/triage.py:215-240` | [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
 | `Send` fan-out (map-reduce) | A routing function returns `Send(node, payload)` objects: one task per item, each with its own input instead of the graph state | `05-multi-agent/pipeline.py:51-53` | [Graph API: Send](https://docs.langchain.com/oss/python/langgraph/graph-api#send) |
-| Supersteps / parallel join | Nodes started in the same step run concurrently; an edge from each into `merge` makes it run once, after all of them. `add_edge([a, b], c)` is an explicit join that waits for both even if the branches take different numbers of steps | `05-multi-agent/pipeline.py:73-77`, `04-langgraph/triage.py:316-319` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api), [Pregel](https://docs.langchain.com/oss/python/langgraph/pregel) |
-| `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:70-71` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
-| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:166` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
+| Supersteps / parallel join | Nodes started in the same step run concurrently; an edge from each into `merge` makes it run once, after all of them. `add_edge([a, b], c)` is an explicit join that waits for both even if the branches take different numbers of steps | `05-multi-agent/pipeline.py:73-77`, `04-langgraph/triage.py:303-306` | [Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api), [Pregel](https://docs.langchain.com/oss/python/langgraph/pregel) |
+| `RetryPolicy` | Per-node automatic retries with backoff, so a transient error doesn't fail the whole run | `05-multi-agent/pipeline.py:99-100` | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api#retry-policies) |
+| `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:174` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
-| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:93-96`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:237-240`, `02-create-agent/agent.py:108`, `03-MCP/agent.py:67`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:117-134` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:93-96`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:237-240`, `02-create-agent/agent.py:108`, `03-MCP/agent.py:67`, `04-langgraph/triage.py:109`, `05-multi-agent/eval.py:117-134` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Regression pass over agents | One command runs every component on one model, checks real effects (blocklist lines) and eval ratios, exits non-zero on failure | `regress.py:32-81`, `:98-141` | [LangSmith evaluation](https://docs.langchain.com/langsmith/evaluation) |
-| Long-term memory (LangGraph store) | Documents any thread or run can read, under a namespace tuple + key; nodes use `runtime.store`, tools use `ToolRuntime.store`. Short-term memory is the checkpointer | `05-multi-agent/memory.py:39-88`, `05-multi-agent/pipeline.py:75-97` | [Long-term memory](https://docs.langchain.com/oss/python/langchain/long-term-memory), [Persistence: memory store](https://docs.langchain.com/oss/python/langgraph/persistence) |
-| Run context (`context_schema`) | Run-scoped settings passed with `ainvoke(..., context=...)`, read as `runtime.context`; nested agents inherit it. Here: the memory tenant | `05-multi-agent/memory.py:28-36`, `05-multi-agent/eval.py:168` | [Runtime](https://docs.langchain.com/oss/python/langchain/runtime) |
+| Long-term memory (LangGraph store) | Documents any thread or run can read, under a namespace tuple + key; nodes use `runtime.store`, tools use `ToolRuntime.store`. Short-term memory is the checkpointer | `05-multi-agent/memory.py:42-91`, `05-multi-agent/pipeline.py:88-114` | [Long-term memory](https://docs.langchain.com/oss/python/langchain/long-term-memory), [Persistence: memory store](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Run context (`context_schema`) | Run-scoped settings passed with `ainvoke(..., context=...)`, read as `runtime.context`; nested agents inherit it. Here: the memory tenant | `05-multi-agent/memory.py:30-39`, `05-multi-agent/eval.py:177` | [Runtime](https://docs.langchain.com/oss/python/langchain/runtime) |
 | Subagents as tools (supervisor) | A supervisor `create_agent` whose tools each invoke a subagent `create_agent` and return its final message; each subagent runs in its own context | `05-multi-agent/supervisor.py:62-105` | [Subagents](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents), [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
 | Tool returning `Command(update=...)` | A tool updates graph state (extra keys + its `ToolMessage`) instead of returning a string; `return_direct=True` ends the agent loop after that tool | `05-multi-agent/supervisor.py:68-102` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
+| Batch approval gate | One `interrupt()` after the batch with every proposal; resume with `Command(resume={item: decision})`, validated and failing closed; side effects in a separate node after it | `05-multi-agent/gate.py:41-67`, `05-multi-agent/pipeline.py:103-114`, `:143-160` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]`; a raw schema becomes a provider-native format or a final tool call, picked from the model profile | `05-multi-agent/correlate.py:22-37`, `src/agents_lab/report.py:11-20`, `02-create-agent/agent.py:91`, `03-MCP/agent.py:50` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -309,7 +312,7 @@ flowchart TD
 
 **Key code.**
 
-State, `04-langgraph/triage.py:67-77`:
+State, `04-langgraph/triage.py:68-78`:
 ```python
 class Alerts(TypedDict):
     alert: str
@@ -322,7 +325,7 @@ class Alerts(TypedDict):
 ```
 Nodes return only the keys they change, e.g. `{"alert_type": "ssh"}`. A key with a reducer is merged (`old + new`); a key without one is overwritten. That's why `check_ips` can *replace* `ips_to_block` with the filtered list, while `approve` and `act` both *add* to `actions`.
 
-Structured output, `:43-55`:
+Structured output, `:44-56`:
 ```python
 class Assessment(BaseModel):
     severity: Literal["LOW", "MEDIUM", "HIGH"]
@@ -333,26 +336,26 @@ assessor = model.with_structured_output(Assessment, method="json_schema")
 `Literal` types become enums in the JSON schema, so the router can rely on exact strings.
 
 Three kinds of investigation node:
-- `ssh_investigate` (`:182-197`) is **deterministic**: it calls MCP tools directly in a fixed order, `await by_name[name].ainvoke(args)`, with no LLM. Use this when you already know the steps.
-- `web_investigate` (`:199-201`) runs a **nested agent** (`build_web_agent`, `:114-124`) restricted to three tools. Use this when the steps depend on what turns up.
-- `benign` (`:126-127`) is a stub that adds one finding.
+- `ssh_investigate` (`:169-184`) is **deterministic**: it calls MCP tools directly in a fixed order, `await by_name[name].ainvoke(args)`, with no LLM. Use this when you already know the steps.
+- `web_investigate` (`:186-188`) runs a **nested agent** (`build_web_agent`, `:101-111`) restricted to three tools. Use this when the steps depend on what turns up.
+- `benign` (`:113-114`) is a stub that adds one finding.
 
-Guardrail, `check_ips` (`:129-151`): drops any IP the assessor proposed that isn't a valid address, **doesn't appear in the findings text**, is in RFC 1918 space, or isn't IPv4. The LLM proposes; code decides what's allowed.
+Guardrail, `check_ips` (`:116-138`): drops any IP the assessor proposed that isn't a valid address, **doesn't appear in the findings text**, is in RFC 1918 space, or isn't IPv4. The LLM proposes; code decides what's allowed.
 
-Correlation, `correlate` (`:228-253`), runs **in parallel with `assess`** and joins before `check_ips`:
+Correlation, `correlate` (`:215-240`), runs **in parallel with `assess`** and joins before `check_ips`:
 ```python
-for investigator in ("ssh_investigate", "web_investigate", "benign"):     # :316-319
+for investigator in ("ssh_investigate", "web_investigate", "benign"):     # :303-306
     builder.add_edge(investigator, "assess")
     builder.add_edge(investigator, "correlate")
 builder.add_edge(["assess", "correlate"], "check_ips")   # join: runs once, after both
 ```
-- `assess` judges only the alert's own indicators (the scope rule below). `correlate` is the other half of that rule: one structured-output call (`Correlation`, a list of `Incident`, `:57-65`) that lists the suspicious activity *in the findings* that is **not** the alert's own, with a runbook severity.
-- Its output is `other_incidents: list[str]` (`:78`), shown in the report under "Other incidents (outside this alert; not actioned, raise a separate alert)". It never feeds `ips_to_block`: blocking stays tied to the alert and its approval.
+- `assess` judges only the alert's own indicators (the scope rule below). `correlate` is the other half of that rule: one structured-output call (`Correlation`, a list of `Incident`, `:58-66`) that lists the suspicious activity *in the findings* that is **not** the alert's own, with a runbook severity.
+- Its output is `other_incidents: list[str]` (`:79`), shown in the report under "Other incidents (outside this alert; not actioned, raise a separate alert)". It never feeds `ips_to_block`: blocking stays tied to the alert and its approval.
 - The **list form** `add_edge([a, b], c)` is a join edge: `c` runs once, after *both* have run. Today two plain edges would behave the same, because `assess` and `correlate` are single nodes started in the same superstep, and edges arriving in one step trigger `c` once (that's how 05's `merge` works). The join is what stays correct if one branch grows a second node: with plain edges, `check_ips` would then run as soon as the shorter branch finished, and again after the longer one. The order the two finish in varies run to run.
 - `benign` returns `[]` without a model call: nothing was investigated, so there are no findings to correlate.
 - Results, Haiku, 3 runs × 3 alerts (2026-12-17): the SSH alert still blocks only 198.51.100.7, and lists `[LOW] 203.0.113.45 … 4 failed SSH logins, malicious reputation, block per runbook` under Other incidents 3/3; web and benign: "None found" 3/3, severities unchanged (HIGH / LOW / LOW). Sonnet 5.5, same 3 × 3: identical outcomes (routing ssh/web/benign 3/3, SSH HIGH + block 198.51.100.7 only, 203.0.113.45 as `[LOW] … on unknown` 3/3, web/benign LOW with "None found"). Sonnet's web agent grepped only the alert's IP and paths, never the whole log, so these runs didn't exercise the scope rule's hard case.
 
-Approval with `interrupt` + `Command`, `:152-165`:
+Approval with `interrupt` + `Command`, `:139-152`:
 ```python
 def approve(state) -> Command[Literal["act", "report"]]:
     answer = interrupt({"question": ..., "ips": ips, "reason": ..., "options": ["approve", "reject"]})
@@ -362,17 +365,17 @@ def approve(state) -> Command[Literal["act", "report"]]:
 ```
 The `Command[Literal[...]]` return annotation is how LangGraph (and Studio's drawing) knows which edges this node can take: there's no `add_edge` from `approve`. Anything other than an exact `"approve"` counts as a rejection, so it **fails closed**.
 
-Wiring, `:297-327`: `add_node`, `add_edge(START, "classify")`, `add_conditional_edges("classify", lambda s: s["alert_type"], {...})`, the fan-out to `assess` + `correlate` and the join into `check_ips`, `add_conditional_edges("check_ips", pick_next)`, `compile(checkpointer=...)`.
+Wiring, `:284-314`: `add_node`, `add_edge(START, "classify")`, `add_conditional_edges("classify", lambda s: s["alert_type"], {...})`, the fan-out to `assess` + `correlate` and the join into `check_ips`, `add_conditional_edges("check_ips", pick_next)`, `compile(checkpointer=...)`.
 
-Running it, `main()` `:382-407`: one MCP session and one `AsyncPostgresSaver` stay open for the whole run. Each alert gets its own `thread_id` (`<run_id>-<index>`). If `stream_run` reports an interrupt, the script asks you and resumes with `Command(resume=answer)` on the same config. At the end it reads the report from `graph.aget_state(config)`.
+Running it, `main()` `:369-394`: one MCP session and one `AsyncPostgresSaver` stay open for the whole run. Each alert gets its own `thread_id` (`<run_id>-<index>`). If `stream_run` reports an interrupt, the script asks you and resumes with `Command(resume=answer)` on the same config. At the end it reads the report from `graph.aget_state(config)`.
 
-Streaming, `stream_run` `:345-380`: `stream_mode=["updates","custom","messages"], subgraphs=True` yields `(namespace, mode, chunk)`.
+Streaming, `stream_run` `:332-367`: `stream_mode=["updates","custom","messages"], subgraphs=True` yields `(namespace, mode, chunk)`.
 - `ns == ()` is the outer graph; a non-empty `ns` is the web agent inside `web_investigate`.
 - `custom` carries the progress strings written by `get_stream_writer()` in `ssh_investigate`.
 - `messages` carries LLM tokens. Only the inner agent's prose is printed, because the outer tokens are structured-output JSON.
 - An interrupt arrives as an `__interrupt__` update.
 
-Studio, `langgraph.json` + `studio_graph` (`:338-343`):
+Studio, `langgraph.json` + `studio_graph` (`:325-330`):
 ```json
 {"dependencies": ["."], "graphs": {"triage": "./04-langgraph/triage.py:studio_graph"}, "env": ".env"}
 ```
@@ -391,14 +394,14 @@ Studio, `langgraph.json` + `studio_graph` (`:338-343`):
 
 **Gotchas.**
 - **On resume, a node that called `interrupt()` runs again from its first line.** Anything in `approve` before `interrupt()` runs twice. Keep side effects after the interrupt, or in a separate node (`act`).
-- `act` can re-run (replays, forks, retries), so `block_ip` (`:80-92`) is **idempotent**.
+- `act` can re-run (replays, forks, retries), so `block_ip` is **idempotent**. It lives in `src/agents_lab/blocklist.py:14-22` since 2026-12-22, shared with 05's approval gate.
 - `await saver.setup()` creates the checkpoint tables. It's safe to run every time.
-- The MCP adapter returns content blocks, hence `result[0]["text"]` in `call()` (`:178-180`).
+- The MCP adapter returns content blocks, hence `result[0]["text"]` in `call()` (`:165-167`).
 - `state.get("block_reasons", {})` covers threads checkpointed before that key was added. Changing the state schema affects threads that are already saved.
 - `assess` reads `runbook.md` straight from disk rather than through the `docs://runbook` MCP resource.
-- **Classify by intent, not protocol.** On Haiku, `classify` labelled the routine deploy login `ssh` 5/5 (Sonnet: `benign` 5/5), so it ran the full SSH investigation and came back HIGH. The `benign` line (`:106-108`) now says expected or authorized activity is benign *whatever the protocol*, and to decide by sign of attack, not by whether the alert mentions SSH or HTTP. After the change, Haiku gives ssh 5/5, web 5/5, benign 5/5 on the three sample alerts. The example in the prompt is close to the benign test alert, so this probe can't show the rule generalizes.
+- **Classify by intent, not protocol.** On Haiku, `classify` labelled the routine deploy login `ssh` 5/5 (Sonnet: `benign` 5/5), so it ran the full SSH investigation and came back HIGH. The `benign` line (`:93-95`) now says expected or authorized activity is benign *whatever the protocol*, and to decide by sign of attack, not by whether the alert mentions SSH or HTTP. After the change, Haiku gives ssh 5/5, web 5/5, benign 5/5 on the three sample alerts. The example in the prompt is close to the benign test alert, so this probe can't show the rule generalizes.
 - **The runbook is a prompt too.** It said "compromise: isolate host, rotate credentials" and never "block", so Haiku proposed blocking only the brute-force IP. The line now ends "block the source IP at firewall". It's shared by 03, 04 and 05 through `03-MCP/data/`. 05 doesn't recommend responses, so only 03's and 04's actions change.
-- **`assess` needs a scope rule.** In 1 of 3 Haiku runs, the web agent grepped the whole log (`'.'`) and listed the SSH incidents as out-of-scope "other activity". `assess` applied the runbook to *all* findings and rated the web alert HIGH with blocks for both SSH IPs. The fix (`:210-212`) is the Week 5 indicator rule again: judge only activity tied to the alert's own IP, account, host or event, plus the steps that led to or followed from it; other findings don't change severity and aren't blocked. Results, 5 runs × 3 alerts on Haiku: SSH HIGH + block 198.51.100.7 5/5, web LOW 5/5, benign LOW 5/5. In one run the web agent read the whole log (`'.*'`, both SSH IPs in its findings) and `assess` still said LOW, so the rule held on the case it was written for.
+- **`assess` needs a scope rule.** In 1 of 3 Haiku runs, the web agent grepped the whole log (`'.'`) and listed the SSH incidents as out-of-scope "other activity". `assess` applied the runbook to *all* findings and rated the web alert HIGH with blocks for both SSH IPs. The fix (`:197-199`) is the Week 5 indicator rule again: judge only activity tied to the alert's own IP, account, host or event, plus the steps that led to or followed from it; other findings don't change severity and aren't blocked. Results, 5 runs × 3 alerts on Haiku: SSH HIGH + block 198.51.100.7 5/5, web LOW 5/5, benign LOW 5/5. In one run the web agent read the whole log (`'.*'`, both SSH IPs in its findings) and `assess` still said LOW, so the rule held on the case it was written for.
   - **Consequence:** the SSH alert (postgres on db01, "the same source") now blocks only 198.51.100.7. The 203.0.113.45 brute force is a separate incident: it gets no action from this alert. Since 2026-12-17 `correlate` lists it under "Other incidents" (above), so it's flagged rather than lost in the findings.
 - **`correlate` reports `host: unknown`** for 203.0.113.45: `lookup_failed_attempts_by_ip` returns only IP and count, so the host isn't in the findings. It rates it LOW (the runbook says "block" but gives no severity for a failed brute force); 05's sweep, which reads the log itself, said MEDIUM on web01.
   > NOTE: 3 runs only, Haiku only, no eval for 04. `correlate` is an LLM call, so it can also list the alert's own activity as "other"; not seen in these runs.
@@ -489,6 +492,8 @@ result = await graph.ainvoke(None, config=fork_config) # None = continue from th
 - The figure is an estimate from token counts, not the bill. For the real spend, use the Console's usage page or the Usage and Cost API.
 - 04's eval prints its usage through `usage_lines()` too. 05's eval keeps its own `usage()` total (uncached input, cache read, cache write, output, summed from messages) and passes it to `cost_split()` in `usd()` (`05-multi-agent/eval.py:137-141`); its writes count as 5-minute, the caching middleware's default.
 
+**`blocklist.py`: the firewall list.** `block_ip(ip, reason, path)` and `blocked(path)` (`src/agents_lab/blocklist.py:10-22`), moved out of 04's `triage.py` on 2026-12-22 when 05's approval gate needed the same thing. `block_ip` is idempotent: an IP already listed is a no-op, because graph nodes can re-run. The path is a parameter, so 05's eval can point it at a temp file. 02 and 03 still have their own `block_ip` tools (02 writes its own data dir) and weren't changed.
+
 **`report.py`: the 02/03 final report schema.** `Report` (`src/agents_lab/report.py:11-20`): `verdict: str`, `severity: Literal["LOW","MEDIUM","HIGH"]`, `actions: list[Action]` with `min_length=1`; each `Action` is `action: str` + `status: Literal["done","to_do"]`. The field descriptions are the instructions the model sees ("done: a tool already did it in this run"), so the prompt stays short. `uv run python src/agents_lab/report.py` checks that an empty list, an unknown severity and an unknown status are rejected. Shared for the same reason as the price table: two copies of a schema drift.
 
 **`strict.py`: strict tool use for `create_agent`.** `StrictToolsMiddleware` (`src/agents_lab/strict.py:5-21`) adds `strict=True` to `request.model_settings` in both `wrap_model_call` and `awrap_model_call` (02 is sync, 03 async). `create_agent` passes `model_settings` into `bind_tools`, and `ChatAnthropic.bind_tools(strict=True)` marks each tool strict and adds `additionalProperties: false`. A spy on `bind_tools` in a 02 run saw `strict=True` on all 4 model calls.
@@ -499,7 +504,7 @@ result = await graph.ainvoke(None, config=fork_config) # None = continue from th
 
 ### 3.8 Week 5: agentic RAG, memory, supervisor (`05-multi-agent/`)
 
-**Purpose.** Step 1 of Week 5: a retrieval tool over MITRE ATT&CK that an agent calls **on demand**, and a check that the agent's citations really come from retrieval. Long-term memory over past incidents was added later (see "Long-term memory" below). The supervisor with researcher/writer subagents came after that (see "Supervisor" below). Not built yet: retrieval over runbooks, approval gate.
+**Purpose.** Step 1 of Week 5: a retrieval tool over MITRE ATT&CK that an agent calls **on demand**, and a check that the agent's citations really come from retrieval. Long-term memory over past incidents was added later (see "Long-term memory" below). The supervisor with researcher/writer subagents came after that (see "Supervisor" below). The approval gate came last (see "Approval gate" below). Not built yet: retrieval over runbooks.
 
 **Key code.**
 
@@ -666,33 +671,33 @@ flowchart LR
 
 **Key code.**
 ```python
-class TriageInput(TypedDict):              # :37-39  what one Send carries
+class TriageInput(TypedDict):              # :46-48  what one Send carries
     index: int; alert: str
-class BatchState(TypedDict):               # :46-51
+class BatchState(TypedDict):               # :55-63
     alerts: list[str]
     triaged: Annotated[list[Triaged], operator.add]   # each branch appends; no lost updates
     incidents: list[Incident]; sweep_messages: list; reports: list[str]
 
-def fan_out(state):                        # :58-60
+def fan_out(state):                        # :71-73
     return ["sweep", *(Send("triage", {"index": i, "alert": a}) for i, a in enumerate(state["alerts"]))]
 
-async def triage(item: TriageInput):       # :62-65  gets its Send payload, not BatchState
+async def triage(item: TriageInput):       # :75-78  gets its Send payload, not BatchState
     result = await agent.ainvoke({"messages": [...item["alert"]]}, config={"metadata": {"alert": item["index"]}})
     return {"triaged": [{**item, "messages": result["messages"]}]}
 
-def merge(state):                          # :71-73
+def merge(state):                          # :84-86
     ordered = sorted(state["triaged"], key=lambda t: t["index"])   # branches finish in any order
     return {"reports": [with_other_activity(t["messages"][-1].text, state["incidents"]) for t in ordered]}
 
-builder.add_node("triage", triage, retry_policy=RetryPolicy(max_attempts=3))   # :86-89
-builder.add_conditional_edges(START, fan_out, ["triage", "sweep"])              # :90
-builder.add_edge("triage", "merge"); builder.add_edge("sweep", "merge")          # :92-95, then merge → remember → END
+builder.add_node("triage", triage, retry_policy=RetryPolicy(max_attempts=3))   # :99-104
+builder.add_conditional_edges(START, fan_out, ["triage", "sweep"])              # :105
+builder.add_edge("triage", "merge"); builder.add_edge("sweep", "merge")          # :107-111, then merge → remember → approve → (act) → END
 ```
 - **`Send` is map-reduce.** A conditional edge function normally returns node names. Returning `Send("triage", payload)` objects instead starts one `triage` task per alert, and each task gets **its payload as its input**, not the shared state. You can mix plain names and `Send`s in one list: `"sweep"` gets the normal state, and the triage branches get one alert each.
 - **The reducer is what makes parallel writes safe.** Every branch writes the `triaged` key in the same step. Without `operator.add`, LangGraph raises `InvalidUpdateError` (several writes to a key that keeps only one value). With it, the writes are concatenated. `incidents` needs no reducer because only `sweep` writes it.
 - **The join comes from supersteps, not from code.** All the branches start in one superstep, and the graph moves on only when every task of that step has finished. `merge` has edges from both `triage` and `sweep`, so it runs **once**, with everything merged. No barrier or counter is needed.
 - **`max_concurrency`** in the run config caps how many tasks of a superstep run at once. The eval sets it to 3, replacing the old `asyncio.Semaphore`.
-- **The factory is an async context manager** (`pipeline(store=None)`, `:101-106`). It opens the MCP stdio session, yields the compiled graph, and closes the session on exit. `langgraph.json` points at it (`./05-multi-agent/pipeline.py:pipeline`), and the CLI and the eval use it the same way: `async with pipeline() as graph`.
+- **The factory is an async context manager** (`pipeline(store=None, checkpointer=None)`, `:118-123`). It opens the MCP stdio session, yields the compiled graph, and closes the session on exit. `langgraph.json` points at it (`./05-multi-agent/pipeline.py:pipeline`), and the CLI and the eval use it the same way: `async with pipeline() as graph`.
 - `main()` streams with `stream_mode=["updates", "values"]`. `updates` prints `✓ sweep: 3 incidents` / `✓ triage: alert 1` as each branch finishes, and the last `values` chunk is the final state.
 
 **Why this way.** It's the smallest graph that captures the parallel structure. The triage and sweep agents stay `create_agent` graphs, run inside nodes as subgraphs, so nothing about the agents changed and the eval numbers stay comparable. No checkpointer: a batch is a few seconds of independent work, and rerunning it is cheaper than resuming it. Studio's dev server adds its own checkpointer anyway.
@@ -729,37 +734,38 @@ builder.add_edge("triage", "merge"); builder.add_edge("sweep", "merge")         
 **Key code.**
 ```python
 @dataclass
-class Context:                                     # memory.py:28-31  run-scoped settings
+class Context:                                     # memory.py:30-35  run-scoped settings
     tenant: str = "default"
+    blocklist: str = str(BLOCKLIST)                # the approval gate's file (gate.py)
 
-def namespace(tenant, ip):                         # :39-41
+def namespace(tenant, ip):                         # :42-44
     return (tenant, "incidents", ip.replace(".", "-"))   # labels can't contain "."
 
-async def remember(store, tenant, alert, report, ips):   # :56-63
+async def remember(store, tenant, alert, report, ips):   # :59-66
     value = {"alert": alert, "report": report, "techniques": "TECHNIQUES: …", "triaged_at": "…"}
     key = uuid.uuid4().hex                         # same key under each IP: one incident, several index entries
     for ip in ips: await store.aput(namespace(tenant, ip), key, value)
 
 @tool
-async def search_past_incidents(ip: str, runtime: ToolRuntime[Context]) -> str:   # :78-88
+async def search_past_incidents(ip: str, runtime: ToolRuntime[Context]) -> str:   # :81-91
     return await past_incidents(runtime.store, tenant_of(runtime), ip)   # asearch on the namespace, newest 3
 ```
 ```python
 # pipeline.py
-agent = build_agent([*tools, search_past_incidents])            # :56  triage agent only; the sweep doesn't need history
-async def remember_reports(state, runtime: Runtime[Context]):   # :75-82  node after merge
+agent = build_agent([*tools, search_past_incidents])            # :68  triage agent only; the sweep doesn't need history
+async def remember_reports(state, runtime: Runtime[Context]):   # :88-95  node after merge
     for t in state["triaged"]:
         await remember(runtime.store, tenant_of(runtime), t["alert"], t["messages"][-1].text,
                        alert_ips(t["alert"], t["messages"]))
-builder = StateGraph(BatchState, context_schema=Context)        # :84
-return builder.compile(store=store)                             # :97
-async with postgres_store() as store, pipeline(store) as graph: # :110  CLI: Postgres; eval: InMemoryStore
+builder = StateGraph(BatchState, context_schema=Context)        # :97
+return builder.compile(store=store, checkpointer=checkpointer)  # :114
+async with postgres_store() as store, pipeline(store, InMemorySaver()) as graph:  # :146  eval: InMemoryStore
 ```
 - **Nested agents inherit the store and the context.** The triage agent is a `create_agent` graph invoked inside the `triage` node. It was built without a store, but at run time it gets the parent graph's store and `context`, so its tool's `runtime.store` is the pipeline's store. I checked this with a two-graph test before relying on it. So only the outer graph is compiled with `store=`.
 - **Code writes, the agent reads.** The `remember` node saves every report deterministically. The agent only gets a read tool. If saving were a tool, memory would depend on the model remembering to call it, and it could save a draft.
-- **Which IPs an incident is filed under** (`alert_ips`, `:44-53`): the IPs in the alert text, plus the IP the agent passed to `search_past_incidents` (the prompt tells it to look up the alert's source IP). It falls back to the IPs in the report only if both are empty. The first version filed under every IP in the report. In the live test, the web-probe report was then filed under 198.51.100.7 and 203.0.113.45 too, because it named them to rule them out ("out of scope"), and a lookup of the db01 attacker returned the web scan.
+- **Which IPs an incident is filed under** (`alert_ips`, `:47-56`): the IPs in the alert text, plus the IP the agent passed to `search_past_incidents` (the prompt tells it to look up the alert's source IP). It falls back to the IPs in the report only if both are empty. The first version filed under every IP in the report. In the live test, the web-probe report was then filed under 198.51.100.7 and 203.0.113.45 too, because it named them to rule them out ("out of scope"), and a lookup of the db01 attacker returned the web scan.
 - **Namespaces are the access pattern.** `(tenant, "incidents", ip)` makes "has this IP been seen?" a direct namespace read, the same shape as the docs' `(user_id, "memories")`. The tenant comes from the run's `context` (`graph.ainvoke(..., context=Context(tenant=...))`), so one store can hold several customers or test runs without mixing them.
-- **The eval gets empty memory per batch** (`eval.py:162-183`): an `InMemoryStore`, and `Context(tenant=f"eval-{run}")` per batch. With Postgres, or one shared tenant, batch 2 would read batch 1's reports, and the eval would measure a different agent each batch.
+- **The eval gets empty memory per batch** (`eval.py:163-200`): an `InMemoryStore`, and `Context(tenant=f"eval-{run}")` per batch. With Postgres, or one shared tenant, batch 2 would read batch 1's reports, and the eval would measure a different agent each batch.
 - **Prompt** (`agent.py:43-45`): once the source IP is known, call `search_past_incidents`; if it was seen before, add a `History:` line. A past report is context, not evidence: confirm in today's logs and search ATT&CK before naming a technique. The grounding check enforces the last part: IDs that only came from a past report count as unretrieved, so a copied mapping gets sent back.
 
 **Why this way.** The store is the LangGraph-native long-term memory, works the same in-memory and in Postgres, and Studio injects its own. Exact lookup by IP needs no embeddings: the question a SOC analyst asks is "have we seen this IP before?", and an exact match is predictable and easy to test.
@@ -809,7 +815,7 @@ async def write_report(runtime: ToolRuntime[Context]) -> Command:
     findings = "\n\n".join(m.text for m in runtime.state["messages"] if m.type == "tool" and m.name == "research")
     ...  # writer.ainvoke; grounding() against the researcher's searches; up to 2 resends
 
-def transcript(result):                                              # :57-59  what pipeline.py stores (:70)
+def transcript(result):                                              # :57-59  what pipeline.py stores (:78)
     return [*result.get("subagent_messages", []), *result["messages"]]
 ```
 - **Subagents as tools** is the current LangChain pattern ([Subagents](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents)). Each subagent is an ordinary `create_agent`, and a `@tool` calls it and returns its last message. `langgraph-supervisor` is no longer maintained.
@@ -845,6 +851,65 @@ Why the cost: in a 5-run rerun of misleading-sqli, the supervisor called `resear
 - **Type the runtime**: a bare `ToolRuntime` declares its context as `None`, and Pydantic printed `PydanticSerializationUnexpectedValue` for the real `Context` on every run. `ToolRuntime[Context]` fixed it.
 - The eval's numbers include every subagent's tokens only because `transcript()` stores the subagents' messages. If you add a subagent, its messages have to go into `subagent_messages` too.
 
+#### Approval gate (`05-multi-agent/gate.py`)
+
+**Purpose.** Step 3 of Week 5: the pipeline can now act. After the reports are saved, it proposes firewall blocks and **pauses for a human**, who approves or rejects each IP; only approved IPs are blocked. The roles are split on purpose: the LLMs investigate and rate severity by the runbook (the sweep's incidents), code turns ratings into proposals, and a person makes the decision.
+
+```mermaid
+flowchart LR
+    R[remember] --> A{approve<br/>proposals from HIGH incidents}
+    A -->|none proposed| E((END))
+    A -->|"interrupt(proposals)"| H([human: per-IP approve / reject])
+    H -->|"Command(resume={ip: decision})"| A
+    A -->|any approved| ACT[act<br/>block_ip per approved IP] --> E
+    A -->|all rejected| E
+```
+
+**Key code.**
+```python
+def proposals(incidents, already_blocked):        # gate.py:28-38
+    # HIGH severity, valid IPv4, not internal (RFC 1918/loopback), not already blocked; one per IP
+def decide(proposed, answer):                     # :41-45  the resume value comes from outside: validate it
+    if not isinstance(answer, dict): return []
+    return [p for p in proposed if str(answer.get(p["ip"], "")).strip().lower() == "approve"]
+
+def approve(state, runtime: Runtime[Context]) -> Command[Literal["act", "__end__"]]:   # :52-62
+    proposed = proposals(state.get("incidents") or [], blocked(blocklist_of(runtime)))
+    if not proposed: return Command(goto=END, update={...})
+    answer = interrupt({"question": "Block these IPs? ...", "proposals": proposed})     # one pause per batch
+    approved = decide(proposed, answer)
+    return Command(goto="act" if approved else END, update={"proposed_blocks": ..., "approved_blocks": ..., ...})
+
+def act(state, runtime):                          # :65-67  separate node: runs once, after approval
+    return {"actions": [block_ip(p["ip"], p["reason"], blocklist_of(runtime)) for p in state["approved_blocks"]]}
+```
+```python
+# pipeline.py
+builder.add_edge("remember", "approve"); builder.add_edge("act", END)   # :103-111; approve routes by Command
+return builder.compile(store=store, checkpointer=checkpointer)          # :114  interrupt needs a checkpointer
+paused = await stream(graph, {"alerts": alerts}, config)                # :143-160  main(): reports first, then
+answer = {p["ip"]: input(...) for p in paused["proposals"]}             #   one prompt per IP
+await stream(graph, Command(resume=answer), config)
+```
+- **One interrupt for the batch, a decision per IP.** 04 paused once per alert with approve/reject for all its IPs. Here the gate sits after `merge`, so the analyst sees every proposal of the batch side by side, after reading the reports (they're already in the checkpoint when the graph pauses). The resume value is a dict `{ip: "approve" | "reject"}`.
+- **Validate the resume value.** It comes from outside the graph (a person, a UI, an API call). `decide()` accepts only a dict and only an exact "approve" per proposed IP; anything else (a string, "yes", an unknown IP) rejects. It fails closed, like 04.
+- **Side effects after the interrupt, in their own node.** On resume, `approve` runs again from its first line, so `proposals()` is computed twice. That's harmless because it's pure. Blocking happens in `act`, which runs once. If `block_ip` were in `approve` before the `interrupt()`, it would run before approval and again on resume.
+- **Proposals come from code.** The sweep's `Incident.severity` already applies the runbook (HIGH for brute force and compromise), so "block every HIGH external IP" is a one-line policy you can read and test. An LLM deciding what to block would put policy in a prompt. The triage prompt still says not to recommend actions.
+- **The blocklist path is a run setting** (`Context.blocklist`, `memory.py:30-35`), read through `runtime.context` in both nodes. The CLI uses the real file, or `BLOCKLIST=<path>`. The eval gives each batch an empty temp file, because the real file already lists both sample IPs, which would leave nothing to propose.
+- **Checkpointer:** the CLI uses `InMemorySaver`, because approval happens in the same process. The eval uses one too, with a `thread_id` per batch. `langgraph dev` brings its own, so the factory passes `None`.
+
+**Eval** (`eval.py:163-189`, 2026-12-22): each batch runs to the interrupt, records the proposals and resumes with `Command(resume={})`, which rejects everything, as 04's eval does. Two new lines under "correlation sweeps": `approval gate proposed exactly 198.51.100.7, 203.0.113.45: k/n`, and `gate blocked nothing after reject: k/n`, which checks that the temp blocklist stayed empty. Haiku, 5 batches (through `regress.py --only 04,05`): both 5/5, every other check passed, ≈ $0.046. Live CLI run with an empty temp blocklist, approving the first proposal and rejecting the second: `act` blocked only 203.0.113.45, the actions list shows the rejection, and the real blocklist's checksum was unchanged.
+
+**Alternatives.**
+- **`HumanInTheLoopMiddleware` on a `block_ip` tool** (what 02/03 do): the LLM proposes, and the middleware pauses each tool call. That's per call, not per batch, and it puts the decision to propose with the model.
+- **One interrupt per IP** (several `interrupt()` calls in one node, or parallel branches that each pause): finer-grained, but the analyst answers one at a time without the side-by-side view. LangGraph matches resume values to interrupts by order within a node, so reordering the calls breaks pending resumes.
+- **A Postgres checkpointer** so the approval can wait: the run pauses, the process exits, and an analyst resumes the thread later from another process. That's the real-world shape, and the code change is one argument, but the CLI would need a separate "resume thread X" command.
+
+**Gotchas.**
+- **The sample IPs are already blocked** in `03-MCP/data/blocklist.txt` (from Week 2-4 runs), so a plain CLI run proposes nothing and prints `No blocks proposed.` Use `BLOCKLIST=<empty file>` to try the gate.
+- **TEST-NET addresses aren't "public" to Python.** `ipaddress` treats 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24 as non-global, so `is_global` would filter out every attacker in the sample log. The gate checks RFC 1918 and loopback explicitly (`INTERNAL`, `:25`), marked as a shortcut to replace with `is_global` on real data.
+- `invoke`/`ainvoke` returns the state with an `__interrupt__` key when the graph pauses, and `astream(stream_mode="updates")` yields `{"__interrupt__": (Interrupt(value=...),)}`. That's how the eval and the CLI detect the pause.
+
 #### Prompt caching (every agent loop: `01`, `02`, `03`, `04` web agent, `05` triage + sweep)
 
 **Purpose.** Cut the token bill. An agent loop resends everything on every model call: the tool definitions, the system prompt and the whole conversation so far. A triage run with 4 searches makes about 6 calls, so the first part of the request is paid for 6 times. Prompt caching lets Anthropic keep that prefix for 5 minutes, and each later read costs a fraction of the input price.
@@ -855,7 +920,7 @@ from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 create_agent(model, tools, system_prompt=SYSTEM, middleware=[AnthropicPromptCachingMiddleware(), GroundingCheck()])   # agent.py:93-96
 create_agent(..., middleware=[AnthropicPromptCachingMiddleware()])                                       # correlate.py:33-37
 ```
-The same middleware is the last entry in `02-create-agent/agent.py:108`, `03-MCP/agent.py:67` and the 04 web agent (`04-langgraph/triage.py:122`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
+The same middleware is the last entry in `02-create-agent/agent.py:108`, `03-MCP/agent.py:67` and the 04 web agent (`04-langgraph/triage.py:109`). In 02 and 03 it runs next to HITL, retry and summarization middleware; order doesn't matter, because it only edits the outgoing request.
 
 Without LangChain, `01-raw-loop/agent.py:237-240` does the same with one request parameter: top-level `cache_control={"type": "ephemeral"}` on `messages.create` (**automatic caching**) marks the last cacheable block, so each step caches everything up to the latest tool result. The raw API counts usage differently from LangChain: `usage.input_tokens` is only the **uncached** input, and cache reads arrive separately as `usage.cache_read_input_tokens`. So 01's `[... in / ... cache read / ... out tokens]` line shows the drop directly.
 The middleware wraps every model call and adds three `cache_control` breakpoints, checked offline by capturing the request payload:
@@ -900,24 +965,24 @@ That's about **$1.08 per 10-batch eval**. The same 648k input tokens uncached wo
 
 **Key code.**
 ```python
-COMPROMISE = {"198.51.100.7"}                                              # :20, the log's one real incident
-CASES = [("ssh-compromise", "<alert text>", {"T1110", "T1078", "T1105", "T1548"}, set()),   # :21-48
+COMPROMISE = {"198.51.100.7"}                                              # :21, the log's one real incident
+CASES = [("ssh-compromise", "<alert text>", {"T1110", "T1078", "T1105", "T1548"}, set()),   # :23-50
          ("no-evidence", "<alert text>", set(), COMPROMISE), ...]           # (name, alert, expected, must_flag)
 
-def cited(report):           # :55-58  IDs on the last `TECHNIQUES:` line, None if missing
-def other_activity_ips(report):      # :61-64  IPs after the last "Other activity", up to TECHNIQUES:
-def families_found(ids, expected):   # :67-68  T1110.001 counts for T1110
-def unexpected(ids, expected):       # :71-73  cited IDs outside every expected family
+def cited(report):           # :57-60  IDs on the last `TECHNIQUES:` line, None if missing
+def other_activity_ips(report):      # :63-66  IPs after the last "Other activity", up to TECHNIQUES:
+def families_found(ids, expected):   # :69-70  T1110.001 counts for T1110
+def unexpected(ids, expected):       # :73-75  cited IDs outside every expected family
 
-def score(alert, messages, report):   # :135-149  messages = triage conversation, report = what a reader gets
+def score(alert, messages, report):   # :145-160  messages = triage conversation, report = what a reader gets
     return {"cited": cited(report), "flagged": other_activity_ips(report), "ungrounded": ..., "searches": ..., "tokens": ...}
 
-async def one_batch(graph, run):      # :152-162  one pipeline graph run = 1 sweep + every case, in parallel
+async def one_batch(graph, run):      # :163-189  one pipeline graph run = 1 sweep + every case, in parallel
     state = await graph.ainvoke({"alerts": [alert for _, alert, *_ in CASES]},
                                 config={"tags": ["eval"], "metadata": {"run": run}, "max_concurrency": CONCURRENCY})
     ...score each state["triaged"] entry against its merged state["reports"] entry
 
-async def main(runs):                 # :166-192  async with pipeline() as graph: batches in sequence, try/except each
+async def main(runs):                 # :192-228  async with pipeline() as graph: batches in sequence, try/except each
 ```
 `CASES` is the eval's own dataset, separate from `agent.ALERTS`: the demo can change without silently changing what's measured. The first two cases copy the demo alerts word for word. Each case is a behaviour to test, not just another input:
 
@@ -1265,7 +1330,7 @@ uv run python regress.py --selfcheck       # parser asserts, no model calls
 
 _Trace a single request through the triage graph: each node, the state before and after, MCP tool calls, what the checkpointer saves, and what shows up in LangSmith._
 
-**The request:** the first sample alert in `04-langgraph/triage.py:39`, run with `uv run python 04-langgraph/triage.py`:
+**The request:** the first sample alert in `04-langgraph/triage.py:40`, run with `uv run python 04-langgraph/triage.py`:
 > "SIEM alert 2026-11-24 03:06Z: multiple failed SSH logins for user postgres on db01, followed by a successful login from the same source. Please investigate."
 
 > NOTE: The LLM outputs below (classification, severity, chosen IPs, reasons) are what the runbook and data *should* produce, not a captured run. To see the real values for your run, use `history.py <thread_id>` or the LangSmith trace.
@@ -1346,6 +1411,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-22 | 05 approval gate: `approve` node after `remember` proposes a block per HIGH external IP from the sweep (code, not LLM), pauses with one `interrupt` for the batch, takes `{ip: approve|reject}` and fails closed; `act` node blocks the approved IPs. Pipeline gets a checkpointer (CLI `InMemorySaver`), `Context.blocklist` run setting; eval rejects every batch and scores the proposals (5/5 exactly both attackers, nothing written). `block_ip` moved from 04 to `src/agents_lab/blocklist.py`; 04 imports it. `regress.py --only 04,05` PASS ≈ $0.06; also fixed stale line refs in the 04/05 sections | Human-in-the-loop at batch level; validating resume input; side effects after an interrupt; policy in code, decision with a human | `05-multi-agent/gate.py` (new), `05-multi-agent/pipeline.py`, `05-multi-agent/memory.py`, `05-multi-agent/eval.py`, `src/agents_lab/blocklist.py` (new), `04-langgraph/triage.py`, `STUDY.md` | "05: approval gate for blocks (one interrupt per batch, per-IP decisions)" (see `git log`) |
 | 2026-12-22 | 05 supervisor (`TRIAGE=supervisor`): supervisor `create_agent` with `research` and `write_report` tools wrapping a researcher (the triage agent's tools + rules + `GroundingCheck`) and a tool-less writer; tools return `Command(update=...)` to copy subagent messages into `subagent_messages`; `write_report` is `return_direct` and grounding-checks the writer. Haiku eval 5 batches vs single: 2.7× cost ($0.126 vs $0.047), 2.6× time, one miss (misleading-sqli 4/5); second research round in 4/5 reruns redoes the searches. Single agent stays default | Subagents-as-tools supervisor; context isolation and its cost; when not to go multi-agent | `05-multi-agent/supervisor.py` (new), `05-multi-agent/pipeline.py`, `STUDY.md` | "05: supervisor with researcher and writer subagents (TRIAGE=supervisor)" (see `git log`) |
 | 2026-12-22 | 05 long-term memory: `remember` node after `merge` saves each triage report to a LangGraph store under `(tenant, "incidents", ip)`; triage agent gets `search_past_incidents(ip)` and a `History:` prompt line; CLI uses `AsyncPostgresStore`, eval an `InMemoryStore` with a tenant per batch. Fixed filing under ruled-out IPs (`alert_ips`). Demo ×2 on Haiku: run 2 cites run 1's conclusions, grounding clean; `regress.py --only 05` PASS, ≈ $0.046 | Store vs checkpointer; namespaces; `ToolRuntime.store`; run context; nested graphs inherit store and context | `05-multi-agent/memory.py` (new), `05-multi-agent/pipeline.py`, `05-multi-agent/agent.py`, `05-multi-agent/eval.py`, `STUDY.md` | "05: long-term memory of past incidents in a LangGraph store" (see `git log`) |
 | 2026-12-22 | First `regress.py --model sonnet` pass: all five PASS, no warnings, ≈ $1.12, 5 min 43 s; each component's first run pays the cold-cache writes (02 run 1 $0.066 vs ≈ $0.030) | The regression pass on the production model; cost per pass now measured, not estimated | `regress.py` (docstring), `STUDY.md` | "Study: first regression pass on Sonnet" (see `git log`) |
@@ -1971,6 +2037,22 @@ With shared memory, batch 2's agents would find batch 1's reports through `searc
 <details><summary>Answer</summary>
 
 A string becomes the tool's `ToolMessage`, and the researcher's own messages (its tool calls, search results, token usage) are lost when the subagent returns. The eval scores the transcript: `searches` counts `search_mitre_attack` results, `grounding()` compares the report against them, and token totals sum every AI message's usage. With only the string, it would report 0 searches, flag every cited ID as ungrounded, and undercount cost. The `ToolMessage` in the update is still required: every tool call needs a reply with its `tool_call_id`, or the history is malformed.
+
+</details>
+
+82. In `approve`, `proposals()` runs before `interrupt()` and `block_ip` runs in a separate `act` node. What would go wrong if `approve` called `block_ip` for each proposal just before `interrupt()`, and what if it called it just after?
+
+<details><summary>Answer</summary>
+
+Before: the IPs would be blocked before anyone approved, and again on resume, because a node that called `interrupt()` re-runs from its first line (`block_ip` is idempotent, so the second time is a no-op, but the first is already wrong). After: it would work, since that code runs only once, on the resumed pass. But a crash or retry between blocking and the node's end would re-run the whole node, including the interrupt. A separate `act` node gets its own checkpoint, so the side effect is isolated and the graph shows it as a step.
+
+</details>
+
+83. The gate proposes blocks from the sweep's `severity` in code instead of asking the triage agent to recommend blocks. What does that buy you, and what does it cost?
+
+<details><summary>Answer</summary>
+
+The policy ("block every HIGH external IP") is one readable line with asserts, the same every run, and the eval can score it exactly (proposed exactly both attackers 5/5). The model still contributes the judgment the runbook asks for, the severity, and a human makes the decision. The cost: the gate can only be as right as the severity rating, it can't weigh context the runbook doesn't encode (e.g. "this is our pentest vendor"), and any new action type needs code. That's what the human step is for.
 
 </details>
 

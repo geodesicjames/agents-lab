@@ -1,0 +1,84 @@
+"""Approval gate for the pipeline: propose blocks from the runbook's severities, pause for a human, then block.
+
+    merge → remember → approve ──(any approved)──▶ act → END
+                          └──────(none / no proposals)──▶ END
+
+Who decides what: the LLMs investigate and rate severity by the runbook (the sweep's incidents), code turns every
+HIGH incident into a block proposal, and a human approves or rejects each IP. One interrupt covers the whole batch,
+so an analyst reviews every proposal side by side. Anything but an explicit "approve" for an IP rejects it.
+
+Self-check (no model calls): uv run python 05-multi-agent/gate.py
+"""
+import ipaddress
+from pathlib import Path
+from typing import Literal
+
+from langgraph.graph import END
+from langgraph.runtime import Runtime
+from langgraph.types import Command, interrupt
+
+from agents_lab.blocklist import block_ip, blocked
+from memory import Context
+
+# shortcut: the sample log uses TEST-NET ranges (192.0.2/24, 198.51.100/24, 203.0.113/24), which Python's is_private
+# and is_global treat as non-public, so only RFC 1918 and loopback count as internal here. Use is_global on real data.
+INTERNAL = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")]
+
+
+def proposals(incidents: list, already_blocked: set[str]) -> list[dict]:
+    """One block proposal per external source IP with a HIGH incident (runbook: block brute force and compromise)."""
+    out = {}
+    for i in incidents:
+        try:
+            ip = ipaddress.IPv4Address(i.ip)
+        except ValueError:
+            continue  # the sweep is model output: never block something that isn't an IPv4 address
+        if i.severity == "HIGH" and not any(ip in n for n in INTERNAL) and i.ip not in already_blocked:
+            out.setdefault(i.ip, {"ip": i.ip, "host": i.host, "reason": f"[HIGH] {i.host}: {i.summary}"})
+    return list(out.values())
+
+
+def decide(proposed: list[dict], answer) -> list[dict]:
+    """The approved proposals. The resume value comes from outside the graph: only {ip: "approve"} counts."""
+    if not isinstance(answer, dict):
+        return []
+    return [p for p in proposed if str(answer.get(p["ip"], "")).strip().lower() == "approve"]
+
+
+def blocklist_of(runtime: Runtime[Context]) -> Path:
+    return Path(runtime.context.blocklist if runtime.context else Context.blocklist)
+
+
+def approve(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "__end__"]]:
+    # everything before interrupt() runs again on resume: keep it deterministic and free of side effects
+    proposed = proposals(state.get("incidents") or [], blocked(blocklist_of(runtime)))
+    if not proposed:
+        return Command(goto=END, update={"proposed_blocks": [], "actions": ["No blocks proposed."]})
+    answer = interrupt({"question": "Block these IPs? Answer per IP: approve or reject.", "proposals": proposed})
+    approved = decide(proposed, answer)
+    rejected = [p["ip"] for p in proposed if p not in approved]
+    update = {"proposed_blocks": proposed, "approved_blocks": approved,
+              "actions": [f"Rejected blocking {ip}" for ip in rejected]}
+    return Command(goto="act" if approved else END, update=update)
+
+
+def act(state: dict, runtime: Runtime[Context]) -> dict:
+    # a separate node, so a resume never re-runs it: the side effect happens once, after approval
+    return {"actions": [block_ip(p["ip"], p["reason"], blocklist_of(runtime)) for p in state["approved_blocks"]]}
+
+
+if __name__ == "__main__":
+    from correlate import Incident
+
+    inc = [Incident(ip="203.0.113.45", host="web01", summary="4 failed logins", severity="HIGH"),
+           Incident(ip="198.51.100.7", host="db01", summary="compromise", severity="HIGH"),
+           Incident(ip="198.51.100.7", host="web01", summary="same IP, second host", severity="HIGH"),
+           Incident(ip="192.0.2.88", host="web01", summary="404 probes", severity="LOW"),
+           Incident(ip="10.0.4.12", host="web01", summary="internal", severity="HIGH"),
+           Incident(ip="db01", host="db01", summary="not an IP", severity="HIGH")]
+    got = proposals(inc, already_blocked=set())
+    assert [p["ip"] for p in got] == ["203.0.113.45", "198.51.100.7"], got  # LOW, internal, non-IP, duplicate dropped
+    assert [p["ip"] for p in proposals(inc, {"203.0.113.45"})] == ["198.51.100.7"]  # already blocked: not proposed
+    assert decide(got, {"203.0.113.45": "Approve ", "198.51.100.7": "reject"}) == got[:1]
+    assert decide(got, "approve") == [] and decide(got, {"203.0.113.45": "yes"}) == []  # fail closed
+    print("ok")

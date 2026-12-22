@@ -20,6 +20,8 @@ from datetime import UTC, datetime
 from langchain.tools import ToolRuntime, tool
 from langgraph.store.base import BaseStore
 
+from agents_lab.blocklist import BLOCKLIST
+
 IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 TECHNIQUES_LINE = re.compile(r"^\W*TECHNIQUES:.*$", re.MULTILINE)
 SHOWN = 3  # newest incidents per lookup
@@ -28,7 +30,8 @@ SHOWN = 3  # newest incidents per lookup
 @dataclass
 class Context:
     """Run-scoped settings, passed as `graph.ainvoke(..., context=Context(...))`; nested agents inherit it."""
-    tenant: str = "default"
+    tenant: str = "default"  # memory namespace (this file)
+    blocklist: str = str(BLOCKLIST)  # the approval gate's firewall list (gate.py); the eval uses a temp file
 
 
 def tenant_of(runtime) -> str:

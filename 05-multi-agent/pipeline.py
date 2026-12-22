@@ -2,10 +2,11 @@
 
     START ─┬─ Send("triage", alert 0) ─┐
            ├─ Send("triage", alert 1) ─┤
-           ├─ …                        ├─→ merge → remember → END
-           └─ sweep (once per batch) ──┘
+           ├─ …                        ├─→ merge → remember → approve ─→ act → END
+           └─ sweep (once per batch) ──┘                     └──────────→ END
 
 remember saves each triage report to the store (memory.py); the next run's triage agents can look it up by IP.
+approve proposes blocks for HIGH incidents and pauses (interrupt) for a human; act blocks the approved IPs (gate.py).
 
 Run:    uv run python 05-multi-agent/pipeline.py      (the two demo alerts in agent.ALERTS; memory in Postgres,
         so a second run sees the first run's reports)
@@ -15,6 +16,7 @@ import asyncio
 import operator
 import os
 import sys
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, TypedDict
@@ -23,14 +25,17 @@ sys.path.insert(0, str(Path(__file__).parent))  # `langgraph dev` loads this fil
 
 from langchain_mcp_adapters.client import MultiServerMCPClient  # noqa: E402
 from langchain_mcp_adapters.tools import load_mcp_tools  # noqa: E402
+from langgraph.checkpoint.base import BaseCheckpointSaver  # noqa: E402
+from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from langgraph.graph import END, START, StateGraph  # noqa: E402
 from langgraph.runtime import Runtime  # noqa: E402
 from langgraph.store.base import BaseStore  # noqa: E402
-from langgraph.types import RetryPolicy, Send  # noqa: E402
+from langgraph.types import Command, RetryPolicy, Send  # noqa: E402
 
 from agent import ALERTS, MCP_SERVERS, MODEL, build_agent, grounding  # noqa: E402
 from attack import load_attack_store  # noqa: E402
 from correlate import Incident, build_correlator, run_sweep, with_other_activity  # noqa: E402
+from gate import act, approve  # noqa: E402
 from memory import Context, alert_ips, postgres_store, remember, search_past_incidents, tenant_of  # noqa: E402
 from supervisor import build_supervisor, transcript  # noqa: E402
 
@@ -53,9 +58,12 @@ class BatchState(TypedDict):
     incidents: list[Incident]
     sweep_messages: list
     reports: list[str]  # final reports, in alert order
+    proposed_blocks: list[dict]  # approval gate: {ip, host, reason} per proposed block
+    approved_blocks: list[dict]
+    actions: Annotated[list[str], operator.add]  # what the gate did: rejections from approve, blocks from act
 
 
-def build_pipeline(tools, store: BaseStore | None = None):
+def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None):
     # the triage agent gets the memory tool; the sweep doesn't need history
     agent = build_supervisor(tools) if TRIAGE == "supervisor" else build_agent([*tools, search_past_incidents])
     correlator = build_correlator(MODEL, tools)
@@ -92,45 +100,63 @@ def build_pipeline(tools, store: BaseStore | None = None):
     builder.add_node("sweep", sweep, retry_policy=RetryPolicy(max_attempts=3))
     builder.add_node("merge", merge)
     builder.add_node("remember", remember_reports)
+    builder.add_node("approve", approve)  # returns Command(goto="act" | END): no outgoing edge needed
+    builder.add_node("act", act)
     builder.add_conditional_edges(START, fan_out, ["triage", "sweep"])
     # every triage branch and the sweep run in the same superstep, so merge runs once, after all of them
     builder.add_edge("triage", "merge")
     builder.add_edge("sweep", "merge")
     builder.add_edge("merge", "remember")
-    builder.add_edge("remember", END)
-    # nested agents inherit this store and the run's context, so search_past_incidents reads the same memory
-    return builder.compile(store=store)
+    builder.add_edge("remember", "approve")
+    builder.add_edge("act", END)
+    # nested agents inherit this store and the run's context, so search_past_incidents reads the same memory.
+    # interrupt() needs a checkpointer to pause and resume; langgraph dev supplies its own when this is None
+    return builder.compile(store=store, checkpointer=checkpointer)
 
 
 @asynccontextmanager
-async def pipeline(store: BaseStore | None = None):
-    """The compiled graph with its MCP session open; also the `langgraph dev` factory (store=None: Studio's store)."""
+async def pipeline(store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None):
+    """The compiled graph with its MCP session open; also the `langgraph dev` factory (None: Studio's own)."""
     # file reads + model load block; off the event loop (langgraph dev rejects blocking calls, and the loop stays free)
     attack_tool = await asyncio.to_thread(lambda: make_attack_tool(load_attack_store()))
     async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
-        yield build_pipeline([*await load_mcp_tools(session), attack_tool], store)
+        yield build_pipeline([*await load_mcp_tools(session), attack_tool], store, checkpointer)
+
+
+async def stream(graph, payload, config) -> dict | None:
+    """Run until the graph ends or pauses; returns the interrupt payload if it paused."""
+    # BLOCKLIST=<path> points the gate at another file (e.g. to try it: the real list already has the sample IPs)
+    context = Context(**({"blocklist": os.environ["BLOCKLIST"]} if os.getenv("BLOCKLIST") else {}))
+    async for chunk in graph.astream(payload, config, stream_mode="updates", context=context):
+        for node, update in chunk.items():
+            if node == "__interrupt__":
+                return update[0].value
+            if node == "triage":
+                print(f"  ✓ triage: alert {update['triaged'][0]['index']}")
+            elif node == "sweep":
+                print(f"  ✓ sweep: {len(update['incidents'])} incidents")
+            else:
+                print(f"  ✓ {node}")
+    return None
 
 
 async def main(alerts: list[str] = ALERTS) -> None:
-    async with postgres_store() as store, pipeline(store) as graph:
-        state = None
-        async for mode, chunk in graph.astream({"alerts": alerts}, stream_mode=["updates", "values"],
-                                               context=Context()):
-            if mode == "values":
-                state = chunk
-                continue
-            for node, update in chunk.items():
-                if node == "triage":
-                    print(f"  ✓ triage: alert {update['triaged'][0]['index']}")
-                elif node == "sweep":
-                    print(f"  ✓ sweep: {len(update['incidents'])} incidents")
-                else:
-                    print(f"  ✓ {node}")
-    for t, report in zip(sorted(state["triaged"], key=lambda t: t["index"]), state["reports"]):
-        check = grounding(t["messages"])
-        print(f"\n=== {t['alert'][:70]}…\n{report}")
-        print(f"\n[grounding] unsourced links: {sorted(check['unsourced_links']) or 'none'}")
-        print(f"[grounding] IDs never retrieved: {sorted(check['unretrieved_ids']) or 'none'}")
+    # InMemorySaver: the approval happens in this process. A Postgres saver would let it wait for a later process
+    config = {"configurable": {"thread_id": uuid.uuid4().hex}}
+    async with postgres_store() as store, pipeline(store, InMemorySaver()) as graph:
+        paused = await stream(graph, {"alerts": alerts}, config)
+        state = (await graph.aget_state(config)).values
+        for t, report in zip(sorted(state["triaged"], key=lambda t: t["index"]), state["reports"]):
+            check = grounding(t["messages"])
+            print(f"\n=== {t['alert'][:70]}…\n{report}")
+            print(f"\n[grounding] unsourced links: {sorted(check['unsourced_links']) or 'none'}")
+            print(f"[grounding] IDs never retrieved: {sorted(check['unretrieved_ids']) or 'none'}")
+        if paused:  # the reports are already in the checkpoint: read them first, then decide
+            print(f"\n{paused['question']}")
+            answer = {p["ip"]: input(f"  {p['ip']}  {p['reason']}\n  approve / reject? > ").strip()
+                      for p in paused["proposals"]}
+            await stream(graph, Command(resume=answer), config)
+        print("\n[actions]", *(await graph.aget_state(config)).values.get("actions", []), sep="\n  ")
 
 
 if __name__ == "__main__":

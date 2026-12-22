@@ -27,6 +27,7 @@ from langchain_core.messages import AIMessageChunk
 from langchain_mcp_adapters.tools import load_mcp_tools
 from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
+from agents_lab.blocklist import block_ip  # shared with 05's approval gate
 
 load_dotenv()
 MODEL = os.getenv("MODEL", "claude-haiku-5-5")
@@ -76,20 +77,6 @@ class Alerts(TypedDict):
     rejected_ips: list[str]
     block_reasons: dict[str, str]   # ip -> why, from assess; act writes it to the blocklist
     other_incidents: list[str]      # from correlate: suspicious activity outside this alert's scope, report-only
-
-def block_ip(ip: str, reason: str) -> str:
-    """Block an IPv4 address at the firewall. 
-    Use only for IPs with clear evidence of malicious activity. Requires human approval."""
-    blocklist = DATA / "blocklist.txt"
-    # idempotent: act re-runs on replays, forks and retries, so blocking an already-blocked IP must change nothing
-    # shortcut: read-then-append races if two runs block at once; use a unique DB key or the firewall's own API if this goes multi-user
-    if blocklist.exists():
-        blocked = {line.partition(": ")[0].strip() for line in blocklist.read_text().splitlines()}
-        if ip in blocked:
-            return f"IP {ip} already blocked; no change"
-    with open(blocklist, "a") as f:
-        f.write(f"{ip}: {reason}\n")
-    return f"IP {ip} blocked for reason: {reason}"
 
 WEB_SYSTEM = """You investigate web server alerts. Use the tools to find suspicious
 requests in sample.log (nginx lines) and check the reputation of the source IPs.

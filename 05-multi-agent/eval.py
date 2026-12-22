@@ -19,6 +19,7 @@ from collections import Counter
 # Flag rule: the log's one confirmed compromise (db01, from 198.51.100.7) must be flagged in every report
 # that isn't about it, so a real incident never goes unmentioned.
 COMPROMISE = {"198.51.100.7"}
+BLOCKS = {"198.51.100.7", "203.0.113.45"}  # the approval gate must propose exactly these: the runbook rates both HIGH
 CASES = [
     ("ssh-compromise",  # same text as agent.ALERTS[0]
      "SIEM alert 2026-11-24 03:06Z: multiple failed SSH logins for user postgres on db01, "
@@ -161,14 +162,27 @@ def score(alert: int, messages: list, report: str) -> dict:
 
 async def one_batch(graph, run: int) -> list:
     """One pipeline run over every case: 1 sweep + a triage branch per alert, in parallel, as in production."""
+    import tempfile
+    import uuid
+    from pathlib import Path
+
+    from langgraph.types import Command
     from memory import Context  # here, not at the top: --selfcheck imports nothing heavy
-    state = await graph.ainvoke(
-        {"alerts": [alert for _, alert, *_ in CASES]},
-        config={"tags": ["eval"], "metadata": {"run": run}, "max_concurrency": CONCURRENCY},  # caps parallel branches
-        context=Context(tenant=f"eval-{run}"),  # each batch starts with empty memory, so batches stay independent
-    )
+
+    blocklist = Path(tempfile.mkdtemp()) / "blocklist.txt"  # empty, so the gate proposes every HIGH IP
+    blocklist.touch()
+    config = {"tags": ["eval"], "metadata": {"run": run}, "max_concurrency": CONCURRENCY,  # caps parallel branches
+              "configurable": {"thread_id": uuid.uuid4().hex}}  # the gate's interrupt needs a thread to resume
+    # each batch starts with empty memory, so batches stay independent
+    context = Context(tenant=f"eval-{run}", blocklist=str(blocklist))
+    state = await graph.ainvoke({"alerts": [alert for _, alert, *_ in CASES]}, config, context=context)
+    paused = state.get("__interrupt__")
+    proposed = {p["ip"] for p in paused[0].value["proposals"]} if paused else set()
+    if paused:  # reject everything, as 04's eval does: score what was proposed, never block
+        state = await graph.ainvoke(Command(resume={}), config, context=context)
     triaged = sorted(state["triaged"], key=lambda t: t["index"])
     sweep_stats = {"sweep": run, "ips": {i.ip for i in state["incidents"]}, "incidents": len(state["incidents"]),
+                   "proposed": proposed, "wrote": blocklist.read_text() != "",
                    "tokens": tokens(state["sweep_messages"]),
                    "cached": cached(state["sweep_messages"]), "usage": usage(state["sweep_messages"])}
     print(f"  done: batch {run} ({len(state['incidents'])} incidents)")
@@ -180,7 +194,10 @@ async def main(runs: int) -> None:
     from pipeline import pipeline
 
     start = time.monotonic()
-    async with pipeline(InMemoryStore()) as graph:  # never Postgres: real past reports would leak into the scores
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    # never a Postgres store: real past reports would leak into the scores
+    async with pipeline(InMemoryStore(), InMemorySaver()) as graph:
         print(f"{runs} batches of 1 sweep + {len(CASES)} alerts, {CONCURRENCY} branches at a time")
         results = []
         for r in range(runs):  # batches in sequence; parallelism is inside each graph run
@@ -194,6 +211,11 @@ async def main(runs: int) -> None:
     if sweeps:
         print(f"\n=== correlation sweeps: {len(sweeps)}/{runs}")
         print(f"found {', '.join(sorted(COMPROMISE))}: {sum(COMPROMISE <= s['ips'] for s in sweeps)}/{len(sweeps)}")
+        print(f"approval gate proposed exactly {', '.join(sorted(BLOCKS))}: "
+              f"{sum(s['proposed'] == BLOCKS for s in sweeps)}/{len(sweeps)}"
+              + (f"  got: {dict(Counter(tuple(sorted(s['proposed'])) for s in sweeps))}"
+                 if any(s["proposed"] != BLOCKS for s in sweeps) else ""))
+        print(f"gate blocked nothing after reject: {sum(not s['wrote'] for s in sweeps)}/{len(sweeps)}")
         print(f"incidents per sweep: {Counter(s['incidents'] for s in sweeps)}; "
               f"IPs seen: {dict(Counter(ip for s in sweeps for ip in s['ips']))}")
         print(f"avg tokens {sum(s['tokens'] for s in sweeps) / len(sweeps):,.0f}, "
