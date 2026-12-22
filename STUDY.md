@@ -6,7 +6,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
 
 ## 1. Big picture
 
-- **What it does:** A security-alert triage assistant, built up one layer per week of the learning plan. The domain is fixed throughout: one sample auth/nginx log (`sample.log`), a small threat-intel file (`ip_intel.json`) and a three-rule SSH runbook (`runbook.md`). Week 1 investigates that log with a hand-written tool loop against the Anthropic SDK. Week 2 rebuilds it with LangChain's `create_agent` plus middleware (human approval, retries, summarization). Week 3 moves the log/IP tools into **ops-mcp**, a FastMCP server, and loads them into an agent over stdio via `langchain-mcp-adapters`. Week 4 replaces the free-form agent with an explicit **LangGraph triage graph**: classify the alert → investigate (fixed tool calls for SSH, a nested `create_agent` for web, nothing for benign) → assess against the runbook with structured output → validate the IPs in code → pause for human approval → block → report. State is checkpointed in Postgres, so threads can be inspected (`history.py`) and forked (`fork.py`). Week 5 (in progress) adds **agentic RAG**: MITRE ATT&CK techniques embedded locally into an in-memory vector store, searched with hybrid vector + BM25 retrieval, and exposed as a `search_mitre_attack` tool that a triage agent calls on demand. A separate **correlation sweep** agent reviews the whole log once per batch of alerts, and its incidents are merged into each report as "Other activity". The batch runs as a **LangGraph pipeline graph** (`pipeline.py`, Studio graph `soc_pipeline`): one triage branch per alert (`Send`) plus the sweep, in parallel, then a `merge` node, then a `remember` node that saves each triage report as **long-term memory** in a LangGraph store (Postgres), keyed by the alert's IP, so the next run's triage agent can call `search_past_incidents`. A multi-run **eval** (`eval.py`, 7 cases) runs that graph once per batch. The planned supervisor with researcher and writer subagents doesn't exist yet.
+- **What it does:** A security-alert triage assistant, built up one layer per week of the learning plan. The domain is fixed throughout: one sample auth/nginx log (`sample.log`), a small threat-intel file (`ip_intel.json`) and a three-rule SSH runbook (`runbook.md`). Week 1 investigates that log with a hand-written tool loop against the Anthropic SDK. Week 2 rebuilds it with LangChain's `create_agent` plus middleware (human approval, retries, summarization). Week 3 moves the log/IP tools into **ops-mcp**, a FastMCP server, and loads them into an agent over stdio via `langchain-mcp-adapters`. Week 4 replaces the free-form agent with an explicit **LangGraph triage graph**: classify the alert → investigate (fixed tool calls for SSH, a nested `create_agent` for web, nothing for benign) → assess against the runbook with structured output → validate the IPs in code → pause for human approval → block → report. State is checkpointed in Postgres, so threads can be inspected (`history.py`) and forked (`fork.py`). Week 5 (in progress) adds **agentic RAG**: MITRE ATT&CK techniques embedded locally into an in-memory vector store, searched with hybrid vector + BM25 retrieval, and exposed as a `search_mitre_attack` tool that a triage agent calls on demand. A separate **correlation sweep** agent reviews the whole log once per batch of alerts, and its incidents are merged into each report as "Other activity". The batch runs as a **LangGraph pipeline graph** (`pipeline.py`, Studio graph `soc_pipeline`): one triage branch per alert (`Send`) plus the sweep, in parallel, then a `merge` node, then a `remember` node that saves each triage report as **long-term memory** in a LangGraph store (Postgres), keyed by the alert's IP, so the next run's triage agent can call `search_past_incidents`. A multi-run **eval** (`eval.py`, 7 cases) runs that graph once per batch. With `TRIAGE=supervisor`, each triage branch runs a **supervisor** agent instead, with a researcher and a writer subagent wrapped as tools (`supervisor.py`). On the eval it costs 2.7× as much for no gain, so the single agent stays the default.
 - **How to run it:** `uv run langgraph dev` (Studio), `npx @modelcontextprotocol/inspector` (MCP). Postgres checkpointer via `POSTGRES_URI`; tracing in LangSmith. Per component, from the repo root:
   - `uv run python 00-setup/check_env.py`: packages, keys, one traced model call
   - `uv run python 01-raw-loop/agent.py "question"` / `02-create-agent/agent.py` / `03-MCP/agent.py`
@@ -14,7 +14,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 04-langgraph/eval.py --runs 5`: multi-run eval of the triage graph (4 cases; approvals answered "reject", in-memory checkpointer). `--selfcheck` tests only the scoring; `MODEL=claude-sonnet-5-5` to compare models
   - `uv run python 04-langgraph/history.py <thread_id>` and `fork.py <thread_id> <step> <as_node> '<json>'`
   - `uv run python 05-multi-agent/attack.py`: builds or loads the ATT&CK index and checks retrieval quality. `tools.py` and `embeddings.py` self-test the same way. `agent.py --selfcheck` tests only the grounding check; plain `agent.py` still runs the demo, through the pipeline
-  - `uv run python 05-multi-agent/pipeline.py`: the two demo alerts through the pipeline graph (sweep + 2 triage branches in parallel → merge → remember), about 17 s. Run it twice: the second run's reports get a `History:` line from the first run's memory. `memory.py` self-tests the store code (no model calls). Studio: graph `soc_pipeline`, input `{"alerts": ["<alert text>", ...]}`
+  - `uv run python 05-multi-agent/pipeline.py`: the two demo alerts through the pipeline graph (sweep + 2 triage branches in parallel → merge → remember), about 17 s. Run it twice: the second run's reports get a `History:` line from the first run's memory. `TRIAGE=supervisor` runs each triage through the supervisor instead (also for `eval.py` and `regress.py`). `memory.py` self-tests the store code (no model calls). Studio: graph `soc_pipeline`, input `{"alerts": ["<alert text>", ...]}`
   - `uv run python 05-multi-agent/correlate.py`: self-test of the merge step (no model calls); the sweep itself runs inside the pipeline graph
   - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running N batches (one pipeline graph run each: 1 sweep + every case) and printing citation frequencies. `--selfcheck` tests only the scoring
 - **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock`: langchain 1.5.2, langchain-core 1.8.4, langgraph 1.2.24, langchain-anthropic 1.7.12, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.16.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-haiku-5-5` since 2026-12-17 (was `claude-sonnet-5-5`; see the Sonnet vs Haiku results in §3.8). Override per run with `MODEL=claude-sonnet-5-5 uv run ...`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
@@ -30,6 +30,9 @@ flowchart LR
     User --> Pipe[05 pipeline graph<br/>pipeline.py]
     Studio -->|soc_pipeline| Pipe
     Pipe -->|Send × alerts, parallel| RAG[05 triage agent<br/>RAG + grounding check]
+    Pipe -.->|TRIAGE=supervisor| Sup[supervisor agent<br/>supervisor.py]
+    Sup -->|research tool| Res[researcher subagent<br/>= triage agent's tools]
+    Sup -->|write_report tool| Wri[writer subagent<br/>no tools]
     Pipe -->|parallel, once| Corr
 
     MA -->|stdio| MCP[ops-mcp server<br/>03-MCP/server.py]
@@ -112,6 +115,8 @@ flowchart LR
 | Regression pass over agents | One command runs every component on one model, checks real effects (blocklist lines) and eval ratios, exits non-zero on failure | `regress.py:32-81`, `:98-141` | [LangSmith evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Long-term memory (LangGraph store) | Documents any thread or run can read, under a namespace tuple + key; nodes use `runtime.store`, tools use `ToolRuntime.store`. Short-term memory is the checkpointer | `05-multi-agent/memory.py:39-88`, `05-multi-agent/pipeline.py:75-97` | [Long-term memory](https://docs.langchain.com/oss/python/langchain/long-term-memory), [Persistence: memory store](https://docs.langchain.com/oss/python/langgraph/persistence) |
 | Run context (`context_schema`) | Run-scoped settings passed with `ainvoke(..., context=...)`, read as `runtime.context`; nested agents inherit it. Here: the memory tenant | `05-multi-agent/memory.py:28-36`, `05-multi-agent/eval.py:168` | [Runtime](https://docs.langchain.com/oss/python/langchain/runtime) |
+| Subagents as tools (supervisor) | A supervisor `create_agent` whose tools each invoke a subagent `create_agent` and return its final message; each subagent runs in its own context | `05-multi-agent/supervisor.py:62-105` | [Subagents](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents), [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
+| Tool returning `Command(update=...)` | A tool updates graph state (extra keys + its `ToolMessage`) instead of returning a string; `return_direct=True` ends the agent loop after that tool | `05-multi-agent/supervisor.py:68-102` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]`; a raw schema becomes a provider-native format or a final tool call, picked from the model profile | `05-multi-agent/correlate.py:22-37`, `src/agents_lab/report.py:11-20`, `02-create-agent/agent.py:91`, `03-MCP/agent.py:50` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -494,7 +499,7 @@ result = await graph.ainvoke(None, config=fork_config) # None = continue from th
 
 ### 3.8 Week 5: agentic RAG, memory, supervisor (`05-multi-agent/`)
 
-**Purpose.** Step 1 of Week 5: a retrieval tool over MITRE ATT&CK that an agent calls **on demand**, and a check that the agent's citations really come from retrieval. Long-term memory over past incidents was added later (see "Long-term memory" below). Not built yet: supervisor, researcher/writer subagents, retrieval over runbooks, approval gate.
+**Purpose.** Step 1 of Week 5: a retrieval tool over MITRE ATT&CK that an agent calls **on demand**, and a check that the agent's citations really come from retrieval. Long-term memory over past incidents was added later (see "Long-term memory" below). The supervisor with researcher/writer subagents came after that (see "Supervisor" below). Not built yet: retrieval over runbooks, approval gate.
 
 **Key code.**
 
@@ -774,6 +779,71 @@ async with postgres_store() as store, pipeline(store) as graph: # :110  CLI: Pos
 - Each demo run adds incidents, so repeated runs pile up history (the tool shows the newest 3 and the total count). To start over: `delete from store where prefix like 'default.incidents.%';`.
 
 > NOTE: nothing expires. The store supports a TTL (`ttl` on `aput`, plus a TTL config on the store) if old incidents should age out; not set here.
+
+#### Supervisor with researcher and writer subagents (`05-multi-agent/supervisor.py`)
+
+**Purpose.** Step 2 of Week 5: split one triage across specialised agents and measure whether the split pays. A **supervisor** agent coordinates two **subagents**: a researcher (the single agent's tools and rules) and a writer (no tools; it formats the findings for an on-call engineer). The supervisor can send the researcher back with a follow-up question before asking for the report. `TRIAGE=supervisor` swaps it in for the single agent inside the pipeline, so the same eval compares the two.
+
+```mermaid
+flowchart LR
+    T[triage node] --> SUP[supervisor<br/>create_agent]
+    SUP -->|"research(task)"| R[researcher<br/>log/IP tools, ATT&CK, past incidents<br/>+ GroundingCheck]
+    R -->|findings| SUP
+    SUP -->|"write_report()"| W[writer<br/>no tools]
+    W -->|"report (return_direct)"| T
+```
+
+**Key code.**
+```python
+class SupervisorState(AgentState):                                   # supervisor.py:53-54
+    subagent_messages: Annotated[list, operator.add]                 # every subagent message, for the eval
+
+@tool
+async def research(task: str, runtime: ToolRuntime[Context]) -> Command:      # :68-77
+    result = await researcher.ainvoke({"messages": [HumanMessage(task)]})     # fresh context every call
+    return Command(update={"subagent_messages": result["messages"],
+                           "messages": [ToolMessage(result["messages"][-1].text, tool_call_id=runtime.tool_call_id)]})
+
+@tool(return_direct=True)                                            # :79-102  ends the supervisor's loop
+async def write_report(runtime: ToolRuntime[Context]) -> Command:
+    findings = "\n\n".join(m.text for m in runtime.state["messages"] if m.type == "tool" and m.name == "research")
+    ...  # writer.ainvoke; grounding() against the researcher's searches; up to 2 resends
+
+def transcript(result):                                              # :57-59  what pipeline.py stores (:70)
+    return [*result.get("subagent_messages", []), *result["messages"]]
+```
+- **Subagents as tools** is the current LangChain pattern ([Subagents](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents)). Each subagent is an ordinary `create_agent`, and a `@tool` calls it and returns its last message. `langgraph-supervisor` is no longer maintained.
+- **Context isolation.** The supervisor never sees the logs or search results, only the findings. The writer sees only the findings. That's the main benefit the docs give for subagents, and also the main cost here: see the results.
+- **A tool can update state, not just return text.** Returning `Command(update=...)` with a `ToolMessage` (the reply to the tool call) plus extra keys lets `research` copy the researcher's whole conversation into `subagent_messages`. Without that, the eval would see 0 searches and couldn't check grounding, because the supervisor's own messages hold only the findings text.
+- **`write_report` takes no arguments.** It reads the findings from state. If the supervisor passed them as an argument, it would retype them: more output tokens, and a chance to edit them.
+- **`return_direct=True`** ends the run right after `write_report`, with its `ToolMessage` as the last message. Otherwise the supervisor would make one more model call just to repeat the report.
+- **Grounding moved to two places.** The researcher keeps `GroundingCheck` (it searches). The writer can't search, so `write_report` runs `grounding()` on the writer's report against the researcher's search results, and sends the report back (up to `MAX_REGROUNDS`) if it names an ID or link that isn't there.
+- The researcher prompt is `agent.SYSTEM` with only the "finish with a report" sentence replaced (`:28-34`, with an assert so an edit to `SYSTEM` can't silently break it). That way the comparison changes the architecture, not the rules.
+
+**Results** (Haiku 5.5, 5 batches each, run back to back on 2026-12-22):
+
+| | Single agent | Supervisor |
+|---|---|---|
+| Checks failed | none | misleading-sqli all expected found 4/5 (one run mapped nothing) |
+| Grounding resends | 3 runs / 4 resends | 3 runs / 4 resends |
+| Avg tokens, ssh-compromise | 17.6k | 55.4k |
+| Searches, ssh-compromise | 4.2 | 8.4 |
+| Cost, whole eval | ≈ $0.047 | ≈ $0.126 (2.7×) |
+| Wall time | 117 s | 306 s (2.6×) |
+
+Why the cost: in a 5-run rerun of misleading-sqli, the supervisor called `research` **twice in 4 of 5 runs**. The researcher is stateless, so the follow-up started from scratch and repeated the searches (up to 6 instead of 1-3). Add the writer's call, which re-reads everything, and the supervisor's own calls. The 4/5 miss didn't reproduce in those 5 reruns (all mapped T1595), so it's one bad run whose cause I couldn't see: the eval doesn't keep transcripts.
+
+**Verdict: don't go multi-agent here.** The flow is fixed (investigate, then write), so an LLM deciding the order adds model calls without adding decisions. Its only real decision, a second research round, mostly redoes work. The docs' reasons to split (too many tools for one agent, separate teams, parallel work, context too large) don't apply to a 6-tool agent with a 20k-token run. The single agent stays the default; the supervisor stays as `TRIAGE=supervisor` for study.
+
+**Alternatives.**
+- **Handoffs** (state-driven: a tool sets `active_agent`, and middleware swaps the prompt and tools) keep one conversation, so the writer would see the researcher's work without a copy. Not built yet; it's the natural next comparison.
+- **A fixed graph** (researcher node → writer node), with no supervisor LLM at all. For a fixed order this is what the numbers argue for.
+- **Give the researcher memory between calls** (pass the previous findings into the follow-up) to stop it redoing the investigation. That treats the symptom, since the follow-up round itself is rarely needed.
+
+**Gotchas.**
+- **The store and context reach three levels down** (pipeline node → supervisor → tool → researcher): the researcher's `search_past_incidents` found the stored history in the demo.
+- **Type the runtime**: a bare `ToolRuntime` declares its context as `None`, and Pydantic printed `PydanticSerializationUnexpectedValue` for the real `Context` on every run. `ToolRuntime[Context]` fixed it.
+- The eval's numbers include every subagent's tokens only because `transcript()` stores the subagents' messages. If you add a subagent, its messages have to go into `subagent_messages` too.
 
 #### Prompt caching (every agent loop: `01`, `02`, `03`, `04` web agent, `05` triage + sweep)
 
@@ -1276,6 +1346,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-22 | 05 supervisor (`TRIAGE=supervisor`): supervisor `create_agent` with `research` and `write_report` tools wrapping a researcher (the triage agent's tools + rules + `GroundingCheck`) and a tool-less writer; tools return `Command(update=...)` to copy subagent messages into `subagent_messages`; `write_report` is `return_direct` and grounding-checks the writer. Haiku eval 5 batches vs single: 2.7× cost ($0.126 vs $0.047), 2.6× time, one miss (misleading-sqli 4/5); second research round in 4/5 reruns redoes the searches. Single agent stays default | Subagents-as-tools supervisor; context isolation and its cost; when not to go multi-agent | `05-multi-agent/supervisor.py` (new), `05-multi-agent/pipeline.py`, `STUDY.md` | "05: supervisor with researcher and writer subagents (TRIAGE=supervisor)" (see `git log`) |
 | 2026-12-22 | 05 long-term memory: `remember` node after `merge` saves each triage report to a LangGraph store under `(tenant, "incidents", ip)`; triage agent gets `search_past_incidents(ip)` and a `History:` prompt line; CLI uses `AsyncPostgresStore`, eval an `InMemoryStore` with a tenant per batch. Fixed filing under ruled-out IPs (`alert_ips`). Demo ×2 on Haiku: run 2 cites run 1's conclusions, grounding clean; `regress.py --only 05` PASS, ≈ $0.046 | Store vs checkpointer; namespaces; `ToolRuntime.store`; run context; nested graphs inherit store and context | `05-multi-agent/memory.py` (new), `05-multi-agent/pipeline.py`, `05-multi-agent/agent.py`, `05-multi-agent/eval.py`, `STUDY.md` | "05: long-term memory of past incidents in a LangGraph store" (see `git log`) |
 | 2026-12-22 | First `regress.py --model sonnet` pass: all five PASS, no warnings, ≈ $1.12, 5 min 43 s; each component's first run pays the cold-cache writes (02 run 1 $0.066 vs ≈ $0.030) | The regression pass on the production model; cost per pass now measured, not estimated | `regress.py` (docstring), `STUDY.md` | "Study: first regression pass on Sonnet" (see `git log`) |
 | 2026-12-22 | `regress.py`: runs 01-05 on one model as subprocesses, checks each (01 report, 02/03 blocklist effect + structured report, 04/05 eval ratios), restores blocklists, prints PASS/FAIL + cost; `--only`, `--model`, `--selfcheck`. First Haiku pass: all PASS, ≈ $0.11, 8 min | Regression testing an agent stack: check effects, not claims; flaky metrics as warnings | `regress.py` (new), `STUDY.md` | "Add regress.py: one-command regression pass over 01-05" (see `git log`) |
@@ -1884,6 +1955,22 @@ A checkpointer saves one thread's state step by step, keyed by `thread_id`; only
 <details><summary>Answer</summary>
 
 With shared memory, batch 2's agents would find batch 1's reports through `search_past_incidents` and could lean on them, so each batch would measure a different agent and the rates would drift for reasons unrelated to the change being tested. With Postgres it would also read real demo history. A tenant per batch gives each batch empty memory while using the same code path as production (the tool returns "No past incidents" instead of "not configured").
+
+</details>
+
+80. The supervisor version cost 2.7× the single agent on the same eval. Name the three sources of the extra tokens, and say which one the docs' main argument for subagents (context isolation) causes directly.
+
+<details><summary>Answer</summary>
+
+(1) The supervisor's own model calls (it reads the findings, decides, calls tools). (2) The writer's call, which re-reads the findings and writes the report. (3) The second `research` round, which ran in 4 of 5 reruns and repeated the investigation from scratch. Context isolation causes (3) directly: the researcher keeps no state between calls, so a follow-up question can't build on the first round. It also causes part of (2), since the writer has to be given everything as text.
+
+</details>
+
+81. Why does `research` return `Command(update={"subagent_messages": ..., "messages": [ToolMessage(...)]})` instead of just the findings string? What would break in the eval if it returned the string?
+
+<details><summary>Answer</summary>
+
+A string becomes the tool's `ToolMessage`, and the researcher's own messages (its tool calls, search results, token usage) are lost when the subagent returns. The eval scores the transcript: `searches` counts `search_mitre_attack` results, `grounding()` compares the report against them, and token totals sum every AI message's usage. With only the string, it would report 0 searches, flag every cited ID as ungrounded, and undercount cost. The `ToolMessage` in the update is still required: every tool call needs a reply with its `tool_call_id`, or the history is malformed.
 
 </details>
 

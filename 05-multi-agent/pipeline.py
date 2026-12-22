@@ -13,6 +13,7 @@ Studio: uv run langgraph dev  → graph "soc_pipeline", input {"alerts": ["<aler
 """
 import asyncio
 import operator
+import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -31,6 +32,9 @@ from agent import ALERTS, MCP_SERVERS, MODEL, build_agent, grounding  # noqa: E4
 from attack import load_attack_store  # noqa: E402
 from correlate import Incident, build_correlator, run_sweep, with_other_activity  # noqa: E402
 from memory import Context, alert_ips, postgres_store, remember, search_past_incidents, tenant_of  # noqa: E402
+from supervisor import build_supervisor, transcript  # noqa: E402
+
+TRIAGE = os.getenv("TRIAGE", "single")  # "supervisor": researcher + writer under a supervisor (supervisor.py)
 from tools import make_attack_tool  # noqa: E402
 
 
@@ -53,7 +57,8 @@ class BatchState(TypedDict):
 
 def build_pipeline(tools, store: BaseStore | None = None):
     # the triage agent gets the memory tool; the sweep doesn't need history
-    agent, correlator = build_agent([*tools, search_past_incidents]), build_correlator(MODEL, tools)
+    agent = build_supervisor(tools) if TRIAGE == "supervisor" else build_agent([*tools, search_past_incidents])
+    correlator = build_correlator(MODEL, tools)
 
     def fan_out(state: BatchState) -> list:
         # one sweep for the batch, plus one triage branch per alert, all in the same superstep
@@ -62,7 +67,7 @@ def build_pipeline(tools, store: BaseStore | None = None):
     async def triage(item: TriageInput) -> dict:
         result = await agent.ainvoke({"messages": [{"role": "user", "content": item["alert"]}]},
                                      config={"metadata": {"alert": item["index"]}})  # filter one alert in LangSmith
-        return {"triaged": [{**item, "messages": result["messages"]}]}
+        return {"triaged": [{**item, "messages": transcript(result)}]}  # supervisor: subagents' messages too
 
     async def sweep(state: BatchState) -> dict:
         result = await run_sweep(correlator)
