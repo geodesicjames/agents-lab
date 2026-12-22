@@ -70,7 +70,7 @@ def check_eval(out: str) -> tuple[list[str], list[str]]:
             label, k, n = m[1].strip(), int(m[2]), int(m[3])
             if label.startswith("runs citing outside expected"):
                 bad = k > 0
-            elif label.startswith(("runs with ungrounded", "runs sent back")):
+            elif label.startswith(("runs with ungrounded", "runs sent back", "runs listing a mitigation")):
                 if label.startswith("runs with ungrounded") and k:
                     warnings.append(f"{case}: ungrounded {k}/{n}")
                 continue

@@ -31,7 +31,8 @@ class Sweep(BaseModel):
 
 
 def build_correlator(model_name: str, tools):
-    log_tools = [t for t in tools if t.name != "search_mitre_attack"]  # behaviour only; mapping is triage's job
+    # behaviour only; mapping (and its mitigations) is triage's job
+    log_tools = [t for t in tools if t.name not in ("search_mitre_attack", "mitigations_for")]
     return create_agent(init_chat_model(model_name, model_provider="anthropic"), log_tools,
                         system_prompt=SWEEP_SYSTEM, response_format=Sweep,
                         middleware=[AnthropicPromptCachingMiddleware()])  # same caching as the triage agent

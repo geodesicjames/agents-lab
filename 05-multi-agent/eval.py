@@ -12,6 +12,7 @@ import asyncio
 import re
 import time
 from collections import Counter
+from functools import cache
 
 # (name, alert, technique families a good report should cite, IPs it must flag under "Other activity").
 # T1110.001 counts for T1110; an empty expected set means "map nothing". Every alert must be answerable from
@@ -66,6 +67,19 @@ def other_activity_ips(report: str) -> set[str]:
     return set(IPV4.findall(CITED_LINE.split(section)[0])) if found else set()
 
 
+@cache
+def mitigation_index() -> dict[str, list[dict]]:
+    from attack import BUNDLE, mitigation_index as build
+    return build(BUNDLE)
+
+
+def misfit_mitigations(mids: set[str], cited_ids: set[str], index: dict | None = None) -> set[str]:
+    """Mitigation IDs that belong to none of the cited techniques (a sub-technique also gets its parent's)."""
+    index = mitigation_index() if index is None else index
+    allowed = {m["id"] for t in cited_ids for key in (t, t.split(".")[0]) for m in index.get(key, [])}
+    return mids - allowed
+
+
 def families_found(ids: set[str], expected: set[str]) -> set[str]:
     return {e for e in expected if any(i == e or i.startswith(e + ".") for i in ids)}
 
@@ -99,6 +113,13 @@ def summarize(results: list, cases: list[tuple[str, str, set[str], set[str]]], r
             missed = Counter(ip for r in rs for ip in must_flag - r["flagged"])
             print(f"runs flagging {', '.join(sorted(must_flag))} under Other activity: "
                   f"{sum(must_flag <= r['flagged'] for r in rs)}/{len(rs)}" + (f"  missed: {dict(missed)}" if missed else ""))
+        misfit = Counter(x for r in ok for x in misfit_mitigations(r.get("mitigations", set()), r["cited"]))
+        print(f"mitigations only from mapped techniques: "
+              f"{sum(not misfit_mitigations(r.get('mitigations', set()), r['cited']) for r in ok)}/{n}"
+              + (f"  misfit: {dict(misfit)}" if misfit else ""))
+        if expected:  # informational: the prompt allows "none fit", so a run without one isn't a failure
+            print(f"runs listing a mitigation: {sum(bool(r.get('mitigations')) for r in ok)}/{n}  "
+                  f"{dict(Counter(x for r in ok for x in r.get('mitigations', set())))}")
         ungrounded = Counter(x for r in rs for x in r["ungrounded"])
         print(f"runs with ungrounded IDs/links: {sum(bool(r['ungrounded']) for r in rs)}/{len(rs)}"
               + (f"  {dict(ungrounded)}" if ungrounded else ""))
@@ -144,13 +165,14 @@ def usd(total: Counter, model: str) -> float | None:
 
 def score(alert: int, messages: list, report: str) -> dict:
     """One alert's result: `messages` is the triage conversation, `report` what a reader gets (triage + sweep)."""
-    from agent import GROUNDING_NOTE, grounding
+    from agent import GROUNDING_NOTE, MITIGATION_ID, grounding
 
     g = grounding(messages)
     return {
         "alert": alert,
         "cited": cited(report),
         "ungrounded": g["unsourced_links"] | g["unretrieved_ids"],
+        "mitigations": set(MITIGATION_ID.findall(messages[-1].text)),  # the triage report's own, not the sweep's
         "flagged": other_activity_ips(report),
         "searches": sum(m.type == "tool" and m.name == "search_mitre_attack" for m in messages),
         "regrounds": sum(m.type == "human" and m.text.startswith(GROUNDING_NOTE) for m in messages),
@@ -240,11 +262,14 @@ if __name__ == "__main__":
         assert families_found({"T1110.001", "T1021.004"}, {"T1110", "T1078"}) == {"T1110"}
         assert families_found({"T11100"}, {"T1110"}) == set()               # prefix needs the dot
         assert unexpected({"T1110.001", "T1021.004", "T1078"}, {"T1110", "T1078"}) == {"T1021.004"}
+        idx = {"T1110": [{"id": "M1032"}], "T1110.001": [{"id": "M1051"}], "T1105": [{"id": "M1031"}]}
+        assert misfit_mitigations({"M1032", "M1051", "M1031"}, {"T1110.001"}, idx) == {"M1031"}  # parent's count
+        assert misfit_mitigations({"M1032"}, set(), idx) == {"M1032"}  # nothing mapped: any mitigation is a misfit
         report = "Saw 203.0.113.99? No.\n**Other activity:** db01 compromise from 198.51.100.7.\nTECHNIQUES: none\nfooter 10.0.4.12"
         assert other_activity_ips(report) == {"198.51.100.7"}   # not the alert IP above, not text after TECHNIQUES
         assert other_activity_ips("no such section, 198.51.100.7") == set()
         fake = [
-            {"alert": 0, "cited": {"T1110.001", "T1078", "T1105", "T1548.003"}, "ungrounded": set(), "flagged": set(), "searches": 4, "tokens": 9000, "cached": 6000},
+            {"alert": 0, "cited": {"T1110.001", "T1078", "T1105", "T1548.003"}, "mitigations": {"M1032"}, "ungrounded": set(), "flagged": set(), "searches": 4, "tokens": 9000, "cached": 6000},
             {"alert": 0, "cited": {"T1110.001", "T1021.004"}, "ungrounded": {"T1078"}, "flagged": set(), "searches": 3, "tokens": 8000, "cached": 0},
             {"alert": 1, "cited": set(), "ungrounded": set(), "flagged": {"192.0.2.88"}, "searches": 2, "tokens": 5000, "cached": 2500},
             RuntimeError("rate limited"),

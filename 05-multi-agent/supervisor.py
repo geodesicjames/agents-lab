@@ -31,7 +31,8 @@ _REPORT = ("Finish with a short report: what happened, the evidence (log lines, 
 assert _REPORT in SYSTEM, "agent.SYSTEM changed: update the researcher prompt"
 RESEARCHER = SYSTEM.replace(_REPORT, (
     "Finish with your findings for a report writer who sees nothing else: what happened, the evidence (quote the\n"
-    "log lines, name the IPs), and each ATT&CK technique ID with a one-line justification and its source link."))
+    "log lines, name the IPs), each ATT&CK technique ID with a one-line justification and its source link, and the\n"
+    "mitigations (below)."))
 
 WRITER = """You write the final triage report for an on-call engineer from a researcher's findings.
 You have no tools and see nothing but the findings. Structure:
@@ -39,8 +40,9 @@ You have no tools and see nothing but the findings. Structure:
 2. Evidence: the log lines and IPs, quoted exactly as in the findings.
 3. Techniques: each technique ID with a one-line justification and its source link, copied from the findings.
 4. The History line, if the findings have one.
-Use only technique IDs and links that appear in the findings; never add, rename or guess one. Describe anything else
-in words. Don't recommend blocking or other response actions. Report only what the findings say about this alert.
+5. Prevent recurrence: the mitigations from the findings (ID, name, how it applies here), if they list any.
+Use only technique and mitigation IDs and links that appear in the findings; never add, rename or guess one. Describe
+anything else in words. Don't recommend blocking or other incident-response actions. Report only what the findings say about this alert.
 End with the findings' TECHNIQUES line, unchanged (`TECHNIQUES: none` if they mapped nothing)."""
 
 SUPERVISOR = """You coordinate the triage of one security alert. You don't investigate or write the report yourself.

@@ -40,8 +40,10 @@ Write the final triage report for an on-call engineer from the conversation abov
 2. Evidence: the log lines and IPs, quoted exactly from the tool results.
 3. Techniques: each technique ID with a one-line justification and its source link, from the search_mitre_attack results.
 4. A History line, if search_past_incidents found earlier incidents.
-Use only technique IDs and links that search_mitre_attack returned above; never add, rename or guess one. Describe
-anything else in words. Don't recommend blocking or other response actions. Report only the alert's own activity.
+5. Prevent recurrence: the mitigations_for results that fit this case (ID, name, one line on how it applies here).
+Use only technique IDs and links that search_mitre_attack returned above, and mitigation IDs that mitigations_for
+returned; never add, rename or guess one. Describe anything else in words. Don't recommend blocking or other
+incident-response actions. Report only the alert's own activity.
 If something the alert asks about was never checked, call hand_back_to_researcher once with one specific question;
 otherwise answer with the report itself.
 End with one line listing only the technique IDs you mapped, e.g. `TECHNIQUES: T1110.001, T1105` (or `TECHNIQUES: none`)."""

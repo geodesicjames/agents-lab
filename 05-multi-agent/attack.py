@@ -58,6 +58,39 @@ def technique_docs(bundle: Path) -> list[Document]:
     return docs
 
 
+def mitigation_index(bundle: Path) -> dict[str, list[dict]]:
+    """technique ID -> its mitigations: a join of course-of-action objects and "mitigates" relationships.
+
+    Exact lookup, no embeddings: the technique ID is already known (from search_mitre_attack), so this is a
+    dict access, not retrieval. The relationship description is the useful part: how the mitigation applies
+    to that technique, which the generic mitigation description doesn't say.
+    """
+    objects = json.loads(bundle.read_text())["objects"]
+    live = [o for o in objects if not o.get("revoked") and not o.get("x_mitre_deprecated")]
+
+    def attack_id(obj: dict) -> str | None:
+        return next((r["external_id"] for r in obj.get("external_references", [])
+                     if isinstance(r, dict) and r.get("source_name") == "mitre-attack"), None)
+
+    ids = {o["id"]: attack_id(o) for o in live if o["type"] in ("attack-pattern", "course-of-action")}
+    names = {o["id"]: o["name"] for o in live if o["type"] == "course-of-action"}
+    index: dict[str, list[dict]] = {}
+    for rel in live:
+        if rel["type"] != "relationship" or rel.get("relationship_type") != "mitigates":
+            continue
+        mid, tid = ids.get(rel["source_ref"]), ids.get(rel["target_ref"])
+        if not (mid and tid and rel["source_ref"] in names):  # skips revoked/deprecated ends
+            continue
+        index.setdefault(tid, []).append({
+            "id": mid, "name": names[rel["source_ref"]],
+            "how": clean(rel.get("description", "")),
+            "url": f"https://attack.mitre.org/mitigations/{mid}/",
+        })
+    for ms in index.values():
+        ms.sort(key=lambda m: m["id"])
+    return index
+
+
 def load_attack_store(embedding: FastEmbed | None = None) -> InMemoryVectorStore:
     embedding = embedding or FastEmbed()
     if INDEX.exists():
@@ -83,3 +116,7 @@ if __name__ == "__main__":
             print(f"   {score:.3f}  {doc.metadata['technique_id']:<10} {doc.metadata['name']}")
         assert any(d.metadata["technique_id"].startswith(expected) for d, _ in hits), f"{expected} not in top 3"
     print(f"ok: {len(store.store)} techniques")
+    index = mitigation_index(BUNDLE)
+    assert {m["id"] for m in index["T1110.001"]} >= {"M1032", "M1036"}, index["T1110.001"]  # MFA, account lockout
+    assert all(m["id"].startswith("M1") and m["how"] for ms in index.values() for m in ms)
+    print(f"ok: mitigations for {len(index)} techniques, {sum(map(len, index.values()))} links")

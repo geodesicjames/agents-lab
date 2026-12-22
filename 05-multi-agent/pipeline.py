@@ -44,7 +44,7 @@ from supervisor import build_supervisor, transcript  # noqa: E402
 TRIAGE = os.getenv("TRIAGE", "single")
 BUILDERS = {"single": lambda tools: build_agent([*tools, search_past_incidents]),
             "supervisor": build_supervisor, "handoffs": build_handoffs}
-from tools import make_attack_tool  # noqa: E402
+from tools import make_attack_tool, make_mitigations_tool  # noqa: E402
 
 
 class TriageInput(TypedDict):  # what each Send carries: one alert, not the whole batch
@@ -122,9 +122,9 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
 async def pipeline(store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None):
     """The compiled graph with its MCP session open; also the `langgraph dev` factory (None: Studio's own)."""
     # file reads + model load block; off the event loop (langgraph dev rejects blocking calls, and the loop stays free)
-    attack_tool = await asyncio.to_thread(lambda: make_attack_tool(load_attack_store()))
+    attack_tools = await asyncio.to_thread(lambda: [make_attack_tool(load_attack_store()), make_mitigations_tool()])
     async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
-        yield build_pipeline([*await load_mcp_tools(session), attack_tool], store, checkpointer)
+        yield build_pipeline([*await load_mcp_tools(session), *attack_tools], store, checkpointer)
 
 
 async def stream(graph, payload, config) -> dict | None:

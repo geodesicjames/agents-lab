@@ -26,7 +26,8 @@ MCP_SERVERS = {
 SYSTEM = """You are a SOC analyst triaging security alerts.
 Investigate with the log and IP tools, then map what the attacker did to MITRE ATT&CK techniques.
 Finish with a short report: what happened, the evidence (log lines, IPs), and each ATT&CK technique ID
-with a one-line justification and its source link. Do not recommend blocking or other response actions yet.
+with a one-line justification and its source link. Do not recommend blocking or other incident-response actions:
+a separate approval step decides those.
 Scope: map only the activity tied to the alert's own indicators (the IP, account or event it names), plus the steps
 that directly led to it or followed from it. A host named in the alert is where to look, not the scope.
 If the alert's indicators don't appear in the logs, say so and map nothing.
@@ -43,6 +44,9 @@ to rule out something you didn't search for, describe the behaviour in words, wi
 History: once you know the alert's source IP, call search_past_incidents with it. If it was seen before, add one line
 `History: <date>: <what was concluded then>`. A past report is context, not evidence: the rules above still apply,
 so confirm today's activity in the logs and search ATT&CK yourself before naming any technique.
+Prevent recurrence: for each technique you mapped, call mitigations_for with its ID. Add a `Prevent recurrence:` section
+listing the mitigations that fit this case: ID, name, and one line on how it applies here; leave out ones that don't fit.
+Write a mitigation ID only if mitigations_for returned it. If you mapped nothing, skip the section.
 End with one line listing only the technique IDs you mapped, e.g. `TECHNIQUES: T1110.001, T1105` (or `TECHNIQUES: none`)."""
 
 ALERTS = [
@@ -53,18 +57,23 @@ ALERTS = [
 ]
 
 TECHNIQUE_ID = re.compile(r"\bT\d{4}(?:\.\d{3})?\b")
+MITIGATION_ID = re.compile(r"\bM1\d{3}\b")
 TECHNIQUE_URL = re.compile(r"https://attack\.mitre\.org/techniques/T\d{4}(?:/\d{3})?/")
 
 
 def grounding(messages: list) -> dict[str, set[str]]:
-    """Compare what the final report cites against what search_mitre_attack actually returned."""
+    """Compare what the final report cites against what the ATT&CK tools actually returned."""
     retrieved = " ".join(m.text for m in messages if m.type == "tool" and m.name == "search_mitre_attack")
+    # M-IDs only from mitigations_for, T-IDs only from search_mitre_attack: mitigations_for echoes any T-ID it is
+    # given, so counting its output for T-IDs would let a guessed technique ground itself
+    mitigations = " ".join(m.text for m in messages if m.type == "tool" and m.name == "mitigations_for")
     report = messages[-1].text
     return {
         # a source link the tool never returned: the model presented memory as a lookup
         "unsourced_links": set(TECHNIQUE_URL.findall(report)) - set(TECHNIQUE_URL.findall(retrieved)),
         # any ID never retrieved, including ones only mentioned (e.g. "considered and left out")
-        "unretrieved_ids": set(TECHNIQUE_ID.findall(report)) - set(TECHNIQUE_ID.findall(retrieved)),
+        "unretrieved_ids": (set(TECHNIQUE_ID.findall(report)) - set(TECHNIQUE_ID.findall(retrieved)))
+                           | (set(MITIGATION_ID.findall(report)) - set(MITIGATION_ID.findall(mitigations))),
     }
 
 GROUNDING_NOTE = "[grounding check]"
@@ -72,7 +81,7 @@ MAX_REGROUNDS = 2  # each resend is a model call; after this many the report goe
 
 
 class GroundingCheck(AgentMiddleware):
-    """Send the final report back if it names a technique ID or link that search_mitre_attack never returned.
+    """Send the final report back if it names a technique/mitigation ID or link the ATT&CK tools never returned.
 
     The prompt rule alone left about 5% of Haiku reports with such an ID (usually one ruled out by name, e.g. T1190).
     """
@@ -87,8 +96,9 @@ class GroundingCheck(AgentMiddleware):
         tries = sum(m.type == "human" and m.text.startswith(GROUNDING_NOTE) for m in messages)
         if not bad or tries >= MAX_REGROUNDS:
             return None
-        note = (f"{GROUNDING_NOTE} Your report names {', '.join(bad)}, which search_mitre_attack did not return in this "
-                "investigation. Either search for it, or remove the ID or link and describe the behaviour in words. "
+        note = (f"{GROUNDING_NOTE} Your report names {', '.join(bad)}, which search_mitre_attack (techniques) or "
+                "mitigations_for (mitigations) did not return in this investigation. Either look it up, or remove the "
+                "ID or link and describe it in words. "
                 "Then send the whole report again, ending with the TECHNIQUES line.")
         return {"messages": [HumanMessage(note)], "jump_to": "model"}
 
@@ -116,6 +126,10 @@ if __name__ == "__main__":
         assert out["jump_to"] == "model" and "T1078, T1190" in out["messages"][0].text, out
         clean = [msgs[0], AIMessage("T1110.001 https://attack.mitre.org/techniques/T1110/001/\nTECHNIQUES: T1110.001")]
         assert check({"messages": clean}, None) is None
+        mit = ToolMessage("Mitigations for T1078:\n\nM1032 Multi-factor Authentication", name="mitigations_for", tool_call_id="3")
+        assert grounding([msgs[0], mit, AIMessage("T1110.001; M1032 MFA; M1036")])["unretrieved_ids"] == {"M1036"}
+        # mitigations_for echoes the T-ID it was given: that doesn't ground T1078
+        assert grounding([msgs[0], mit, AIMessage("T1078; M1032")])["unretrieved_ids"] == {"T1078"}
         assert check({"messages": [*msgs[:1], AIMessage("", tool_calls=[{"name": "grep_log", "args": {}, "id": "2"}])]}, None) is None
         capped = [msgs[0], *[HumanMessage(f"{GROUNDING_NOTE} …")] * MAX_REGROUNDS, msgs[1]]
         assert check({"messages": capped}, None) is None  # out of resends: let it through

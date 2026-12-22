@@ -1,7 +1,9 @@
 from langchain_core.tools import BaseTool, tool
 from langchain_core.vectorstores import InMemoryVectorStore
 
-from attack import load_attack_store
+import re
+
+from attack import BUNDLE, load_attack_store, mitigation_index
 from hybrid import HybridSearch
 
 MIN_SCORE = 0.68  # shortcut: picked from ~6 test queries (right hits 0.70–0.80, wrong 0.56–0.65); re-check once you see real agent queries
@@ -45,6 +47,35 @@ def make_attack_tool(store: InMemoryVectorStore) -> BaseTool:
     return search_mitre_attack
 
 
+TECHNIQUE = re.compile(r"T\d{4}(?:\.\d{3})?")
+
+
+def make_mitigations_tool(index: dict[str, list[dict]] | None = None) -> BaseTool:
+    index = mitigation_index(BUNDLE) if index is None else index
+
+    @tool
+    def mitigations_for(technique_id: str) -> str:
+        """List MITRE ATT&CK mitigations for one technique you already mapped, e.g. "T1110.001".
+
+        Exact lookup by ID, not a search: call it once per technique ID that search_mitre_attack returned
+        and you mapped. Each result says how that mitigation applies to this technique; use them to
+        suggest how to prevent the same attack next time.
+        """
+        tid = technique_id.strip().upper()
+        if not TECHNIQUE.fullmatch(tid):
+            return f"{technique_id!r} is not a technique ID. Pass one ID like T1110 or T1110.001."
+        found, ms = tid, index.get(tid)
+        if not ms and "." in tid:  # some sub-techniques have no own entries; the parent's still apply
+            found, ms = tid.split(".")[0], index.get(tid.split(".")[0])
+        if not ms:
+            return f"ATT&CK lists no mitigations for {tid}."
+        head = f"Mitigations for {tid}" + (f" (none of its own; these are for its parent {found})" if found != tid else "")
+        return head + ":\n\n" + "\n\n".join(
+            f"{m['id']} {m['name']}\n{m['how'][:400]}\nSource: {m['url']}" for m in ms)
+
+    return mitigations_for
+
+
 if __name__ == "__main__":
     import asyncio
 
@@ -56,4 +87,10 @@ if __name__ == "__main__":
     assert raw.startswith("No ATT&CK technique"), raw[:80]
     assert asyncio.run(search.ainvoke({"query": "wordlist scanning of web server paths"})).startswith("T1595.003")
     assert "(exact match)" in search.invoke({"query": "T1078"})
+    fake = make_mitigations_tool({"T1110": [{"id": "M1032", "name": "MFA", "how": "use MFA", "url": "u"}]})
+    assert fake.invoke({"technique_id": "t1110.001"}).startswith("Mitigations for T1110.001 (none of its own")
+    assert "no mitigations" in fake.invoke({"technique_id": "T1595"})
+    assert "not a technique ID" in fake.invoke({"technique_id": "brute force"})
+    real = make_mitigations_tool().invoke({"technique_id": "T1110.001"})
+    assert real.startswith("Mitigations for T1110.001:") and "M1032 Multi-factor Authentication" in real, real[:200]
     print("ok")
