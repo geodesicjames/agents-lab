@@ -106,6 +106,7 @@ flowchart LR
 | `max_concurrency` | Run config key capping how many tasks of a superstep run at once | `05-multi-agent/eval.py:166` | [Graph API: run config](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Async graph factory | `langgraph.json` can point at an `@asynccontextmanager` that opens resources (MCP session) and yields the compiled graph | `05-multi-agent/pipeline.py:81-87`, `langgraph.json` | [CLI config](https://docs.langchain.com/langsmith/cli) |
 | Prompt caching | Mark the stable request prefix (tools, system, conversation so far) so repeat sends are read from cache at a fraction of the input price | `05-multi-agent/agent.py:93-96`, `05-multi-agent/correlate.py:33-37`, `01-raw-loop/agent.py:237-240`, `02-create-agent/agent.py:108`, `03-MCP/agent.py:67`, `04-langgraph/triage.py:122`, `05-multi-agent/eval.py:117-134` | [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
+| Regression pass over agents | One command runs every component on one model, checks real effects (blocklist lines) and eval ratios, exits non-zero on failure | `regress.py:32-81`, `:98-141` | [LangSmith evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]`; a raw schema becomes a provider-native format or a final tool call, picked from the model profile | `05-multi-agent/correlate.py:22-37`, `src/agents_lab/report.py:11-20`, `02-create-agent/agent.py:91`, `03-MCP/agent.py:50` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
 | Score threshold | Drop weak hits so the tool can say "no match" instead of returning noise | `05-multi-agent/tools.py:6`, `05-multi-agent/hybrid.py:61-75` | [Retrieval](https://docs.langchain.com/oss/python/langchain/retrieval) |
@@ -1094,6 +1095,30 @@ flowchart TD
 - **Write down why each expected set is what it is** (comments in `CASES`). Six weeks from now "why does download-only expect T1078?" should have an answer.
 - **Pulling many traces hits LangSmith's API rate limit** (HTTP 429). Read outputs from one `list_runs` call instead of a `read_run` per run.
 
+### 3.10 Regression pass (`regress.py`)
+
+**Purpose.** One command reruns every component on one model and says PASS or FAIL for each one, so after a change you don't have to rerun and read six transcripts by hand. The checks are the ones the manual reruns in this guide used. Run it when the code, a prompt, a schema, the runbook or a dependency changes, or when you switch models (see the rerun policy below). Repeating it with nothing changed tells you nothing new.
+
+```
+uv run python regress.py                   # Haiku, all of 01-05: ≈ $0.11, ~8 min
+uv run python regress.py --model sonnet    # ≈ $1.10 (estimated from separate reruns)
+uv run python regress.py --only 02,03      # just what a change touched
+uv run python regress.py --selfcheck       # parser asserts, no model calls
+```
+
+**How it works.**
+- Each component runs as its own process, `uv run python <script>` with `MODEL` set (`regress.py:92-95`). That is exactly the command you'd type, so the pass tests the real entry points, `.env` loading and LangSmith tracing included. Importing the agents in-process would have been faster, but 01-03 are scripts with module-level setup, and 04/05 run their own event loops.
+- **01** ×3 (`check_01`, `:32-41`): the last printed JSON report must be HIGH, and its actions must name both attacker IPs. Hitting `MAX_STEPS` fails the run.
+- **02/03** ×3 each (`check_02_03`, `:44-55`): "approve" is piped into the approval prompt. The check reads **what the run appended to its blocklist**, so a block counts only if it actually happened, whatever the report says. The blocklist must gain exactly the two attacker IPs. The `structured_response` must be HIGH with at least 2 actions `done`.
+- **04/05 evals** (`check_eval`, `:58-81`): these already print `check k/n` per case, so the script only parses them. Every ratio must be n/n, except `outside expected` (must be 0), the grounding check's `sent back` (shown, not judged) and `ungrounded` (a **warning**: Haiku occasionally keeps an aside past the 2-resend cap, 1 in 105 so far, so making it a failure would give a flaky pass).
+- Blocklists are saved first (`:100`), restored after every 02/03 run (`:114-115`) and again in `finally` (`:131`), so a crash mid-pass can't leave test blocks behind. Logs go to a temp directory, printed in the summary. The exit code is 1 if any component fails, so you could run it in CI.
+
+**Gotchas.**
+- The parser is text-scraping eval output. If you rename a summary line in 04 or 05, the check can go quietly blind, and that line would then never fail. `--selfcheck` covers the formats as they are now. I also tested it by planting failures in a saved 05 output. Update both when an eval's print format changes.
+- First run (2026-12-22, Haiku): all five PASS, ≈ $0.108, 7 min 50 s; one warning (05 ssh-bruteforce-failed ungrounded 1/5). One 03 run cost 4× the others (115k input tokens): after `SummarizationMiddleware` compressed the history, it re-gathered evidence. That's a cost signal the pass doesn't judge.
+
+> NOTE: the Sonnet figure is a sum of separate reruns, not a measured `--model sonnet` pass.
+
 ## 4. One request, end to end
 
 _Trace a single request through the triage graph: each node, the state before and after, MCP tool calls, what the checkpointer saves, and what shows up in LangSmith._
@@ -1179,6 +1204,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-22 | `regress.py`: runs 01-05 on one model as subprocesses, checks each (01 report, 02/03 blocklist effect + structured report, 04/05 eval ratios), restores blocklists, prints PASS/FAIL + cost; `--only`, `--model`, `--selfcheck`. First Haiku pass: all PASS, ≈ $0.11, 8 min | Regression testing an agent stack: check effects, not claims; flaky metrics as warnings | `regress.py` (new), `STUDY.md` | "Add regress.py: one-command regression pass over 01-05" (see `git log`) |
 | 2026-12-22 | 01 rerun on Haiku 5.5 ×3 (no code change): 2 markup resends (one per run, 4 steps), 1 clean run, no empty list, all final reports clean, HIGH, all runbook actions, ≈ $0.0012–0.0019 | Repeat run: the markup leak keeps its rate (~half the runs); with the empty-list rule, 0 empty lists in 9 runs | `STUDY.md` | "Study: 01 rerun on Haiku, 9 runs with the empty-list rule" (see `git log`) |
 | 2026-12-22 | 05 eval rerun on Sonnet 5.5 with `GroundingCheck`, 5 batches (no code change): every check 5/5, 0/35 outside expected, 0/35 ungrounded, check never fired, ≈ $0.57, 109 s. Over 70 Sonnet runs with the check: 0 sent back | Repeat run: on Sonnet the gate stays idle and free | `STUDY.md` | "Study: 05 eval on Sonnet with the grounding check, second run" (see `git log`) |
 | 2026-12-22 | 05 eval rerun on Haiku 5.5 with `GroundingCheck`, 5 batches (no code change): every check 5/5, 0/35 outside expected, sent back 2/35 (both misleading-sqli, 1 resend each), final ungrounded 0/35, ≈ $0.046, 117 s. Over 105 runs with the check: sent back 6, final ungrounded 1 | Repeat run: the check keeps firing where Haiku's asides were, and fixes them in one resend | `STUDY.md` | "Study: 05 eval on Haiku with the grounding check, second run" (see `git log`) |
@@ -1752,6 +1778,22 @@ Same idea, "final answer as a tool", but `create_agent` builds the tool from the
 <details><summary>Answer</summary>
 
 `create_agent` wraps a raw schema in an auto strategy and picks provider-native structured output when the model's profile says it is supported (Sonnet 5.5), otherwise a final tool (Haiku 5.5). With the provider strategy the API constrains the final message to the schema, so it can't fail validation in the usual way, and tool-level middleware such as `StrictToolsMiddleware` no longer touches the report. With the tool strategy a bad call is retried by `create_agent`. After a model upgrade, check which strategy you get now (a `Report` tool call in the transcript, or the request in LangSmith). If you need one fixed behaviour, pass `ToolStrategy(Report)` or `ProviderStrategy(Report)` explicitly.
+
+</details>
+
+76. `regress.py` checks 02/03 by reading what the run appended to the blocklist, not the report's `done` statuses. Why is that the stronger check, and what failure would the report-only check miss?
+
+<details><summary>Answer</summary>
+
+The blocklist line is the effect; `done` is the model's claim about it. A report can say a block is done when the human rejected it, when the tool call failed, or when it blocked the wrong IP; the original 03 report called a done block "pending". Checking the file catches all of those. The report checks (HIGH, at least 2 done) stay as a second line for what only the report carries.
+
+</details>
+
+77. Why is 05's `ungrounded` count a warning in the regression pass, while `outside expected` is a failure?
+
+<details><summary>Answer</summary>
+
+A check that fails at random teaches you to ignore it. With the grounding check, Haiku still lets about 1 in 100 asides through (after the 2-resend cap), so a 35-run pass would fail now and then with no code change. `outside expected` has been 0 on both models since the prompt rules, so a nonzero count really means something changed. The warning still prints, so a jump from 1/35 to 5/35 is visible.
 
 </details>
 
