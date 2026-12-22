@@ -22,7 +22,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langgraph.types import Command
 
-from agent import GROUNDING_NOTE, MAX_REGROUNDS, MODEL, SYSTEM, GroundingCheck, grounding
+from agent import GROUNDING_NOTE, MAX_REGROUNDS, MODEL, SYSTEM, TECHNIQUES_LINE, GroundingCheck, grounding
 from memory import Context, search_past_incidents
 
 # The researcher gets the single agent's rules unchanged, except that it reports to the writer, not to a person.
@@ -91,11 +91,14 @@ def build_supervisor(tools):
             # the writer can't search, so any ID the researcher didn't retrieve was added or garbled in writing
             g = grounding([*runtime.state["subagent_messages"], messages[-1]])
             bad = sorted(g["unretrieved_ids"] | g["unsourced_links"])
-            if not bad:
+            no_line = not TECHNIQUES_LINE.search(messages[-1].text)
+            if not bad and not no_line:
                 break
-            messages = [*messages, HumanMessage(
-                f"{GROUNDING_NOTE} Your report names {', '.join(bad)}, which are not in the findings. Remove them "
-                "(describe the behaviour in words if needed) and send the whole report again.")]
+            messages = [*messages, HumanMessage(GROUNDING_NOTE + (
+                f" Your report names {', '.join(bad)}, which are not in the findings. Remove them "
+                "(describe the behaviour in words if needed)." if bad else "") + (
+                " Your report has no closing TECHNIQUES line on a line of its own." if no_line else "")
+                + " Send the whole report again, ending with the TECHNIQUES line.")]
         else:
             messages = messages[:-1]  # out of resends: the last report goes out as is
         return Command(update={

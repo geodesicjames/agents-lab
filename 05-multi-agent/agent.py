@@ -57,6 +57,8 @@ ALERTS = [
 ]
 
 TECHNIQUE_ID = re.compile(r"\bT\d{4}(?:\.\d{3})?\b")
+# the line on its own, as eval.CITED_LINE parses it; "…benign. `TECHNIQUES: none`" mid-sentence doesn't count
+TECHNIQUES_LINE = re.compile(r"^\W*TECHNIQUES:", re.MULTILINE)
 MITIGATION_ID = re.compile(r"\bM1\d{3}\b")
 TECHNIQUE_URL = re.compile(r"https://attack\.mitre\.org/techniques/T\d{4}(?:/\d{3})?/")
 
@@ -84,6 +86,8 @@ class GroundingCheck(AgentMiddleware):
     """Send the final report back if it names a technique/mitigation ID or link the ATT&CK tools never returned.
 
     The prompt rule alone left about 5% of Haiku reports with such an ID (usually one ruled out by name, e.g. T1190).
+    Also sends back a report without its closing TECHNIQUES line: after the Prevent recurrence section was added,
+    Haiku dropped it in ~1 of 30 reports.
     """
 
     @hook_config(can_jump_to=["model"])
@@ -91,16 +95,27 @@ class GroundingCheck(AgentMiddleware):
         messages = state["messages"]
         if messages[-1].tool_calls:  # still investigating: only the final report is checked
             return None
-        g = grounding(messages)
-        bad = sorted(g["unretrieved_ids"] | g["unsourced_links"])
         tries = sum(m.type == "human" and m.text.startswith(GROUNDING_NOTE) for m in messages)
-        if not bad or tries >= MAX_REGROUNDS:
+        note = report_problems(messages)
+        if not note or tries >= MAX_REGROUNDS:
             return None
-        note = (f"{GROUNDING_NOTE} Your report names {', '.join(bad)}, which search_mitre_attack (techniques) or "
-                "mitigations_for (mitigations) did not return in this investigation. Either look it up, or remove the "
-                "ID or link and describe it in words. "
-                "Then send the whole report again, ending with the TECHNIQUES line.")
         return {"messages": [HumanMessage(note)], "jump_to": "model"}
+
+
+def report_problems(messages: list) -> str | None:
+    """The send-back note for the final report (messages[-1]), or None if it passes."""
+    g = grounding(messages)
+    bad = sorted(g["unretrieved_ids"] | g["unsourced_links"])
+    problems = []
+    if bad:
+        problems.append(f"Your report names {', '.join(bad)}, which search_mitre_attack (techniques) or "
+                        "mitigations_for (mitigations) did not return in this investigation. Either look it up, or "
+                        "remove the ID or link and describe it in words.")
+    if not TECHNIQUES_LINE.search(messages[-1].text):
+        problems.append("Your report has no closing TECHNIQUES line on a line of its own.")
+    if not problems:
+        return None
+    return f"{GROUNDING_NOTE} {' '.join(problems)} Then send the whole report again, ending with the TECHNIQUES line."
 
 
 def build_agent(tools):
@@ -126,6 +141,8 @@ if __name__ == "__main__":
         assert out["jump_to"] == "model" and "T1078, T1190" in out["messages"][0].text, out
         clean = [msgs[0], AIMessage("T1110.001 https://attack.mitre.org/techniques/T1110/001/\nTECHNIQUES: T1110.001")]
         assert check({"messages": clean}, None) is None
+        inline = [msgs[0], AIMessage("Verdict: benign. `TECHNIQUES: none`\nMore text.")]
+        assert "no closing TECHNIQUES line" in check({"messages": inline}, None)["messages"][0].text
         mit = ToolMessage("Mitigations for T1078:\n\nM1032 Multi-factor Authentication", name="mitigations_for", tool_call_id="3")
         assert grounding([msgs[0], mit, AIMessage("T1110.001; M1032 MFA; M1036")])["unretrieved_ids"] == {"M1036"}
         # mitigations_for echoes the T-ID it was given: that doesn't ground T1078
