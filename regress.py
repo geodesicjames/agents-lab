@@ -5,7 +5,7 @@ in STUDY.md used: final severity, both IPs blocked, every eval check n/n. A rare
 grounding check let through after its cap) is printed as a warning, not a failure.
 
 Usage: uv run python regress.py                      # Haiku, everything (≈ $0.11, ~8 min)
-       uv run python regress.py --model sonnet       # ≈ $1.10 (estimate from separate reruns)
+       uv run python regress.py --model sonnet       # ≈ $1.12, ~6 min
        uv run python regress.py --only 02,03         # just the components a change touched
        uv run python regress.py --selfcheck          # parsing checks only, no model calls
 """
