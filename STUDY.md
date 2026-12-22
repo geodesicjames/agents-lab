@@ -35,6 +35,9 @@ flowchart LR
     Sup -->|write_report tool| Wri[writer subagent<br/>no tools]
     Pipe -.->|TRIAGE=handoffs| Hand[one agent, two roles<br/>handoffs.py: HandoffMiddleware]
     Pipe -->|parallel, once| Corr
+    User --> Deep[06 research agent<br/>create_deep_agent: lead]
+    Deep -->|task| DRes[researcher subagent<br/>05's tools] -->|stdio| MCP
+    Deep & DRes -->|write_file / read_file| WS[(06-deep-agents/workspace/run/<br/>FilesystemBackend)]
 
     MA -->|stdio| MCP[ops-mcp server<br/>03-MCP/server.py]
     Graph -->|stdio, one session| MCP
@@ -125,6 +128,12 @@ flowchart LR
 | Batch approval gate | One `interrupt()` after the batch with every proposal; resume with `Command(resume={item: decision})`, validated and failing closed; side effects in a separate node after it | `05-multi-agent/gate.py:41-67`, `05-multi-agent/pipeline.py:107-118`, `:147-164` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]`; a raw schema becomes a provider-native format or a final tool call, picked from the model profile | `05-multi-agent/correlate.py:22-37`, `src/agents_lab/report.py:11-20`, `02-create-agent/agent.py:91`, `03-MCP/agent.py:50` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
+| Deep agent harness | `create_deep_agent` = `create_agent` + planning, filesystem, subagents (`task`), summarization, prompt caching; returns a compiled LangGraph graph | `06-deep-agents/research.py:84-91` | [Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview) |
+| Todo planning tool | `TodoListMiddleware` adds `write_todos`; the agent keeps a plan in state and updates statuses (opt-in since deepagents 0.7) | `06-deep-agents/research.py:88` | [Deep Agents customization](https://docs.langchain.com/oss/python/deepagents/customization) |
+| Agent filesystem and backends | File tools over a pluggable backend: state (per thread), real disk (`FilesystemBackend`, `virtual_mode`), store; `CompositeBackend` routes by path | `06-deep-agents/research.py:72-75` | [Backends](https://docs.langchain.com/oss/python/deepagents/backends) |
+| Files as agent hand-off | A subagent writes notes to a file and returns a pointer; the lead reads it when needed, keeping its context small | `06-deep-agents/research.py:48-53` | [Subagents](https://docs.langchain.com/oss/python/deepagents/subagents) |
+| Agent skills | A `SKILL.md` folder: name + description always in the prompt, the body read on demand (progressive disclosure); per agent via `skills=` | `06-deep-agents/skills/`, `06-deep-agents/research.py:82,90` | [Skills](https://docs.langchain.com/oss/python/deepagents/skills) |
+| Tool name collisions | Two tools with one name: one silently shadows the other; rename on load | `06-deep-agents/research.py:55-68` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Lookup tool over structured data | When the key is already known (a technique ID), a tool is a dict join over the source data, not a vector search: exact, no threshold, no wrong hits | `05-multi-agent/attack.py:61-91`, `05-multi-agent/tools.py:53-76` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Grounding per source | Each kind of ID must come from the tool that owns it (T-IDs from search, M-IDs from the mitigation lookup), so one tool's echo can't ground another's claim | `05-multi-agent/agent.py:64-77` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Runbook vs ATT&CK mitigations | Local response policy (read whole, drives severity and blocks) vs generic preventive controls (looked up per technique, go in the report) | `03-MCP/data/runbook.md`, `05-multi-agent/agent.py:47-49` | — |
@@ -1446,6 +1455,56 @@ uv run python regress.py --selfcheck       # parser asserts, no model calls
 - First run (2026-12-22, Haiku): all five PASS, ≈ $0.108, 7 min 50 s; one warning (05 ssh-bruteforce-failed ungrounded 1/5). One 03 run cost 4× the others (115k input tokens): after `SummarizationMiddleware` compressed the history, it re-gathered evidence. That's a cost signal the pass doesn't judge.
 - First Sonnet pass (2026-12-22): all five PASS, no warnings, ≈ $1.12 (01 $0.045, 02 $0.125, 03 $0.117, 04 $0.251, 05 $0.584), 5 min 43 s, faster than Haiku's 7 min 50 s. The first run of each agent costs more: 02 run 1 was $0.066 against ≈ $0.030 for runs 2-3, mostly because it wrote 7.0k cache tokens where the later runs wrote ≈ 2.6k (the prompt cache starts cold), plus a longer answer.
 
+### 3.11 Week 6: Deep Agents (`06-deep-agents/research.py`)
+
+**Purpose.** The plan's Week 6 build is a research agent that takes a topic, plans, searches, writes notes to files and produces a report. Here the topic is a security brief over the same sample log, and the tools are 05's tools reused (ops-mcp, `search_mitre_attack`, `mitigations_for`). What's new is the **harness**: [`create_deep_agent`](https://docs.langchain.com/oss/python/deepagents/overview) adds planning, a filesystem, subagents and summarization around the same `create_agent` loop. Week 7 rebuilds the same agent on the Claude Agent SDK, so this file is the baseline for that comparison.
+
+```mermaid
+flowchart LR
+    U([topic]) --> L[lead agent<br/>write_todos, task, files]
+    L -->|"task('researcher', question)"| R[researcher subagent<br/>logs, IPs, ATT&CK, mitigations]
+    R -->|write_file| N[/workspace/notes/*.md/]
+    L -->|read_file| N
+    L -->|write_file, edit_file| Rep[/workspace/report.md/]
+    L --> A([3-line summary + path])
+```
+
+**Key code.**
+```python
+backend = CompositeBackend(default=StateBackend(), routes={            # research.py:72-75
+    "/workspace/": FilesystemBackend(root_dir=str(workspace), virtual_mode=True),
+    "/skills/": FilesystemBackend(root_dir=str(SKILLS), virtual_mode=True)})
+researcher = {"name": "researcher", "description": "...", "system_prompt": RESEARCHER,
+              "tools": tools,                                          # :76-83  not inherited from the lead
+              "skills": ["/skills/attack-mapping/"]}                   #   nor are skills
+return create_deep_agent(model=init_chat_model(MODEL, ...), tools=[],  # :84-91  the lead has no research tools
+    system_prompt=SYSTEM, middleware=[TodoListMiddleware()],           # write_todos is opt-in since 0.7
+    subagents=[researcher], skills=["/skills/incident-brief/"], backend=backend)
+```
+- **What the harness gives you.** Without writing any of it, the lead gets `write_todos` (via `TodoListMiddleware`), the file tools (`ls`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, from `FilesystemMiddleware`), and `task` (from `SubAgentMiddleware`, because a subagent exists). It also gets summarization of long histories, offloading of large tool results to files, and Anthropic prompt caching. In 05 the equivalents were hand-built: `research`/`write_report` tools returning `Command` for subagents, `subagent_messages` for the transcript, and `AnthropicPromptCachingMiddleware` added by hand. The result is still a compiled LangGraph graph (`CompiledStateGraph`): `astream`, checkpointers, `subgraphs=True` streaming and LangSmith tracing all work as before.
+- **Files are the hand-off between agents.** The researcher writes its notes to a file and returns only the name and two lines. The lead reads the file when it writes the report. That's context isolation, like 05's supervisor, but the findings live in a file instead of in a tool message. The lead's context stays small while the notes can be long, and the notes outlive the run.
+- **Backends decide where files live.** [`StateBackend`](https://docs.langchain.com/oss/python/deepagents/backends) (the default) keeps files in graph state, scoped to the thread. `FilesystemBackend` writes real files. `CompositeBackend` routes by path prefix. Only `/workspace/` goes to disk, so you can read the notes after the run. The harness's own files (`/large_tool_results/`, `/conversation_history/`) stay in state. `virtual_mode=True` is what actually sandboxes the paths; `root_dir` alone doesn't stop `..` or absolute paths.
+- **The lead has no research tools** (`tools=[]`). It can only plan, delegate, read and write. That forces delegation, and it keeps 05's tool descriptions out of the lead's prompt.
+- **Skills** ([docs](https://docs.langchain.com/oss/python/deepagents/skills)): a folder with a `SKILL.md` (YAML frontmatter `name` + `description`, then Markdown instructions). Only the name and description go into the system prompt. The agent reads the body with `read_file` when the task matches: that's *progressive disclosure*, so instructions cost tokens only when used. Two skills, one per agent: `skills/incident-brief/` (the lead's report structure and evidence rules, moved out of `SYSTEM`) and `skills/attack-mapping/` (05's mapping rules: failed attempt ≠ success, sudo → T1548.003, IDs only from the tools). Each prompt now just says "read the skill first". Both use the format Claude Code and the Claude Agent SDK read, so Week 7 reuses the files unchanged. Single-skill source paths (`/skills/incident-brief/`) need deepagents ≥0.7.45; a directory of skills (`/skills/`) would give both agents both skills.
+- **Tool name collisions are silent** (`research.py:55-68`). ops-mcp has a `read_file` (data folder, argument `path`), and the harness adds its own `read_file` (backend, argument `file_path`). With both in the researcher's tool list, the MCP one won: `read_file("/skills/attack-mapping/SKILL.md")` went to ops-mcp and came back "access outside data/ denied". The researcher then pieced the skill together with `grep` for `'a'`, `'e'` and so on. Nothing warned. `without_collisions()` renames MCP tools that clash with harness names to `ops_<name>`. Mounting `03-MCP/data` as a backend route instead was rejected, because the agent could then write next to the blocklist.
+- **A fresh workspace per run** (`research.py:99`): the lead's first move is `ls /workspace`. In a shared folder, an earlier run's notes would pass for new research.
+- **Cost line** via `UsageMetadataCallbackHandler` in `config["callbacks"]` (`:101`), as in 02/03. It counts subagent and summarization calls too.
+
+**First runs** (Haiku, 2026-12-22). Two runs on the default topic, and both produced a good brief: exact log lines, the db01 compromise first, the 203.0.113.45 guessing as unsuccessful, the deploy logins as routine, ATT&CK IDs with links, mitigations, and honest open questions (did `x.sh` run?). The plans differed. Run 1 used one research task (18 researcher tool calls), then the lead wrote the report and edited it twice. Run 2 used two tasks ("what happened", then a dedicated ATT&CK mapping pass with 9 searches and 7 mitigation lookups). Run 2 cost ≈ $0.015. With skills (after the collision fix): both agents read their skill first, the researcher mapped exactly 05's expected set for this incident (T1110.001, T1078, T1548.003, T1105), the report followed the skill's structure (Summary, Findings with evidence tables, ATT&CK table with sources, Prevention, Open questions), ≈ $0.012.
+
+> NOTE: Nothing yet checks the report against the notes. In run 2 the lead's summary calls T1105 "my reading", an interpretation added in writing. 05's `grounding()` compares the report's IDs with tool results, and the 06 equivalent would compare the report with the notes files. Run 1's lead also recomputed two time gaps from the notes (3m38s → 3m36s; it was right). That's useful, but it's the writer doing analysis.
+
+**Alternatives.**
+- **05's hand-built supervisor**: full control over every message and the transcript, but you write the subagent plumbing yourself. The harness trades that control for defaults, such as its built-in system prompt and summarization thresholds, that you configure rather than write.
+- **`StateBackend` only**: simpler, but the notes disappear with the thread unless you read them out of state. `StoreBackend` would keep them across threads (long-term memory, as in 05's store).
+- **The built-in `general-purpose` subagent instead of a named one**: it inherits the lead's tools, and the lead has none here. A named subagent with its own prompt carries the grounding rules.
+
+**Gotchas.**
+- **Version floor:** deepagents 0.7.55 needs langchain ≥1.7.1 and langgraph ≥1.3.5, so adding it upgraded the whole stack. The regression pass on the new versions is in the change log.
+- `write_todos` is **opt-in since deepagents 0.7**. Older examples assume it's built in.
+- Subagents **don't inherit** the lead's tools, middleware or (except general-purpose) skills; set them on the subagent dict.
+- Passing a callable as `backend=` is deprecated since 0.5. Pass an instance.
+
 ## 4. One request, end to end
 
 _Trace a single request through the triage graph: each node, the state before and after, MCP tool calls, what the checkpointer saves, and what shows up in LangSmith._
@@ -1531,6 +1590,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-22 | Week 6 starts: `06-deep-agents/research.py`, a `create_deep_agent` lead (planning via `TodoListMiddleware`, file tools, `task`) with a `researcher` subagent that reuses 05's tools; `CompositeBackend` puts `/workspace/` (notes, report; a fresh folder per run, gitignored) and `/skills/` on disk, the rest in state. Two skills (`incident-brief` for the lead, `attack-mapping` for the researcher) replace prompt rules. Fixed a silent tool-name collision (ops-mcp `read_file` vs the harness's) by renaming MCP tools to `ops_<name>`. Haiku runs ≈ $0.012–0.015 each; the skills run maps exactly 05's expected set and follows the brief structure | Deep agent harness: planning, virtual filesystem and backends, subagents, files as hand-off, skills with progressive disclosure; tool name collisions | `06-deep-agents/research.py`, `06-deep-agents/skills/` (new), `.gitignore`, `CLAUDE.md`, `STUDY.md` | "06: deep research agent with planning, files, a researcher subagent and skills" (see `git log`) |
 | 2026-12-22 | Stack upgrade for deepagents (langchain 1.5.2→1.7.1, langchain-core 1.8.4→1.9.6, langchain-anthropic 1.7.12→1.9.3, langgraph 1.2.24→1.3.6) and a fix: since the `Prevent recurrence` section, Haiku dropped the closing `TECHNIQUES` line in ~1 of 30 reports (single benign 1/5; handoffs ssh-compromise 1/5, writing it inline in the verdict sentence instead), so `GroundingCheck` (via `report_problems`) and the supervisor's writer loop now send such a report back. Old-stack variant evals before the fix: handoffs FAIL (that miss), supervisor FAIL (ssh-compromise all expected 3/5, mitigations misfit 1/5: the writer dropped a mapped technique but kept its mitigations). New stack, Haiku: all 8 self-checks ok; full `regress.py` 01–05 PASS ≈ $0.101 (35/35 TECHNIQUES lines, 0 resends; 01–03 strict tools fine on langchain-anthropic 1.9.3); handoffs 05 PASS ≈ $0.078 (35/35, 1 resend); supervisor rerun: see the next entry | Regression pass as the safety net for a dependency upgrade; enforce a machine-readable output contract in middleware, not the prompt | `pyproject.toml`, `uv.lock`, `05-multi-agent/agent.py`, `05-multi-agent/supervisor.py`, `STUDY.md` | "Upgrade stack for deepagents; send back reports missing the TECHNIQUES line" (see `git log`) |
 | 2026-12-22 | 05 `mitigations_for(technique_id)`: exact lookup over all ATT&CK mitigations (course-of-action + "mitigates" relationships from the local bundle, sub-technique falls back to parent); triage prompt and both writer prompts gain a `Prevent recurrence:` section; `grounding()` checks M-IDs against `mitigations_for` output only; sweep excluded from the tool; eval adds `mitigations only from mapped techniques` (hard) and `runs listing a mitigation` (info, skipped by `regress.py`). Runbook grows from 3 SSH rules to 10 (SSH/Web/General) in 01/02/03 copies. Haiku: full regress 01–04 PASS, 05 one benign format slip (inline TECHNIQUES); 05 rerun PASS, mitigation checks 10/10 everywhere, ≈ $0.103 full / $0.058 05 | Exact lookup tool vs retrieval; grounding per source tool; local runbook vs generic mitigations | `05-multi-agent/attack.py`, `tools.py`, `agent.py`, `supervisor.py`, `handoffs.py`, `correlate.py`, `pipeline.py`, `eval.py`, `regress.py`, `03-MCP/data/runbook.md` (+ 01/02 copies), `STUDY.md` | "05: ATT&CK mitigations lookup + 10-rule response runbook" (see `git log`) |
 | 2026-12-22 | 05 handoffs (`TRIAGE=handoffs`): researcher and writer as roles of one `create_agent`; `hand_off_to_writer` / `hand_back_to_researcher` tools set `active`, `HandoffMiddleware` swaps the prompt and filters tools per call. First eval: ssh-compromise TECHNIQUES 4/5 from role confusion and a reused prompt; writer prompt rewritten. Haiku eval 5 batches: all checks pass, 0 grounding resends, ≈ $0.064 (1.4× single, vs 2.7× supervisor), 139 s; cache writes double at the handoff. `pipeline.py` picks the triage builder from a dict | Handoff pattern via middleware and state; role confusion in shared history; cache invalidation from changing tools | `05-multi-agent/handoffs.py` (new), `05-multi-agent/pipeline.py`, `STUDY.md` | "05: handoffs between researcher and writer roles (TRIAGE=handoffs)" (see `git log`) |
@@ -2219,6 +2279,21 @@ A prompt line lowers the rate but can't guarantee the format. A check after the 
 
 </details>
 
+89. In the first skills run, the researcher couldn't read its own `SKILL.md` and ended up grepping it for single letters. What caused it, why was there no error at build time, and why rename rather than drop the tool?
+
+<details><summary>Answer</summary>
+
+Two tools shared the name `read_file`: ops-mcp's (data folder, argument `path`) and the harness's file tool (backend, argument `file_path`). With duplicate names, one silently shadows the other. The model's call went to ops-mcp, which denied the `/skills/...` path. Neither `create_deep_agent` nor `create_agent` checks for duplicate names. Renaming the MCP tool to `ops_read_file` (`without_collisions`, `research.py:58-68`) keeps the researcher's access to `runbook.md` and `ip_intel.json`. Dropping it would lose that, and mounting the data folder in the backend would make it writable.
+
+</details>
+
+90. Compare how findings travel from researcher to writer in 05's supervisor and in the 06 deep agent. What does writing notes to a file buy, and what does it cost?
+
+<details><summary>Answer</summary>
+
+In 05 the researcher's whole final message is the `research` tool's result, so it sits in the supervisor's context, and `write_report` passes it to the writer as a message. In 06 the researcher writes a notes file and returns only its name and two lines. The lead reads the file when it writes the report. The lead's context stays small however long the notes get, the notes outlive the run (you can read them, and a later run could reuse them), and many researchers can write separate files. The cost: an extra `read_file` turn, and the lead has to remember to read the file. Grounding also has to check the report against files, not tool messages, which 06 doesn't do yet.
+
+</details>
 
 ## 7. Ideas for the product version
 

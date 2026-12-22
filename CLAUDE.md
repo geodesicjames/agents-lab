@@ -39,7 +39,10 @@ uncertain or temporary with `> NOTE:`.
 Week 5 is built (2026-12-22): ATT&CK retrieval (fastembed + InMemoryVectorStore + BM25 hybrid) and an exact
 mitigations lookup, long-term memory of past incidents (LangGraph store, Postgres), supervisor and handoff variants
 (`TRIAGE=supervisor|handoffs`; the single agent stays the default), and a batch approval gate. `regress.py` reruns
-01–05 on one model. Next: Week 6 (Deep Agents), not started.
+01–05 on one model.
+Week 6 (started 2026-12-22): Deep Agents. `06-deep-agents/research.py` is a `create_deep_agent` research agent
+(planning, files, a researcher subagent) reusing 05's tools. Next: skills, a grounding check of the report against
+the notes, long-task context management, and a comparison with the 05 graph. Week 7 rebuilds it on the Claude Agent SDK.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -48,12 +51,17 @@ mitigations lookup, long-term memory of past incidents (LangGraph store, Postgre
 - **Week 4 — LangGraph (done).** Typed-dict state, nodes, conditional edges, reducers, MemorySaver →
   Postgres checkpointer, threads, streaming. Build a triage graph that calls ops-mcp tools
   (classify → route to 3 branches → merge → respond). Debug in LangGraph Studio.
+- **Week 6 — Deep Agents and long-running work (current).** Planning (todo tool), a virtual filesystem, subagents
+  and skills, context management on long tasks. Build: a research agent that takes a topic, plans, searches, writes
+  notes to files and produces a report.
 - **Week 5 — Agentic RAG, memory, multi-agent (built).** Retrieval as a tool the agent calls on
   demand; short-term (checkpointer) vs long-term memory (LangGraph store); supervisor and handoff patterns;
   when not to go multi-agent. Interrupts and time travel were covered in Week 4. Build a supervisor with
   two subagents (researcher, writer), a retrieval tool over runbooks and past incidents, and an approval gate.
 
 ## Version gotchas
+- Since 2026-12-22: langchain 1.7, langgraph 1.3, langchain-anthropic 1.9, deepagents 0.7.55 (pre-1.0: check its
+  docs for each feature's minimum version).
 - LangChain/LangGraph 1.x only. Use `create_agent`; `AgentExecutor` and `create_react_agent`
   are old/deprecated. Ignore pre-1.0 examples, and check current docs before suggesting APIs.
 
@@ -70,4 +78,5 @@ mitigations lookup, long-term memory of past incidents (LangGraph store, Postgre
 - `05-multi-agent/` — Week 5: `pipeline.py` (batch graph: triage per alert ∥ sweep → merge → remember → approve → act),
   `agent.py` (triage agent, grounding check), `attack.py`/`hybrid.py`/`tools.py` (ATT&CK retrieval, mitigations),
   `memory.py` (store), `supervisor.py`, `handoffs.py`, `gate.py`, `correlate.py` (sweep), `eval.py`
+- `06-deep-agents/` — Week 6: `research.py` (deep agent; per-run notes and report in `workspace/<run>/`, gitignored)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
