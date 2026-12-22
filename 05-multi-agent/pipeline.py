@@ -37,9 +37,13 @@ from attack import load_attack_store  # noqa: E402
 from correlate import Incident, build_correlator, run_sweep, with_other_activity  # noqa: E402
 from gate import act, approve  # noqa: E402
 from memory import Context, alert_ips, postgres_store, remember, search_past_incidents, tenant_of  # noqa: E402
+from handoffs import build_handoffs  # noqa: E402
 from supervisor import build_supervisor, transcript  # noqa: E402
 
-TRIAGE = os.getenv("TRIAGE", "single")  # "supervisor": researcher + writer under a supervisor (supervisor.py)
+# "supervisor": researcher + writer under a supervisor (supervisor.py); "handoffs": the two roles in one agent (handoffs.py)
+TRIAGE = os.getenv("TRIAGE", "single")
+BUILDERS = {"single": lambda tools: build_agent([*tools, search_past_incidents]),
+            "supervisor": build_supervisor, "handoffs": build_handoffs}
 from tools import make_attack_tool  # noqa: E402
 
 
@@ -65,7 +69,7 @@ class BatchState(TypedDict):
 
 def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None):
     # the triage agent gets the memory tool; the sweep doesn't need history
-    agent = build_supervisor(tools) if TRIAGE == "supervisor" else build_agent([*tools, search_past_incidents])
+    agent = BUILDERS[TRIAGE](tools)
     correlator = build_correlator(MODEL, tools)
 
     def fan_out(state: BatchState) -> list:
