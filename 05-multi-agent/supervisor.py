@@ -22,7 +22,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langgraph.types import Command
 
-from agent import GROUNDING_NOTE, MAX_REGROUNDS, MODEL, SYSTEM, TECHNIQUES_LINE, GroundingCheck, grounding
+from agent import GROUNDING_NOTE, MAX_REGROUNDS, MODEL, SYSTEM, TECHNIQUES_LINE, GroundingCheck, grounding, redact
 from memory import Context, search_past_incidents
 
 # The researcher gets the single agent's rules unchanged, except that it reports to the writer, not to a person.
@@ -100,7 +100,8 @@ def build_supervisor(tools):
                 " Your report has no closing TECHNIQUES line on a line of its own." if no_line else "")
                 + " Send the whole report again, ending with the TECHNIQUES line.")]
         else:
-            messages = messages[:-1]  # out of resends: the last report goes out as is
+            # out of resends: drop the unanswered note; code cuts the IDs the writer still added
+            messages = [*messages[:-2], messages[-2].model_copy(update={"content": redact(messages[-2].text, set(bad))})]
         return Command(update={
             "subagent_messages": messages,
             "messages": [ToolMessage(messages[-1].text, tool_call_id=runtime.tool_call_id)],

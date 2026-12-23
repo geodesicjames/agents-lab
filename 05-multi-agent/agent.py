@@ -87,7 +87,17 @@ def grounding(messages: list) -> dict[str, set[str]]:
     }
 
 GROUNDING_NOTE = "[grounding check]"
-MAX_REGROUNDS = 2  # each resend is a model call; after this many the report goes out as is, and the eval still flags it
+MAX_REGROUNDS = 2  # each resend is a model call; after this many, code redacts what is still ungrounded (eval flags it)
+REDACTED = "[unverified ID removed]"  # visible to the reader, and how eval.score still counts the report as ungrounded
+
+
+def redact(text: str, bad: set[str]) -> str:
+    """Code's last word once the resends run out: IDs and links no tool returned are cut, whatever the model wrote."""
+    for link in (b for b in bad if b.startswith("http")):  # links first: an ungrounded link holds its ID
+        text = text.replace(link, REDACTED)
+    for i in (b for b in bad if not b.startswith("http")):
+        text = re.sub(rf"\b{re.escape(i)}\b(?!\.\d)", REDACTED, text)  # T1078 must not clip a grounded T1078.001
+    return text
 
 
 class GroundingCheck(AgentMiddleware):
@@ -110,8 +120,12 @@ class GroundingCheck(AgentMiddleware):
             trimmed = [messages[-1].model_copy(update={"content": body})]
             messages = [*messages[:-1], *trimmed]
         note = report_problems(messages)
-        if not note or tries >= MAX_REGROUNDS:
+        if not note:
             return {"messages": trimmed} if trimmed else None
+        if tries >= MAX_REGROUNDS:  # out of resends: the rule holds in code, not by the model's compliance
+            g = grounding(messages)
+            bad = g["unretrieved_ids"] | g["unsourced_links"]
+            return {"messages": [messages[-1].model_copy(update={"content": redact(messages[-1].text, bad)})]}
         return {"messages": [*trimmed, HumanMessage(note)], "jump_to": "model"}
 
 
@@ -183,7 +197,11 @@ if __name__ == "__main__":
         assert grounding([msgs[0], AIMessage(hist)])["unretrieved_ids"] == {"T1078", "T1053.003"}  # no lookup: not grounded
         assert grounding([msgs[0], past, AIMessage(hist + "\nT1078 Valid Accounts")])["unretrieved_ids"] == {"T1078"}  # mapped
         capped = [msgs[0], *[HumanMessage(f"{GROUNDING_NOTE} …")] * MAX_REGROUNDS, msgs[1]]
-        assert check({"messages": capped}, None) is None  # out of resends: let it through
+        out = check({"messages": capped}, None)  # out of resends: no jump, the ungrounded IDs and link are cut
+        assert "jump_to" not in out and out["messages"][0].text == (
+            f"T1110.001 https://attack.mitre.org/techniques/T1110/001/ and {REDACTED} {REDACTED}; left out {REDACTED}"), out
+        assert redact("T1078 and T1078.001, see https://attack.mitre.org/techniques/T1078/", {"T1078"}) == \
+            f"{REDACTED} and T1078.001, see https://attack.mitre.org/techniques/{REDACTED}/"
         # a resend that replies to the check before the report: the reply is cut, and the IDs it names don't count
         draft = "**Triage: password guessing**\nT1110.001 https://attack.mitre.org/techniques/T1110/001/\nTECHNIQUES: T1110.001"
         resend = [msgs[0], AIMessage(draft.replace("T1110.001 h", "T1110.001, ruled out T1078 h"), id="a1"),

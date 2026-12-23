@@ -165,13 +165,14 @@ def usd(total: Counter, model: str) -> float | None:
 
 def score(alert: int, messages: list, report: str) -> dict:
     """One alert's result: `messages` is the triage conversation, `report` what a reader gets (triage + sweep)."""
-    from agent import GROUNDING_NOTE, MITIGATION_ID, grounding
+    from agent import GROUNDING_NOTE, MITIGATION_ID, REDACTED, grounding
 
     g = grounding(messages)
     return {
         "alert": alert,
         "cited": cited(report),
-        "ungrounded": g["unsourced_links"] | g["unretrieved_ids"],
+        # a redaction means the model ran out of resends with an ungrounded ID: code removed it, the eval still counts it
+        "ungrounded": g["unsourced_links"] | g["unretrieved_ids"] | ({REDACTED} if REDACTED in messages[-1].text else set()),
         "mitigations": set(MITIGATION_ID.findall(messages[-1].text)),  # the triage report's own, not the sweep's
         "flagged": other_activity_ips(report),
         "searches": sum(m.type == "tool" and m.name == "search_mitre_attack" for m in messages),
