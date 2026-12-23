@@ -1,4 +1,5 @@
-# Week 8: guards on every push (no API key, no cost); the model eval suite on demand and weekly, on two models.
+# Week 8: guards on every push (no API key, no cost); the model eval suite only on demand (gh workflow run evals), on two models.
+# No schedule: every paid run is started by hand (decided 2026-12-23).
 # Secrets the model job needs (repo Settings → Secrets and variables → Actions): ANTHROPIC_API_KEY, LANGSMITH_API_KEY.
 name: evals
 
@@ -6,8 +7,6 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-  schedule:
-    - cron: "0 6 * * 1"  # Mondays 06:00 UTC: catches drift from model updates with no code change
 
 jobs:
   guards:
@@ -38,7 +37,7 @@ jobs:
           uv run python 08-evals/facts.py --selfcheck
 
   model:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch'
     needs: guards
     runs-on: ubuntu-latest
     strategy:
