@@ -13,6 +13,7 @@ Run: uv run python 06-deep-agents/research.py ["topic"]     (notes and report: 0
 """
 import asyncio
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from attack import load_attack_store  # noqa: E402
 from tools import make_attack_tool, make_mitigations_tool  # noqa: E402
 
 from agents_lab.usage import usage_lines  # noqa: E402
+from grounding import GROUNDING_NOTE, NotesGuard, ReportCheck  # noqa: E402
 
 WORKSPACE = HERE / "workspace"
 SKILLS = HERE / "skills"  # SKILL.md folders, the same format Claude Code and the Agent SDK read (Week 7)
@@ -80,12 +82,14 @@ def build_research_agent(tools, workspace: Path):
         "system_prompt": RESEARCHER,
         "tools": tools,  # subagents don't inherit the lead's tools
         "skills": ["/skills/attack-mapping/"],  # nor its skills: each agent gets only the skill it needs
+        "middleware": [NotesGuard()],  # hop 1: notes may cite only what this researcher's tools returned
     }
     return create_deep_agent(
         model=init_chat_model(MODEL, model_provider="anthropic"),
         tools=[],  # the lead only plans, delegates and writes; research tools are the subagent's
         system_prompt=SYSTEM,
-        middleware=[TodoListMiddleware()],  # write_todos is opt-in since deepagents 0.7
+        # write_todos is opt-in since deepagents 0.7; ReportCheck is hop 2: report vs notes and the log
+        middleware=[TodoListMiddleware(), ReportCheck(workspace)],
         subagents=[researcher],
         skills=["/skills/incident-brief/"],  # name + description go in the prompt; the body is read when needed
         backend=backend,
@@ -96,7 +100,8 @@ async def main(topic: str) -> None:
     attack_tools = await asyncio.to_thread(lambda: [make_attack_tool(load_attack_store()), make_mitigations_tool()])
     async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
         # a fresh folder per run: the lead starts with ls, and an old run's notes would pass for new research
-        workspace = WORKSPACE / datetime.now().strftime("%Y%m%d-%H%M%S")
+        # seconds alone collide when runs start together (they then overwrite each other's notes): add a random suffix
+        workspace = WORKSPACE / f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
         agent = build_research_agent(without_collisions([*await load_mcp_tools(session), *attack_tools]), workspace)
         usage = UsageMetadataCallbackHandler()  # every model call, subagents and summarization included
         async for chunk in agent.astream({"messages": [{"role": "user", "content": topic}]},
@@ -108,6 +113,10 @@ async def main(topic: str) -> None:
                     who = "researcher" if ns else "lead"
                     for call in getattr(m, "tool_calls", None) or []:
                         print(f"  [{who}] {call['name']}({str(call['args'])[:90]})")
+                    if m.type == "tool" and m.text.startswith("Not written"):  # NotesGuard refused a notes write
+                        print(f"  [{who}] ✗ notes refused: {m.text[:120]}")
+                    if m.type == "human" and m.text.startswith(GROUNDING_NOTE):  # ReportCheck sent the report back
+                        print(f"  [{who}] ✗ report sent back: {m.text[:160]}")
                     if m.type == "ai" and not m.tool_calls and not ns:
                         print(f"\n{m.text}")
     print(f"files: {workspace}")
