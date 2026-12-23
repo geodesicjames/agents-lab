@@ -30,6 +30,7 @@ from memory import Context, namespace
 from pipeline import pipeline
 
 SEED_KEY = "seed-"
+TEAM = Counter()  # multi-agent variants: cases, re-asks, cases with a re-ask (test_case fills it; printed at the end)
 TOTAL = Counter()  # tokens by billing class, every setup run in this process (the judge's calls not included)
 
 

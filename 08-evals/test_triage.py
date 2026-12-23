@@ -15,7 +15,7 @@ from langsmith import testing as t
 
 from cases import CASES, GATE_PROPOSES, SETUPS
 from checks import leaked, prompts, rule_checks, team_metrics
-from harness import run_setup
+from harness import TEAM, run_setup
 from judge import judge
 
 pytestmark = pytest.mark.model
@@ -56,6 +56,7 @@ def test_case(name: str):
     t.log_feedback(key="regrounds", score=r["regrounds"])  # informational: sends back by the grounding check
     if team := team_metrics(r["messages"]):  # TRIAGE=supervisor|handoffs
         t.log_feedback(key="reasks", score=team["reasks"])  # informational: follow-ups the coordinator needed
+        TEAM.update(cases=1, reasks=team["reasks"], reasked=team["reasks"] > 0)
         t.log_feedback(key="first_reply_substantive", score=int(team["first_reply_substantive"]))
         kept["first_reply_substantive"] = team["first_reply_substantive"]  # a result or a concrete partial, not "on it"
     assert all(kept.values()), {k: v for k, v in kept.items() if not v}

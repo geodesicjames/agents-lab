@@ -36,7 +36,9 @@ def pytest_configure(config):
 
 
 def pytest_terminal_summary(terminalreporter):
-    from harness import TOTAL
+    from harness import TEAM, TOTAL
+    if TEAM:  # counted locally: LangSmith's feedback aggregates can lag
+        terminalreporter.write_line(f"coordinator: re-asked in {TEAM['reasked']} of {TEAM['cases']} cases, {TEAM['reasks']} re-asks")
     if TOTAL:
         from agent import MODEL
         from eval import usd

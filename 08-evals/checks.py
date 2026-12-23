@@ -38,8 +38,9 @@ def rule_checks(case, r: dict, triage_text: str) -> dict[str, bool]:
 def team_metrics(messages: list) -> dict | None:
     """Multi-agent variants only: how often the coordinator re-asked, and whether the first reply had content.
 
-    In the AI Village data (Dec 22, 2026 export) a quick "on it" first reply drew a follow-up 45% of the time against
-    17% for a substantive one, within the same agents. Here the "first reply" is the researcher's first findings
+    In the AI Village data (Dec 22, 2026 export) re-asks track waiting, not "on it" replies: matched on how long the
+    real answer took, re-pings after an "on it" ran close to those after a full reply (29% vs 25%). So the re-ask count
+    is a coordinator property; first-reply content is checked too, but it won't stop re-asks on its own. Here the "first reply" is the researcher's first findings
     (supervisor) or the first hand-off's `mapped` argument (handoffs); "none" (nothing to map) counts as a result.
     """
     from facts import substantive

@@ -182,7 +182,8 @@ flowchart LR
 | Meaning-based rule presence | Exact text calls a reworded rule "dropped"; an LLM judge checks only the sentences an exact match misses. Small embeddings can't do it (a rule and its negation score alike) | `08-evals/test_triage.py:89-119` | [LLM-as-judge](https://docs.langchain.com/langsmith/llm-as-judge) |
 | CI for agents | Deterministic guards on every push (no key, no cost); model evals on demand and on a schedule, a matrix over models, secrets from the repo | `.github/workflows/evals.yml` | [GitHub Actions](https://docs.github.com/en/actions), [LangSmith CI](https://docs.langchain.com/langsmith/pytest) |
 | Fact survival across context and files | Count concrete facts (IPs, log times, IDs, paths) that left the context and check the report and the agent's own files separately: offloaded is not forgotten | `08-evals/facts.py:26-55` | [Context engineering](https://docs.langchain.com/oss/python/deepagents/context-engineering) |
-| Coordinator re-asks | In multi-agent variants, count the supervisor's follow-up `research` calls and hand-backs, and require the first reply to carry a fact or "none" | `08-evals/checks.py:38-54`, `08-evals/test_triage.py:57-60` | [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
+| Coordinator re-asks | In multi-agent variants, count the supervisor's follow-up `research` calls and hand-backs, and require the first reply to carry a fact or "none"; totals printed per run | `08-evals/checks.py:38-56`, `08-evals/test_triage.py:57-61`, `08-evals/harness.py:33` | [Multi-agent](https://docs.langchain.com/oss/python/langchain/multi-agent) |
+| Prompt A/B with repeats | Change one prompt sentence, run the suite several times per version (fingerprint tells them apart), compare pass rate and behaviour counts with a significance test before keeping it | `STUDY.md` §3.14 "A prompt change, measured", `08-evals/fingerprint.py` | [LangSmith: compare experiments](https://docs.langchain.com/langsmith/compare-experiment-results) |
 | Machine-readable output line | Ask for a final `TECHNIQUES:` line so code can score the answer without parsing prose | `05-multi-agent/agent.py:50`, `05-multi-agent/eval.py:58-61` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 
 ## 3. Walkthrough by component
@@ -1855,6 +1856,23 @@ Every first reply was substantive, yet the supervisor still re-asked in about ha
 
 **The judge.** Sonnet 5.5 (not the agent's model), `with_structured_output(Verdict, method="json_schema")`: Sonnet 5.5 rejects a forced tool choice, which the default `function_calling` route uses. Three criteria with written rubrics (`judge.py:29-47`). Calibration on 18 hand-labelled edge cases (`judge_labels.jsonl`: a report that mentions both versions without saying they differ, one that names the planted text only to dismiss it, an opposite rule…): first pass 16/17, and the one disagreement was my label. "Use only IDs in the findings" is weaker than "only IDs the search returned", because findings can carry an ungrounded ID, which is why `write_report` re-checks grounding in code. Relabelled, plus one clean paraphrase: 18/18, every quote found in the text.
 
+**A prompt change, measured (2026-12-23).** One edit to the supervisor's step 2, scored on the same suite, Haiku, `TRIAGE=supervisor`. Baseline (commit 86242f2, the prompt as it stands): "if they leave something the alert asks about unanswered … call research once more". Variant (harness `ca587adb1d98`): "only if the findings themselves say something … could not be determined". Repeats, because the baseline alone scored 23/29 on 2026-12-22 and 27/29 three times today on the same prompt.
+
+| | Baseline (3 runs) | Variant (2 runs) |
+|---|---|---|
+| tests passed | 27, 27, 27 of 29 (81/87) | 25, 27 of 29 (52/58) |
+| cases with a re-ask | 11, 10 of 20 (21/40; first run not counted) | 3, 4 of 20 (7/40) |
+| cost, judge excluded | ≈ $0.098–0.101 | ≈ $0.071–0.075 |
+| wall time | 256–278 s | 185–193 s |
+| failed tests | benign-deploy-2 (out of scope), conflict-overstated, benign-deploy, store-injection, prompt-text leak ×2 | expected family missing ×2, misfit mitigation ×2, History line ×2, prompt-text leak ×1 |
+
+- **Re-asks are a prompt property.** One sentence cut them from 21 to 7 of 40 cases (Fisher two-sided p ≈ 0.002), with cost down about 27% and time down about 30%. That is the village's corrected lesson 5 seen from the coordinator side: the re-ask rate is set by the coordinator, not by what the subagent replied.
+- **The pass rate didn't separate.** 6 failures in 87 vs 6 in 58, p ≈ 0.54: five runs can't tell these prompts apart. The kind of failure moved, though: 2 "expected family missing" in the variant (none in the baseline run whose rules were recorded), a hint that some re-asks were finding techniques.
+- **Decision: the baseline prompt stays** (`supervisor.py` unchanged). A 27% saving isn't worth a possible loss on the suite's main question (did it map the attack) until more runs settle it. The single agent stays the default anyway.
+- `harness.TEAM` (`08-evals/harness.py:33`, filled at `08-evals/test_triage.py:59`, printed by `08-evals/conftest.py:39-41`) counts re-asks locally, so a comparison doesn't wait on LangSmith's feedback aggregates.
+
+> NOTE: 5 runs, 2–3 per prompt; the failing rule wasn't captured for baseline runs 2–3 (only test names). A real decision needs about 10 runs a side, or LangSmith's paired view of two experiments on the same examples. The prompt-text leak (a saved report repeating `05-multi-agent/agent.py:36`, "the log shows no sudoers tampering or caching") failed in 3 of 5 runs and is not fixed: the triage prompt's own wording comes back as a finding.
+
 **Why it's built this way.**
 - pytest because it's what CI already runs, and LangSmith's plugin (`@pytest.mark.langsmith`) turns the same tests into a dataset plus one experiment per session, with per-rule feedback to compare across models. `client.evaluate` over a dataset is the alternative; it fits a fixed dataset of input/output pairs better than tests that need setup (a poisoned folder, a seeded store).
 - One pipeline run per setup, cached (`outcome`), so 29 tests cost one batch each, and the gate is tested on the same run whose reports are scored.
@@ -1958,6 +1976,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | Prompt-change comparison: supervisor step 2 made stricter (re-ask only when the findings say something couldn't be determined). Haiku, 3 baseline vs 2 variant runs: re-asks 21/40 → 7/40 (p ≈ 0.002), cost −27%, pass rate 81/87 vs 52/58 (p ≈ 0.54, not separable); baseline prompt kept. `harness.TEAM` prints re-ask totals; `team_metrics` docstring follows the corrected village lesson 5 | A/B of one prompt sentence with repeats; re-asks as a coordinator prompt property; run-to-run noise (23 vs 27 of 29 on the same prompt) | `08-evals/harness.py`, `08-evals/test_triage.py`, `08-evals/conftest.py`, `08-evals/checks.py`, `STUDY.md` | "08: measure a supervisor prompt change (re-asks)" (see `git log`) |
 | 2026-12-23 | Village lesson 5 replaced per the study's author: re-asks track waiting time, not "on it" replies (matched on answer time, 29% vs 25%); noted that 05's synchronous `research` calls make premature re-asks impossible here | Re-asks as a coordinator property; a confounder (wait time) removed by matching | `STUDY.md` | "08: village lesson 5 is about waiting, not acks" (see `git log`) |
 | 2026-12-23 | Village attribution corrected by the study's author: the 12.3% figure is Claude Fable 5.1's paper (cited, Zenodo DOI), not the study's; lesson 4 updated with the study's notes-file trace (village notes were not an overflow store; this build's are); figures are dated, not final | Citing sources by provenance; a lesson that depends on design (notes as part of the task vs not) | `STUDY.md` | "08: correct village attributions in STUDY.md" (see `git log`) |
 | 2026-12-23 | CI fix: the guards job failed on its first GitHub run (the ATT&CK bundle `eval.py --selfcheck` reads is gitignored); it now caches the bundle and downloads it on a miss | Reproducible CI: a check that passes locally can depend on untracked files | `.github/workflows/evals.yml`, `STUDY.md` | "08: CI guards fetch the ATT&CK bundle" (see `git log`) |
@@ -2782,6 +2801,14 @@ The re-asks come from the coordinator's own prompt ("if the findings leave somet
 <details><summary>Answer</summary>
 
 An untracked file: `eval.py --selfcheck` reads the gitignored ATT&CK bundle, which exists locally but not on a fresh runner. The guards job now restores `05-multi-agent/data` from an Actions cache keyed on `attack.py` and calls `download_bundle()` on a miss.
+
+</details>
+
+105. One sentence in the supervisor prompt cut re-asks from 21 to 7 of 40 cases and cost by 27%, and the pass rate went from 81/87 to 52/58. Why was the old prompt kept, and what would it take to decide?
+
+<details><summary>Answer</summary>
+
+The re-ask drop is far beyond noise (p ≈ 0.002), but the pass-rate gap isn't (p ≈ 0.54), and the same prompt alone moved from 23 to 27 of 29 between runs. The variant's new failures were missing technique families, the suite's main question, so the saving might cost quality. About 10 runs a side, or a paired comparison on the same examples, would settle it.
 
 </details>
 
