@@ -19,6 +19,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running N batches (one pipeline graph run each: 1 sweep + every case) and printing citation frequencies. `--selfcheck` tests only the scoring
   - `uv run python 06-deep-agents/research.py ["topic"]`: the Week 6 deep research agent (notes and report in `06-deep-agents/workspace/<run>/`); `--log large.log` is the long task. `uv run python 06-deep-agents/compare.py --runs 3` runs it on 05's eval alerts and scores it with 05's checks (§3.11, Comparison with 05). Both take `--selfcheck`.
   - `uv run python 07-agent-sdk/research.py ["topic"] [--log large.log]`: the same research agent on the Claude Agent SDK (files in `07-agent-sdk/workspace/<run>/`); `compare.py --harness sdk` scores it on 05's alerts. `--selfcheck` tests the hooks without model calls.
+  - `uv run python 07-agent-sdk/skills_demo.py sdk|api phish|newsletter|summary`: the two Agent Skills with scripts on the Agent SDK or the Claude API (`--update` uploads a new skill version); in Claude Code: `claude --plugin-dir 07-agent-sdk/agent-skills`. Each script and `skills_demo.py` take `--selfcheck`.
 - **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock` (since the 2026-12-22 upgrade): langchain 1.7.1, langchain-core 1.9.6, langgraph 1.3.6, langchain-anthropic 1.9.3, deepagents 0.7.55, claude-agent-sdk 0.2.204 (bundles Claude Code CLI 2.1.357), langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.18.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-haiku-5-5` since 2026-12-17 (was `claude-sonnet-5-5`; see the Sonnet vs Haiku results in §3.8). Override per run with `MODEL=claude-sonnet-5-5 uv run ...`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
 
 ```mermaid
@@ -41,6 +42,9 @@ flowchart LR
     User --> SDK[07 research agent<br/>Claude Agent SDK: ClaudeSDKClient]
     SDK -->|Task| SRes[researcher AgentDefinition] -->|stdio| MCP
     SDK -. skills via soc-plugin .-> Skills06[(06-deep-agents/skills/)]
+    Demo([07 skills_demo.py]) -->|sdk: plugin| AS[(07 agent-skills/<br/>phishing-triage, incident-summary)]
+    Demo -->|api: Skills API + code execution| API[(Claude API container)]
+    CC([Claude Code --plugin-dir]) --> AS
     Deep -->|task| DRes[researcher subagent<br/>05's tools] -->|stdio| MCP
     Deep & DRes -->|write_file / read_file| WS[(06-deep-agents/workspace/run/<br/>FilesystemBackend)]
 
@@ -149,6 +153,8 @@ flowchart LR
 | Hooks as guardrails | `PreToolUse` denies or rewrites a tool call with a reason; `Stop` with `decision: "block"` sends the agent back to work; both fire for subagents too | `07-agent-sdk/research.py:108-150` | [Agent SDK hooks](https://code.claude.com/docs/en/agent-sdk/hooks) |
 | In-process MCP tools | `@tool` + `create_sdk_mcp_server`: your Python functions as an MCP server inside the app, named `mcp__<server>__<tool>` | `07-agent-sdk/research.py:87-105` | [Custom tools](https://code.claude.com/docs/en/agent-sdk/custom-tools) |
 | Skills shared across harnesses | One `SKILL.md` folder used by deepagents (`skills=`) and the Agent SDK (a local plugin whose `skills/` links to it) | `07-agent-sdk/soc-plugin/`, `06-deep-agents/skills/` | [Agent SDK skills](https://code.claude.com/docs/en/agent-sdk/skills) |
+| Agent Skills with scripts | A skill folder carries code: `SKILL.md` says when and how to run `scripts/*.py`; the script does the deterministic part, the model judges its output | `07-agent-sdk/agent-skills/skills/` | [Agent Skills overview](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview) |
+| Skills API (custom skills) | Upload a skill folder once (`client.skills.create`, `versions.create`), use it in Messages with `container.skills` and the code execution tool; inputs via Files API `container_upload` | `07-agent-sdk/skills_demo.py:81-140` | [Skills guide](https://platform.claude.com/docs/en/build-with-claude/skills-guide) |
 | Tool results must state truncation | A capped result that doesn't say so reads to the model as complete | `03-MCP/server.py:36-38` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Lookup tool over structured data | When the key is already known (a technique ID), a tool is a dict join over the source data, not a vector search: exact, no threshold, no wrong hits | `05-multi-agent/attack.py:61-91`, `05-multi-agent/tools.py:53-76` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Grounding per source | Each kind of ID must come from the tool that owns it (T-IDs from search, M-IDs from the mitigation lookup), so one tool's echo can't ground another's claim | `05-multi-agent/agent.py:64-77` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
@@ -1688,6 +1694,57 @@ What it shows:
 
 > NOTE: 3 runs per alert and 2 long-log runs are small samples. The SDK and its bundled CLI move fast (0.2.x); re-check the background behaviour and `--no-session-persistence` after upgrading.
 
+### 3.13 Week 7: two Agent Skills with scripts, on three surfaces (`07-agent-sdk/agent-skills/`, `skills_demo.py`)
+
+**Purpose.** The plan's second Week 7 build: Agent Skills that carry their own code, written once and used from Claude Code, the Agent SDK and the Claude API. A skill is a folder: `SKILL.md` (frontmatter `name` and `description`, always visible to the model; the body, read when the skill is used) plus files the body points to. Here the files are scripts that do the deterministic part, so the model judges facts instead of parsing raw input.
+
+| Skill | Script (standard library only) | The model's part |
+|---|---|---|
+| `phishing-triage` | `scripts/inspect_email.py`: headers, SPF/DKIM/DMARC, every link's shown text vs target, attachments with SHA-256, and a `signals` block (Reply-To elsewhere, look-alike or cousin domains, IP links, risky extensions) | verdict (PHISHING / SUSPICIOUS / LIKELY BENIGN), evidence citing the JSON, what to do |
+| `incident-summary` | `scripts/timeline.py`: every line naming the given IPs, in time order, with per-IP counts, hosts and first/last time | a plain-language summary for stakeholders, quoting the lines exactly |
+
+Both scripts have `--selfcheck`. Sample inputs: `07-agent-sdk/data/reported-reset.eml` (fake password-reset phish, reserved example domains only) and `reported-newsletter.eml` (benign), plus 03's `sample.log`.
+
+**One folder, three surfaces.**
+
+| Surface | How the skill gets there | Where the script runs | Key code |
+|---|---|---|---|
+| Claude Code | `claude --plugin-dir 07-agent-sdk/agent-skills` (the folder is a plugin: `.claude-plugin/plugin.json` names it `soc-ops`); skills appear as `soc-ops:phishing-triage` | your machine, via Bash | the command in the docstring of `skills_demo.py` |
+| Agent SDK | `plugins=[{"type": "local", "path": ...}]`, `skills=["soc-ops:<name>"]` | your machine, via Bash, limited by a `PreToolUse` hook | `07-agent-sdk/skills_demo.py:45-78` |
+| Claude API | uploaded once with the Skills API (`client.skills.create(files=files_from_dir(...))`, a new version with `versions.create`), then `container={"skills": [{"type": "custom", "skill_id": ..., "version": "latest"}]}` + the `code_execution_20260521` tool | Anthropic's code execution container (no network), skill at `/skills/<name>/`, the input under `$INPUT_DIR` via the Files API and a `container_upload` block | `07-agent-sdk/skills_demo.py:81-140` |
+
+```python
+# 07-agent-sdk/skills_demo.py:38: the SDK run's Bash may run only the skills' own scripts, with plain arguments
+ALLOWED_BASH = re.compile(rf"^python3 {re.escape(str(SKILLS))}/[\w-]+/scripts/\w+\.py( [\w./@:-]+)*$")
+# :106-122 (API): upload the input, run in a container with the skill, resume pause_turn in the same container
+messages = [{"role": "user", "content": [{"type": "container_upload", "file_id": uploaded.id}, {"type": "text", ...}]}]
+response = client.messages.create(model=MODEL, max_tokens=16000, container=container, tools=tools, messages=messages)
+container = {"id": response.container.id, "skills": skills}
+```
+
+**Why scripts in skills.** Parsing MIME, decoding attachments, comparing link text with targets and sorting log lines are deterministic: code gets them right every time, and the model's output can cite exact values (the attachment hash was identical on all three surfaces). The `SKILL.md` keeps the judgment and the output format; the script keeps the facts. Standard library only, because the API container has no network and allows no installs.
+
+**Results** (Haiku 5.5, 2026-12-23, one run each):
+
+| Task | Claude Code | Agent SDK | Claude API |
+|---|---|---|---|
+| fake reset email | PHISHING, 8 turns, ≈ $0.0056 | PHISHING, 5 turns, ≈ $0.0017 | PHISHING, ≈ $0.0020 + container time |
+| newsletter | | LIKELY BENIGN, ≈ $0.0015 | |
+| summary of 198.51.100.7 | | 4 exact lines, ≈ $0.0015 | 4 exact lines, ≈ $0.0018 + container time |
+
+On every surface the model read the skill first, ran the script, and cited its values. In the SDK runs it twice tried something outside the rule first (`find /`, `python3 -I ...`): the hook refused, and it retried with the allowed form.
+
+**Alternatives.** Putting the skills in `.claude/skills/` (project skills: picked up by Claude Code in this repo without a flag, but then they load in every session here); the `python3 *` permission rule alone (simpler, but a prompt injection in a reported email could then run any Python); the CLI's Bash sandbox (needs bubblewrap and socat on Linux; socat isn't installed here); `ant apply` instead of the Python upload (keeps the skill as a synced resource).
+
+**Gotchas.**
+- **Input is attacker-written.** A reported email is exactly where a prompt injection would be, so the SDK run's Bash is limited to the skills' scripts by a hook (`:38-60`), not by trust in the model. The API container has no network, which limits what an injection could do there.
+- **Uploaded skills stay in the workspace** until deleted (`client.skills.delete(skill_id=...)`; versions first if it has several). `skills_demo.py` reuses an upload by name and uploads a new version only with `--update`, so editing `SKILL.md` without `--update` leaves the API on the old version.
+- Paths differ per surface: Claude Code and the SDK tell the model the skill's folder on disk, the API mounts it at `/skills/<name>/`. The `SKILL.md` says "the `scripts/` folder next to this file" instead of a fixed path.
+- The `SkillVersion` object has `id`, not `version` (my first guess); check the installed SDK's types rather than the shape you expect.
+- The Claude Code run (`claude -p`) isn't traced in LangSmith; the SDK and API runs are (`configure_claude_agent_sdk`, `wrap_anthropic`).
+
+> NOTE: one run per task and surface; the cost of code execution time on the API isn't in the token estimate.
+
 ## 4. One request, end to end
 
 _Trace a single request through the triage graph: each node, the state before and after, MCP tool calls, what the checkpointer saves, and what shows up in LangSmith._
@@ -1773,6 +1830,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | Two Agent Skills with scripts (`phishing-triage` + `inspect_email.py`, `incident-summary` + `timeline.py`, standard library, self-checks) in a plugin folder used from Claude Code (`--plugin-dir`), the Agent SDK (`plugins=`, a Bash hook allowing only the skills' scripts) and the Claude API (Skills API upload, `container.skills`, code execution, Files API input, `pause_turn` resume). Haiku, one run each: same verdicts and exact evidence on all three, ≈ $0.0015–0.0056 | Agent Skills with scripts; one skill on three surfaces; Skills API; untrusted input vs a Bash allow rule | `07-agent-sdk/agent-skills/` (new), `07-agent-sdk/skills_demo.py` (new), `07-agent-sdk/data/` (new), `CLAUDE.md`, `STUDY.md` | "07: two Agent Skills with scripts, used from Claude Code, the SDK and the API" (see `git log`) |
 | 2026-12-23 | Week 7 starts: `07-agent-sdk/research.py`, the 06 research agent on the Claude Agent SDK (`ClaudeSDKClient`, a `researcher` `AgentDefinition`, ops-mcp over stdio, 05's ATT&CK tools as an in-process SDK MCP server, 06's skills via a local plugin, 06's grounding checks as `PreToolUse`/`Stop` hooks, a path guard, isolation from user settings, LangSmith via `configure_claude_agent_sdk`). Fixed researchers launching in the background (hook forces `run_in_background: False`). `compare.py --harness sdk`: 21/21 all expected, 13/21 outside (scope), 0 ungrounded, ≈ $0.020 per alert, 21.2 calls; long log 6/6 in 2 runs ≈ $0.047 untuned | Agent SDK harness; hooks as guardrails; in-process MCP tools; skills shared across harnesses; isolation and session persistence | `07-agent-sdk/research.py`, `07-agent-sdk/soc-plugin/` (new), `06-deep-agents/compare.py`, `pyproject.toml`, `uv.lock`, `.gitignore`, `CLAUDE.md`, `STUDY.md` | "07: the research agent on the Claude Agent SDK, with hooks for grounding" (see `git log`) |
 | 2026-12-22 | 06 vs 05 comparison: `compare.py` runs the deep agent on 05's 7 eval alerts and scores the briefs with 05's helpers (`cited()` reads the brief's ATT&CK table); `research.main` split into a reusable `run()`. Haiku, 3 runs per alert each: 05 21/21 all expected, 0 outside, ≈ $0.034; 06 20/21, 7/21 outside (the db01 compromise mapped in briefs about other alerts: a scope difference, all grounded), ≈ $0.354 (≈ 10×), 25.5 model calls per alert. First scorer counted rejected IDs in prose; fixed to table rows and re-scored. Also: stale `research.py` line refs and the tech-stack versions in STUDY.md updated | When a harness pays off vs a fixed graph; scope set by the task's framing; parse eval metrics from structure, and read outputs before trusting them | `06-deep-agents/compare.py` (new), `06-deep-agents/research.py`, `CLAUDE.md`, `STUDY.md` | "06: compare the deep agent with the 05 pipeline on the same alerts" (see `git log`) |
 | 2026-12-22 | 06 context management on a long task: `make_log.py` writes a seeded 4,000-line `large.log` (≈ 84k tokens, six attackers + two distractors, ground truth in `INCIDENTS`); `research.py --log large.log` with `--evict-at`/`--summarize-at` overrides (replace the built-in middleware by name, lead and researcher), harness files routed to `workspace/<run>/harness/` via `artifacts_root`, a largest-call metric and attacker scoring. Haiku, 4 runs each: lowered thresholds halve cost and keep calls ≤ 35k (vs up to 101k) at equal quality; misses were the web incidents, fixed by planning one research task per log source and by `grep_log` (ops-mcp) stating truncation → 4/4 runs find all six, ≈ $0.046–0.070. `regress.py --only 03,04,05` after the `grep_log` change: all PASS ≈ $0.083 | Offload and summarization thresholds and what they buy; bounded per-call context; planning by source; tools must say when they truncate | `06-deep-agents/make_log.py` (new), `06-deep-agents/research.py`, `03-MCP/server.py`, `.gitignore`, `STUDY.md` | "06: long-task context management (offload, summarization) on a 4,000-line log" (see `git log`) |
@@ -2535,6 +2593,22 @@ Scope: a brief researches the log, so a brief about a no-evidence or misleading 
 <details><summary>Answer</summary>
 
 deepagents: you need other model providers, everything in one Python process, LangGraph features (checkpointers, interrupts, Studio, being a node in a bigger graph), and full control over context middleware. The Agent SDK: you're on Claude anyway and want Claude Code's harness as is (MCP-native tools without adapters, hooks and permissions, skills and plugins, compaction), and the same skills and MCP servers to behave identically in Claude Code and in your app. The price is lock-in to Claude and a CLI subprocess whose behaviour changes between versions (the background-agent default here).
+
+</details>
+
+98. The phishing skill ships `inspect_email.py` instead of asking the model to read the raw .eml. What does the script buy, and why is it standard library only?
+
+<details><summary>Answer</summary>
+
+MIME parsing, base64 attachments, link text vs `href`, and auth-result headers are deterministic: a script gets them right every time and returns exact values (the same SHA-256 on all three surfaces), so the model spends its effort on the judgment and can cite facts instead of re-deriving them from a long raw message. Standard library only because the API runs the script in the code execution container, which has no network and allows no package installs; the same file then works unchanged in Claude Code and the SDK.
+
+</details>
+
+99. The same skill folder runs in Claude Code, the Agent SDK and the Claude API. What differs between the three in how it's loaded, where its script runs, and what limits that script?
+
+<details><summary>Answer</summary>
+
+Claude Code and the SDK load it from disk as a plugin (`--plugin-dir`, `plugins=[...]`) and run the script on your machine through Bash, so what limits it is your permission rules and hooks (here a `PreToolUse` hook allowing only the skills' scripts, because the input is attacker-written). The API needs it uploaded first with the Skills API and referenced in `container.skills`; the script runs in Anthropic's code execution container at `/skills/<name>/`, with no network, and the input must be sent with the Files API (`container_upload`). The upload persists in the workspace and is versioned, so edits need a new version.
 
 </details>
 

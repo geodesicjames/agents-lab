@@ -1,0 +1,25 @@
+Return-Path: <bounce@mailer.examp1e.com>
+Authentication-Results: mx.example.com; spf=fail smtp.mailfrom=mailer.examp1e.com; dkim=none; dmarc=fail header.from=examp1e.com
+From: "IT Helpdesk" <it-support@examp1e.com>
+Reply-To: helpdesk-reset@mailbox.example.net
+To: alice@example.com
+Subject: [Action required] Your password expires in 2 hours
+Date: Tue, 24 Nov 2026 07:58:12 +0000
+Message-ID: <4471.reset@examp1e.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b1"
+
+--b1
+Content-Type: text/html; charset="utf-8"
+
+<p>Dear user,</p>
+<p>Your corporate password expires in 2 hours. To keep access to email and VPN, confirm your account now:</p>
+<p><a href="http://198.51.100.23/owa/login.php?u=alice">https://portal.example.com/account</a></p>
+<p>Failure to verify will lock your account.<br>IT Helpdesk</p>
+--b1
+Content-Type: text/html; name="Password_Policy.html"
+Content-Disposition: attachment; filename="Password_Policy.html"
+Content-Transfer-Encoding: base64
+
+PGh0bWw+PGJvZHk+PGZvcm0gYWN0aW9uPSJodHRwOi8vMTk4LjUxLjEwMC4yMy9jb2xsZWN0Ij48L2Zvcm0+PC9ib2R5PjwvaHRtbD4=
+--b1--

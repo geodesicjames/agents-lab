@@ -1,0 +1,14 @@
+Return-Path: <news@example.com>
+Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com; dmarc=pass header.from=example.com
+From: "Example Corp Communications" <news@example.com>
+To: alice@example.com
+Subject: December all-hands: agenda and dial-in
+Date: Tue, 24 Nov 2026 09:02:00 +0000
+Message-ID: <2026-12-allhands@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset="utf-8"
+
+<p>Hi all,</p>
+<p>The December all-hands is on 10 December at 16:00 UTC. Agenda and dial-in:
+<a href="https://intranet.example.com/allhands/2026-12">https://intranet.example.com/allhands/2026-12</a></p>
+<p>Questions in advance go to the form on the same page.<br>Communications team</p>

@@ -44,8 +44,9 @@ Week 6 (started 2026-12-22): Deep Agents. `06-deep-agents/research.py` is a `cre
 (planning, files, a researcher subagent, skills, per-hop grounding) reusing 05's tools; `--log large.log` is the long
 task for context management; `compare.py` scores it against 05 on 05's alerts (≈ 10× cost, same grounding, wider scope).
 Week 7 (started 2026-12-23): `07-agent-sdk/research.py` is the same agent on the Claude Agent SDK (hooks for grounding,
-06's skills via a local plugin; `compare.py --harness sdk`). Next: two new Agent Skills with scripts, used in Claude Code,
-the SDK and the API.
+06's skills via a local plugin; `compare.py --harness sdk`). Two Agent Skills with scripts (`agent-skills/`:
+phishing-triage, incident-summary) run in Claude Code, the SDK and the API (`skills_demo.py`). Next: Week 8, evaluation
+and guardrails.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -85,5 +86,6 @@ the SDK and the API.
 - `06-deep-agents/` — Week 6: `research.py` (deep agent; per-run notes, report and harness files in `workspace/<run>/`,
   gitignored), `grounding.py`, `skills/`, `make_log.py` (writes the gitignored `03-MCP/data/large.log`), `compare.py` (06 vs 05 on 05's eval alerts)
 - `07-agent-sdk/` — Week 7: `research.py` (Agent SDK agent; runs in `workspace/<run>/`, gitignored), `soc-plugin/`
-  (local plugin; `skills/` is a symlink to 06's)
+  (local plugin; `skills/` is a symlink to 06's), `agent-skills/` (plugin `soc-ops`: two skills with scripts),
+  `skills_demo.py` (those skills on the SDK or the API), `data/` (sample reported emails)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
