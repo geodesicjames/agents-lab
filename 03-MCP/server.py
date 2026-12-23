@@ -33,7 +33,9 @@ def grep_log(pattern: str, file: str = "sample.log", max_lines: int = 50) -> str
      Prefer this over read_file for logs."""
     rx = re.compile(pattern, re.IGNORECASE)
     hits = [line for line in _safe(file).read_text().splitlines() if rx.search(line)]
-    return "\n".join(hits[:max_lines]) or "no matches"
+    if len(hits) > max_lines:  # say so: a silently cut result reads as "that's everything" (Week 6 long-log runs)
+        return "\n".join(hits[:max_lines]) + f"\n[showing the first {max_lines} of {len(hits)} matching lines: narrow the pattern]"
+    return "\n".join(hits) or "no matches"
 
 @mcp.tool
 def read_file(path: str) -> str:

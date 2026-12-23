@@ -136,6 +136,8 @@ flowchart LR
 | Tool name collisions | Two tools with one name: one silently shadows the other; rename on load | `06-deep-agents/research.py:55-68` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Guard at the tool call | `wrap_tool_call` middleware refuses a call (returns an error `ToolMessage` without running the tool), so bad output never lands; `request.state` is the calling agent's own state | `06-deep-agents/grounding.py:45-69` | [Custom middleware](https://docs.langchain.com/oss/python/langchain/middleware/custom) |
 | Grounding per hop | Each hop is checked against its own source: notes vs the researcher's tool results, report vs notes and the raw log | `06-deep-agents/grounding.py`, `06-deep-agents/research.py:85,92` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Context management (harness) | Large tool results offloaded to files (preview + path), history summarized past a trigger with the evicted part kept in a file; per agent, configurable by replacing the middleware by name | `06-deep-agents/research.py:92-99,113` | [Context engineering](https://docs.langchain.com/oss/python/deepagents/context-engineering) |
+| Tool results must state truncation | A capped result that doesn't say so reads to the model as complete | `03-MCP/server.py:36-38` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Lookup tool over structured data | When the key is already known (a technique ID), a tool is a dict join over the source data, not a vector search: exact, no threshold, no wrong hits | `05-multi-agent/attack.py:61-91`, `05-multi-agent/tools.py:53-76` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Grounding per source | Each kind of ID must come from the tool that owns it (T-IDs from search, M-IDs from the mitigation lookup), so one tool's echo can't ground another's claim | `05-multi-agent/agent.py:64-77` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Runbook vs ATT&CK mitigations | Local response policy (read whole, drives severity and blocks) vs generic preventive controls (looked up per technique, go in the report) | `03-MCP/data/runbook.md`, `05-multi-agent/agent.py:47-49` | — |
@@ -292,6 +294,7 @@ agent = build_agent(tools)          # block_ip stays local: [block_ip, *mcp_tool
 **Alternatives.** Streamable HTTP transport (`mcp.run(transport="http")`) for a long-running shared server. stdio suits one client that spawns the server locally.
 
 **Gotchas.**
+- **A capped result must say it's capped** (2026-12-22). `grep_log` returns at most `max_lines` matches. Until Week 6 it cut silently, so on the 4,000-line `large.log` a researcher searched `nginx` (2,785 matches), saw the first 1,000, and wrote "no `.env` probes". It now appends `[showing the first N of M matching lines: narrow the pattern]` (`03-MCP/server.py:36-38`). In the next 4 long runs the note appeared 7–11 times per run. A tool result is the model's only view of the data, so anything it leaves out has to be stated in the result.
 - `client.get_tools()` with no session opens a **new server process for every tool call**. That's fine for a demo, but Week 4 uses `client.session("ops")` + `load_mcp_tools(session)` to keep one process open.
 - MCP tools are async-only, so the agent must use `ainvoke`/`astream`.
 - The blocklist file `03-MCP/data/blocklist.txt` is gitignored.
@@ -1514,6 +1517,39 @@ class ReportCheck(AgentMiddleware):                 # :72-104  lead, after the f
 - **Results** (Haiku): the guard refused one write naming `M1110`, which isn't a real mitigation (a garbled T1110). Four independent runs afterwards: neither check fired, ≈ $0.010–0.020 each. Run over all 8 saved workspaces, including those from before the checks: every report clean, with 8–10 distinct whole log lines quoted, all verbatim.
 - **Bug found on the way:** three runs started in the same second shared one `workspace/<timestamp>/` and overwrote each other's notes. The report check flagged the mixed-up reports. The folder name now gets a random suffix (`research.py:104`).
 
+**Context management on a long task** (2026-12-22). The plan's last Week 6 topic. The sample log is 12 lines, so nothing above ever got near a context limit. `make_log.py` writes `03-MCP/data/large.log`: about 4,000 lines (336k chars, ≈ 84k tokens) of nginx, cron, systemd and deploy noise. Hidden in it are six attackers (the four known incidents, plus `.env` served with a 200, password spraying across 18 accounts, and a second compromise with cron persistence) and two benign distractors. It's seeded and deterministic, and `INCIDENTS` is the ground truth `score()` checks the report against. Run with `research.py --log large.log`.
+
+What the harness does about context, in this version (read from the installed source, deepagents 0.7.55):
+
+| Mechanism | Default | What it does |
+|---|---|---|
+| Tool-result offload (`FilesystemMiddleware`) | ≥ 20k tokens | full result → `<artifacts_root>/large_tool_results/<call id>`, the message keeps a preview + path |
+| Summarization (`SummarizationMiddleware`) | 85% of the model's window, keep 10% | older messages summarized by the model; the evicted ones appended to `<artifacts_root>/conversation_history/<session>.md`, which the summary points to; `state["messages"]` is left intact (tracked in a private field) |
+| Subagents | always | each researcher has its own context and its own summarization; the lead's settings are not inherited |
+
+```python
+def context_middleware(model, backend, evict_at, summarize_at):          # research.py:92-99
+    # same .name as the built-ins, so they replace them in place (lead and researcher both get a copy)
+    FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=evict_at)
+    SummarizationMiddleware(model, backend=backend, trigger=("tokens", summarize_at), keep=("messages", 8))
+CompositeBackend(..., artifacts_root="/workspace/harness/")              # :113  offloads land on disk, per run
+```
+- **On a 1M-token model, the default summarization never fires** (85% ≈ 850k tokens). At the defaults the largest single model call reached 65k–101k tokens. With `--evict-at 2000 --summarize-at 30000` every call stayed at 32k–38k.
+- **Results, Haiku, 4 runs per configuration:**
+
+  | Configuration | All 6 attackers found | Largest call | Offloads / summaries per run | Cost |
+  |---|---|---|---|---|
+  | Defaults | 2/4 | 65k–101k | 0 / 0 | ≈ $0.035–0.053 |
+  | Offload 2k, summarize 30k | 2/4 | 32k–35k | 3–9 / 1 | ≈ $0.020–0.030 |
+  | + plan per log source | 3/4 | 35k–78k | 10–16 / 3–4 | ≈ $0.050–0.105 |
+  | + `grep_log` says when it truncates | **4/4** | 35k–38k | 12–14 / 2–4 | ≈ $0.046–0.070 |
+
+  Context management halved the cost and bounded every call without hurting quality. Both configurations missed the same thing in the same runs: the two web incidents.
+- **The misses were a research gap, not a context gap.** Every researcher that missed them grepped only authentication patterns (`Failed`, `Accepted`, `sudo`, `wget`) and never looked at nginx. The lead had handed "every incident" to one researcher. The fix is in the plan (`research.py:53-54`): one research task per log source (authentication, web server, scheduled jobs and system services). The lead has no log tools to discover the sources, so the prompt names them. This is what planning and subagents are for. It costs more (3–4 researchers), and on its own it found everything in 3/4 runs.
+- **The fourth miss was a silent truncation.** The web researcher searched `nginx` (2,785 matches), got the first 1,000 without being told, and wrote "no `.env` probes" into its notes. The cause and fix are in §3.4's gotchas. Afterwards: 4/4 runs found all six, every call stayed ≤ 38k tokens, and the grounding checks kept working on the long log: notes writes citing `T1190`, `T1059` and `T1505.003` were refused, one report was sent back, and all 8 per-source reports pass `ReportCheck` against `large.log`.
+- **Reading the offload files** (`workspace/<run>/harness/`): `large_tool_results/` holds the full tool outputs. Researchers often re-read them with `read_file` (offset/limit) or `grep`. `conversation_history/*.md` is the summarized-away part of a conversation, and in one run a researcher re-opened it after summarization.
+- **`CallSizes`** (`research.py:79-89`) is a callback that records each model call's input tokens. "Largest call" is the number that shows whether context stayed bounded. Total tokens can't show it.
+
 **Alternatives.**
 - **05's hand-built supervisor**: full control over every message and the transcript, but you write the subagent plumbing yourself. The harness trades that control for defaults, such as its built-in system prompt and summarization thresholds, that you configure rather than write.
 - **`StateBackend` only**: simpler, but the notes disappear with the thread unless you read them out of state. `StoreBackend` would keep them across threads (long-term memory, as in 05's store).
@@ -1610,6 +1646,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-22 | 06 context management on a long task: `make_log.py` writes a seeded 4,000-line `large.log` (≈ 84k tokens, six attackers + two distractors, ground truth in `INCIDENTS`); `research.py --log large.log` with `--evict-at`/`--summarize-at` overrides (replace the built-in middleware by name, lead and researcher), harness files routed to `workspace/<run>/harness/` via `artifacts_root`, a largest-call metric and attacker scoring. Haiku, 4 runs each: lowered thresholds halve cost and keep calls ≤ 35k (vs up to 101k) at equal quality; misses were the web incidents, fixed by planning one research task per log source and by `grep_log` (ops-mcp) stating truncation → 4/4 runs find all six, ≈ $0.046–0.070. `regress.py --only 03,04,05` after the `grep_log` change: all PASS ≈ $0.083 | Offload and summarization thresholds and what they buy; bounded per-call context; planning by source; tools must say when they truncate | `06-deep-agents/make_log.py` (new), `06-deep-agents/research.py`, `03-MCP/server.py`, `.gitignore`, `STUDY.md` | "06: long-task context management (offload, summarization) on a 4,000-line log" (see `git log`) |
 | 2026-12-22 | 06 grounding: `NotesGuard` (researcher, `wrap_tool_call`) refuses notes writes citing IDs its own ATT&CK tools didn't return; `ReportCheck` (lead, `after_model`) sends back a report citing IDs or links missing from the notes, or quoting log lines not in `sample.log` (code blocks and inline). Fixed per-run workspace collisions (random suffix). Haiku: one refusal (`M1110`, not a real ID), then 4 runs clean at ≈ $0.010–0.020; all 8 saved reports pass the report check | Guard at the tool call vs check after the answer; grounding per hop against the right source | `06-deep-agents/grounding.py` (new), `06-deep-agents/research.py`, `STUDY.md` | "06: ground notes in tool results and the report in notes and the log" (see `git log`) |
 | 2026-12-22 | Week 6 starts: `06-deep-agents/research.py`, a `create_deep_agent` lead (planning via `TodoListMiddleware`, file tools, `task`) with a `researcher` subagent that reuses 05's tools; `CompositeBackend` puts `/workspace/` (notes, report; a fresh folder per run, gitignored) and `/skills/` on disk, the rest in state. Two skills (`incident-brief` for the lead, `attack-mapping` for the researcher) replace prompt rules. Fixed a silent tool-name collision (ops-mcp `read_file` vs the harness's) by renaming MCP tools to `ops_<name>`. Haiku runs ≈ $0.012–0.015 each; the skills run maps exactly 05's expected set and follows the brief structure | Deep agent harness: planning, virtual filesystem and backends, subagents, files as hand-off, skills with progressive disclosure; tool name collisions | `06-deep-agents/research.py`, `06-deep-agents/skills/` (new), `.gitignore`, `CLAUDE.md`, `STUDY.md` | "06: deep research agent with planning, files, a researcher subagent and skills" (see `git log`) |
 | 2026-12-22 | Stack upgrade for deepagents (langchain 1.5.2→1.7.1, langchain-core 1.8.4→1.9.6, langchain-anthropic 1.7.12→1.9.3, langgraph 1.2.24→1.3.6) and a fix: since the `Prevent recurrence` section, Haiku dropped the closing `TECHNIQUES` line in ~1 of 30 reports (single benign 1/5; handoffs ssh-compromise 1/5, writing it inline in the verdict sentence instead), so `GroundingCheck` (via `report_problems`) and the supervisor's writer loop now send such a report back. Old-stack variant evals before the fix: handoffs FAIL (that miss), supervisor FAIL (ssh-compromise all expected 3/5, mitigations misfit 1/5: the writer dropped a mapped technique but kept its mitigations). New stack, Haiku: all 8 self-checks ok; full `regress.py` 01–05 PASS ≈ $0.101 (35/35 TECHNIQUES lines, 0 resends; 01–03 strict tools fine on langchain-anthropic 1.9.3); handoffs 05 PASS ≈ $0.078 (35/35, 1 resend); supervisor 05 FAIL ≈ $0.151 (35/35 TECHNIQUES lines, but ssh-compromise all expected 4/5 and no-evidence citing outside expected 1/5). That's the supervisor's third eval in a row with misses, while single and handoffs pass: the separate writer loses or adds techniques in rewriting. It stays a non-default variant; `TRIAGE=supervisor` is not part of the regression bar | Regression pass as the safety net for a dependency upgrade; enforce a machine-readable output contract in middleware, not the prompt | `pyproject.toml`, `uv.lock`, `05-multi-agent/agent.py`, `05-multi-agent/supervisor.py`, `STUDY.md` | "Upgrade stack for deepagents; send back reports missing the TECHNIQUES line" (see `git log`) |
@@ -2321,6 +2358,22 @@ In 05 the researcher's whole final message is the `research` tool's result, so i
 <details><summary>Answer</summary>
 
 The researcher's output is a file write, so the place to stop bad output is the write itself. `wrap_tool_call` can refuse the call (return an error `ToolMessage` without running the tool), so the bad notes never exist and the researcher retries with the reason. Its source is its own tool results, which `request.state` holds. The lead's output is the report on disk plus a final answer. The report can be built up with several `write_file`/`edit_file` calls, so the natural moment is the final answer (`after_model` with no tool calls): read the finished file and check it. The lead never saw the researcher's tool results, only the notes, so the notes (and, for quotes, the raw log) are its source.
+
+</details>
+
+92. With deepagents' defaults on Haiku 5.5, a long run never summarized and one model call reached 101k tokens. Why, and what did lowering the thresholds change (and not change)?
+
+<details><summary>Answer</summary>
+
+Summarization triggers at 85% of the model's context window, about 850k tokens on a 1M model, so a ~100k-token task never reaches it. Tool results are offloaded only from 20k tokens up, and no single `grep_log` result got that big. Lowering to offload-at-2k and summarize-at-30k kept every call at 32k–35k and halved the cost, because each call resends less. Quality didn't change: both configurations missed the same web incidents in the same proportion. Context management bounds the cost of a long task. It doesn't make the research any better.
+
+</details>
+
+93. On the long log, one researcher wrote "no `.env` probes" although the log has them and its search matched them. What was wrong, and what general rule for tool design does it show?
+
+<details><summary>Answer</summary>
+
+`grep_log('nginx', max_lines=1000)` matched 2,785 lines and returned the first 1,000 without saying so. The probes came later in the day. The model can only see what the tool returns, so a silent cut reads as "that's everything". The rule: a tool that caps, pages or filters must say so in its result, with the total and how to narrow (`[showing the first N of M matching lines: narrow the pattern]`). After the fix the note appeared 7–11 times per run, and all 4 runs found every attacker.
 
 </details>
 

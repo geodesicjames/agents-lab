@@ -41,8 +41,8 @@ mitigations lookup, long-term memory of past incidents (LangGraph store, Postgre
 (`TRIAGE=supervisor|handoffs`; the single agent stays the default), and a batch approval gate. `regress.py` reruns
 01–05 on one model.
 Week 6 (started 2026-12-22): Deep Agents. `06-deep-agents/research.py` is a `create_deep_agent` research agent
-(planning, files, a researcher subagent) reusing 05's tools. Next: skills, a grounding check of the report against
-the notes, long-task context management, and a comparison with the 05 graph. Week 7 rebuilds it on the Claude Agent SDK.
+(planning, files, a researcher subagent, skills, per-hop grounding) reusing 05's tools; `--log large.log` is the long
+task for context management. Next: a comparison with the 05 graph. Week 7 rebuilds it on the Claude Agent SDK.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -78,5 +78,6 @@ the notes, long-task context management, and a comparison with the 05 graph. Wee
 - `05-multi-agent/` — Week 5: `pipeline.py` (batch graph: triage per alert ∥ sweep → merge → remember → approve → act),
   `agent.py` (triage agent, grounding check), `attack.py`/`hybrid.py`/`tools.py` (ATT&CK retrieval, mitigations),
   `memory.py` (store), `supervisor.py`, `handoffs.py`, `gate.py`, `correlate.py` (sweep), `eval.py`
-- `06-deep-agents/` — Week 6: `research.py` (deep agent; per-run notes and report in `workspace/<run>/`, gitignored)
+- `06-deep-agents/` — Week 6: `research.py` (deep agent; per-run notes, report and harness files in `workspace/<run>/`,
+  gitignored), `grounding.py`, `skills/`, `make_log.py` (writes the gitignored `03-MCP/data/large.log`)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

@@ -8,3 +8,4 @@ __pycache__/
 .fastembed_cache/
 05-multi-agent/data/
 06-deep-agents/workspace/
+03-MCP/data/large.log
