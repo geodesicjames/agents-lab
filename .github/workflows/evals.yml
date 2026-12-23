@@ -18,6 +18,14 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --frozen
+      - name: Cache the ATT&CK bundle (eval.py's self-check reads it; gitignored)
+        uses: actions/cache@v4
+        with:
+          path: 05-multi-agent/data
+          key: attack-bundle-${{ hashFiles('05-multi-agent/attack.py') }}
+      - name: Download the ATT&CK bundle on a cache miss
+        working-directory: 05-multi-agent
+        run: uv run python -c "from attack import download_bundle; download_bundle()"
       - name: Guard tests (08-evals, no model calls)
         run: uv run pytest
       - name: Component self-checks (no model calls)
