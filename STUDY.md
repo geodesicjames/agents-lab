@@ -18,7 +18,8 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 05-multi-agent/correlate.py`: self-test of the merge step (no model calls); the sweep itself runs inside the pipeline graph
   - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running N batches (one pipeline graph run each: 1 sweep + every case) and printing citation frequencies. `--selfcheck` tests only the scoring
   - `uv run python 06-deep-agents/research.py ["topic"]`: the Week 6 deep research agent (notes and report in `06-deep-agents/workspace/<run>/`); `--log large.log` is the long task. `uv run python 06-deep-agents/compare.py --runs 3` runs it on 05's eval alerts and scores it with 05's checks (§3.11, Comparison with 05). Both take `--selfcheck`.
-- **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock` (since the 2026-12-22 upgrade): langchain 1.7.1, langchain-core 1.9.6, langgraph 1.3.6, langchain-anthropic 1.9.3, deepagents 0.7.55, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.18.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-haiku-5-5` since 2026-12-17 (was `claude-sonnet-5-5`; see the Sonnet vs Haiku results in §3.8). Override per run with `MODEL=claude-sonnet-5-5 uv run ...`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
+  - `uv run python 07-agent-sdk/research.py ["topic"] [--log large.log]`: the same research agent on the Claude Agent SDK (files in `07-agent-sdk/workspace/<run>/`); `compare.py --harness sdk` scores it on 05's alerts. `--selfcheck` tests the hooks without model calls.
+- **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock` (since the 2026-12-22 upgrade): langchain 1.7.1, langchain-core 1.9.6, langgraph 1.3.6, langchain-anthropic 1.9.3, deepagents 0.7.55, claude-agent-sdk 0.2.204 (bundles Claude Code CLI 2.1.357), langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.18.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-haiku-5-5` since 2026-12-17 (was `claude-sonnet-5-5`; see the Sonnet vs Haiku results in §3.8). Override per run with `MODEL=claude-sonnet-5-5 uv run ...`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
 
 ```mermaid
 flowchart LR
@@ -37,6 +38,9 @@ flowchart LR
     Pipe -.->|TRIAGE=handoffs| Hand[one agent, two roles<br/>handoffs.py: HandoffMiddleware]
     Pipe -->|parallel, once| Corr
     User --> Deep[06 research agent<br/>create_deep_agent: lead]
+    User --> SDK[07 research agent<br/>Claude Agent SDK: ClaudeSDKClient]
+    SDK -->|Task| SRes[researcher AgentDefinition] -->|stdio| MCP
+    SDK -. skills via soc-plugin .-> Skills06[(06-deep-agents/skills/)]
     Deep -->|task| DRes[researcher subagent<br/>05's tools] -->|stdio| MCP
     Deep & DRes -->|write_file / read_file| WS[(06-deep-agents/workspace/run/<br/>FilesystemBackend)]
 
@@ -53,6 +57,7 @@ flowchart LR
     Eval([05 eval.py<br/>N batches: 1 graph run each]) --> Pipe
     Eval04([04 eval.py<br/>N runs × 4 cases, reject at approval]) --> Graph
     Cmp([06 compare.py<br/>N runs × 05's alerts, 05's scoring]) --> Deep
+    Cmp -->|--harness sdk| SDK
     Corr[correlation sweep<br/>correlate.py, once per batch] -->|stdio| MCP
     RAG & Corr --> Merge[merge node<br/>with_other_activity]
     Merge --> Rem[remember node]
@@ -140,6 +145,10 @@ flowchart LR
 | Grounding per hop | Each hop is checked against its own source: notes vs the researcher's tool results, report vs notes and the raw log | `06-deep-agents/grounding.py`, `06-deep-agents/research.py:125,132` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
 | Context management (harness) | Large tool results offloaded to files (preview + path), history summarized past a trigger with the evicted part kept in a file; per agent, configurable by replacing the middleware by name | `06-deep-agents/research.py:93-100,114` | [Context engineering](https://docs.langchain.com/oss/python/deepagents/context-engineering) |
 | Harness vs hand-built graph | Same alerts, same scoring: a deep agent plans and delegates at about 10× the tokens of one triage loop and maps beyond the alert's scope; a graph gives fixed, testable, gateable flow | `06-deep-agents/compare.py`, `06-deep-agents/research.py:148-187` | [Deep Agents overview](https://docs.langchain.com/oss/python/deepagents/overview) |
+| Claude Agent SDK harness | Claude Code as a library: `ClaudeSDKClient` drives the bundled CLI; built-in tools, MCP servers, `AgentDefinition` subagents, skills, permissions; isolation is opt-in (`setting_sources=[]`, `strict_mcp_config`, `tools=[...]`) | `07-agent-sdk/research.py:179-202` | [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview) |
+| Hooks as guardrails | `PreToolUse` denies or rewrites a tool call with a reason; `Stop` with `decision: "block"` sends the agent back to work; both fire for subagents too | `07-agent-sdk/research.py:108-150` | [Agent SDK hooks](https://code.claude.com/docs/en/agent-sdk/hooks) |
+| In-process MCP tools | `@tool` + `create_sdk_mcp_server`: your Python functions as an MCP server inside the app, named `mcp__<server>__<tool>` | `07-agent-sdk/research.py:87-105` | [Custom tools](https://code.claude.com/docs/en/agent-sdk/custom-tools) |
+| Skills shared across harnesses | One `SKILL.md` folder used by deepagents (`skills=`) and the Agent SDK (a local plugin whose `skills/` links to it) | `07-agent-sdk/soc-plugin/`, `06-deep-agents/skills/` | [Agent SDK skills](https://code.claude.com/docs/en/agent-sdk/skills) |
 | Tool results must state truncation | A capped result that doesn't say so reads to the model as complete | `03-MCP/server.py:36-38` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Lookup tool over structured data | When the key is already known (a technique ID), a tool is a dict join over the source data, not a vector search: exact, no threshold, no wrong hits | `05-multi-agent/attack.py:61-91`, `05-multi-agent/tools.py:53-76` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Grounding per source | Each kind of ID must come from the tool that owns it (T-IDs from search, M-IDs from the mitigation lookup), so one tool's echo can't ground another's claim | `05-multi-agent/agent.py:64-77` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
@@ -1602,6 +1611,83 @@ When to pick which: **a known, repeatable flow with approvals and side effects �
 - Subagents **don't inherit** the lead's tools, middleware or (except general-purpose) skills; set them on the subagent dict.
 - Passing a callable as `backend=` is deprecated since 0.5. Pass an instance.
 
+### 3.12 Week 7: the same agent on the Claude Agent SDK (`07-agent-sdk/research.py`)
+
+**Purpose.** The plan's Week 7 build: the Week 6 research agent on a second harness, then a comparison of code size, quality, cost and lock-in. The [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) is Claude Code packaged as a library: `ClaudeSDKClient` starts the bundled CLI as a subprocess and streams messages from it. The tools, prompts, skills and grounding checks are 06's, so only the harness changes.
+
+```mermaid
+flowchart LR
+    U([topic]) --> L[lead: ClaudeSDKClient<br/>Read, Write, Edit, Task, Skill]
+    L -->|"Task(researcher)"| R[researcher AgentDefinition<br/>ops MCP + attack MCP, attack-mapping skill]
+    R -->|stdio| Ops[ops-mcp 03-MCP/server.py]
+    R -->|in-process| Att[attack server: 05's two tools]
+    R -->|Write notes/*.md| H1{{PreToolUse hook:<br/>IDs from ATT&CK calls?}}
+    L -->|Write report.md| H2{{Stop hook:<br/>report vs notes and log}}
+    H1 --> N[/run folder/notes/]
+    H2 --> Rep[/run folder/report.md/]
+```
+
+| 06 deepagents | 07 Agent SDK | Where |
+|---|---|---|
+| `create_deep_agent(...)` | `ClaudeSDKClient(ClaudeAgentOptions(...))` | `07-agent-sdk/research.py:179-202` |
+| `task` + `subagents=[{...}]` | `Task` tool + `agents={"researcher": AgentDefinition(...)}` | `:188-193` |
+| ops-mcp via langchain-mcp-adapters, tools renamed to dodge collisions | `mcp_servers={"ops": {"type": "stdio", ...}}`; names arrive as `mcp__ops__read_file`, so nothing collides | `:69-72`, `:187` |
+| LangChain tools passed directly | `@tool` + `create_sdk_mcp_server`: an in-process MCP server wrapping 05's tools | `:87-105` |
+| `CompositeBackend` + `FilesystemBackend(virtual_mode=True)` | `cwd` = the run folder, plus a `PreToolUse` hook that denies file tools outside it | `:115-130` |
+| `NotesGuard` (`wrap_tool_call`) | the same hook, `permissionDecision: "deny"` with the reason | `:121-129` |
+| `ReportCheck` (`after_model`, `jump_to: "model"`) | `Stop` hook returning `{"decision": "block", "reason": ...}` | `:138-146` |
+| `skills=["/skills/..."]` | a local plugin (`soc-plugin/`, its `skills/` a symlink to 06's) + `skills=["soc:..."]` | `:195-196` |
+| `TodoListMiddleware` | no todo tool in this CLI build: the plan goes in `plan.md` | `SYSTEM`, `:51-58` |
+| Summarization / offload middleware, tuned | the CLI's own context handling, untouched | |
+| `UsageMetadataCallbackHandler` | `ResultMessage.model_usage`, converted to LangChain's shape so 05's `usd()` prices both | `:153-166` |
+| LangSmith via `LANGSMITH_TRACING` | `configure_claude_agent_sdk()` from `langsmith.integrations` | `:74` |
+
+**Key code: hooks are the guardrails.** All three checks are plain async functions that get the tool call and return a decision:
+
+```python
+# 07-agent-sdk/research.py:121-129 (inside guard_files): the notes check, 06's NotesGuard as a hook
+if bad := unsupported(text, " ".join(sources["search_mitre_attack"]), " ".join(sources["mitigations_for"])):
+    return deny(f"Not written: the notes name {', '.join(sorted(bad))}, which ... did not return ...")
+# :138-146: the report check, 06's ReportCheck as a Stop hook
+if data.get("background_tasks"):  # waiting for subagents, not finishing
+    return {}
+return {"decision": "block", "reason": reason + f" Fix {workspace}/report.md, then answer again."}
+```
+
+**Isolation is opt-in.** By default the SDK loads what Claude Code would: user and project settings (their hooks run), CLAUDE.md, user skills and plugins, `.mcp.json`. `setting_sources=[]` and `strict_mcp_config=True` turn all that off, `tools=[...]` limits the built-ins (one "hi" with every built-in tool cost 16k input tokens of tool definitions), `permission_mode="dontAsk"` denies anything not in `allowed_tools` instead of prompting, and a plain-string `system_prompt` replaces Claude Code's own.
+
+**Results** (Haiku 5.5, 2026-12-23, `compare.py --harness sdk`, 3 runs × 7 alerts, after the background fix below):
+
+| | 05 pipeline | 06 deepagents | 07 Agent SDK |
+|---|---|---|---|
+| All expected techniques found | 21/21 | 20/21 | 21/21 |
+| Runs citing outside the expected set (all the db01 compromise; scope, not grounding) | 0/21 | 7/21 | 13/21 |
+| Ungrounded IDs in what the reader gets | 0 | 0 | 0 (notes refused 2×; 0 reports sent back) |
+| Model calls per alert | not counted | 25.5 | 21.2 |
+| Cost per alert | ≈ $0.0016 | ≈ $0.017 | ≈ $0.020 |
+| Time per alert | ≈ 26 s per batch of 7 | 63 s | 55 s |
+| Long log (6 attackers, 4,000 lines) | no answer (one triage loop) | 4/4 runs 6/6 after tuning, ≈ $0.046–0.070, calls ≤ 38k | 2/2 runs 6/6 untuned, ≈ $0.047, calls ≤ 59k |
+| Code you own for the agent (non-blank, non-comment) | 483 (whole pipeline) | `research.py` 181 + `grounding.py` 113 | `research.py` 236 (33 of it self-check), reusing 06's check functions |
+| Models | any LangChain chat model | any LangChain chat model | Claude only |
+| Runtime | Python process | Python process | Python + a Node CLI subprocess per run (+ its MCP children) |
+
+What it shows:
+- **Same quality, grounding held on both harnesses.** The checks moved from middleware to hooks unchanged in substance, and nothing ungrounded reached a report.
+- **Scope drift is the agent design, not the harness**: both research agents map the db01 compromise in briefs about other alerts; 07 did it more often (13 vs 7), within the noise of 3 runs per alert for some cases.
+- **Cost is close**: the CLI's tool definitions are larger, but it makes fewer calls. Our token-based estimate matched the CLI's own `total_cost_usd` to the cent on every run checked.
+- **Lock-in is the real difference.** deepagents is model-agnostic and runs in-process; the SDK is Claude-only and drives a CLI subprocess whose behaviour can change with its version (see the background-agent gotcha). What you get for it: MCP-native tools, hooks, permissions, skills and plugins, compaction, all the same as Claude Code, so a skill or MCP server you test in Claude Code behaves the same here.
+
+**Alternatives.** `query()` instead of `ClaudeSDKClient` (one-shot, no hooks needing a live client; the LangSmith integration traces clients); adding the ATT&CK tools to ops-mcp instead of an in-process server (one server, but then 03-MCP depends on 05's index); copying the skills into `<cwd>/.claude/skills/` per run instead of a plugin (works with `setting_sources=["project"]`, but that also loads any project settings).
+
+**Gotchas.**
+- **Subagents ran in the background.** With `run_in_background` left out of the `Agent` call, this CLI build (2.1.357) launched researchers asynchronously ("Async agent launched successfully") even with `AgentDefinition.background=False`. The lead ended its turn to wait, the `Stop` hook found no report and sent it back (13 send-backs in 21 runs on the first comparison), and the first single run lost its researcher at disconnect. Fix: a `PreToolUse` hook on `Agent|Task` that rewrites the call with `run_in_background: False` (`:132-136`), and a `Stop` hook that skips the check while `background_tasks` is non-empty. After it: 0 send-backs. Found by reading the CLI's session transcripts.
+- **Sessions are saved to `~/.claude/projects/`** like any Claude Code session, one folder per run `cwd`. `extra_args={"no-session-persistence": None}` stops the transcripts (only small subagent `meta.json` stubs remain).
+- **Model calls are counted by `message_id`**: the CLI sends one `AssistantMessage` per content block, so counting messages tripled the number (67.5 vs 21.2).
+- **Hooks fire for subagent tool calls too** (with `agent_id` in the input), so one `PreToolUse` registration guards both agents. The in-process ATT&CK tools can't see `agent_id`, so the notes check uses per-run sources, not per-researcher as in 06 (`shortcut:` comment in the code).
+- Calling the wrapped LangChain tool with `.invoke()` traced a second, detached LangChain run per call in LangSmith; `.func()` leaves only the SDK integration's span.
+
+> NOTE: 3 runs per alert and 2 long-log runs are small samples. The SDK and its bundled CLI move fast (0.2.x); re-check the background behaviour and `--no-session-persistence` after upgrading.
+
 ## 4. One request, end to end
 
 _Trace a single request through the triage graph: each node, the state before and after, MCP tool calls, what the checkpointer saves, and what shows up in LangSmith._
@@ -1687,6 +1773,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | Week 7 starts: `07-agent-sdk/research.py`, the 06 research agent on the Claude Agent SDK (`ClaudeSDKClient`, a `researcher` `AgentDefinition`, ops-mcp over stdio, 05's ATT&CK tools as an in-process SDK MCP server, 06's skills via a local plugin, 06's grounding checks as `PreToolUse`/`Stop` hooks, a path guard, isolation from user settings, LangSmith via `configure_claude_agent_sdk`). Fixed researchers launching in the background (hook forces `run_in_background: False`). `compare.py --harness sdk`: 21/21 all expected, 13/21 outside (scope), 0 ungrounded, ≈ $0.020 per alert, 21.2 calls; long log 6/6 in 2 runs ≈ $0.047 untuned | Agent SDK harness; hooks as guardrails; in-process MCP tools; skills shared across harnesses; isolation and session persistence | `07-agent-sdk/research.py`, `07-agent-sdk/soc-plugin/` (new), `06-deep-agents/compare.py`, `pyproject.toml`, `uv.lock`, `.gitignore`, `CLAUDE.md`, `STUDY.md` | "07: the research agent on the Claude Agent SDK, with hooks for grounding" (see `git log`) |
 | 2026-12-22 | 06 vs 05 comparison: `compare.py` runs the deep agent on 05's 7 eval alerts and scores the briefs with 05's helpers (`cited()` reads the brief's ATT&CK table); `research.main` split into a reusable `run()`. Haiku, 3 runs per alert each: 05 21/21 all expected, 0 outside, ≈ $0.034; 06 20/21, 7/21 outside (the db01 compromise mapped in briefs about other alerts: a scope difference, all grounded), ≈ $0.354 (≈ 10×), 25.5 model calls per alert. First scorer counted rejected IDs in prose; fixed to table rows and re-scored. Also: stale `research.py` line refs and the tech-stack versions in STUDY.md updated | When a harness pays off vs a fixed graph; scope set by the task's framing; parse eval metrics from structure, and read outputs before trusting them | `06-deep-agents/compare.py` (new), `06-deep-agents/research.py`, `CLAUDE.md`, `STUDY.md` | "06: compare the deep agent with the 05 pipeline on the same alerts" (see `git log`) |
 | 2026-12-22 | 06 context management on a long task: `make_log.py` writes a seeded 4,000-line `large.log` (≈ 84k tokens, six attackers + two distractors, ground truth in `INCIDENTS`); `research.py --log large.log` with `--evict-at`/`--summarize-at` overrides (replace the built-in middleware by name, lead and researcher), harness files routed to `workspace/<run>/harness/` via `artifacts_root`, a largest-call metric and attacker scoring. Haiku, 4 runs each: lowered thresholds halve cost and keep calls ≤ 35k (vs up to 101k) at equal quality; misses were the web incidents, fixed by planning one research task per log source and by `grep_log` (ops-mcp) stating truncation → 4/4 runs find all six, ≈ $0.046–0.070. `regress.py --only 03,04,05` after the `grep_log` change: all PASS ≈ $0.083 | Offload and summarization thresholds and what they buy; bounded per-call context; planning by source; tools must say when they truncate | `06-deep-agents/make_log.py` (new), `06-deep-agents/research.py`, `03-MCP/server.py`, `.gitignore`, `STUDY.md` | "06: long-task context management (offload, summarization) on a 4,000-line log" (see `git log`) |
 | 2026-12-22 | 06 grounding: `NotesGuard` (researcher, `wrap_tool_call`) refuses notes writes citing IDs its own ATT&CK tools didn't return; `ReportCheck` (lead, `after_model`) sends back a report citing IDs or links missing from the notes, or quoting log lines not in `sample.log` (code blocks and inline). Fixed per-run workspace collisions (random suffix). Haiku: one refusal (`M1110`, not a real ID), then 4 runs clean at ≈ $0.010–0.020; all 8 saved reports pass the report check | Guard at the tool call vs check after the answer; grounding per hop against the right source | `06-deep-agents/grounding.py` (new), `06-deep-agents/research.py`, `STUDY.md` | "06: ground notes in tool results and the report in notes and the log" (see `git log`) |
@@ -2432,6 +2519,22 @@ Each harness step is another model call carrying the whole context: write the pl
 <details><summary>Answer</summary>
 
 Scope: a brief researches the log, so a brief about a no-evidence or misleading alert finds the db01 compromise and maps it. 05's triage prompt maps only the alert and lists the rest under "Other activity". The first scorer took every T-ID in the brief's ATT&CK section, including "Considered but not mapped: T1190", so it reported the agent following the misleading alert when it had rejected T1190 in writing. Counting only the table's first column fixed it. Parse metrics from structure, and read a few outputs before trusting a number.
+
+</details>
+
+96. Map 06's `NotesGuard` and `ReportCheck` to the Agent SDK. What does each hook return to refuse or send back, and why did the `Stop` hook need a `background_tasks` check?
+
+<details><summary>Answer</summary>
+
+`NotesGuard` becomes a `PreToolUse` hook on `Write|Edit` that returns `hookSpecificOutput.permissionDecision: "deny"` with a `permissionDecisionReason`, which the model sees as the tool result, as with 06's error `ToolMessage`. `ReportCheck` becomes a `Stop` hook returning `{"decision": "block", "reason": ...}`, which keeps the lead working with the reason as feedback, like `jump_to: "model"` with a `HumanMessage`. The CLI launched researchers in the background, so the lead's turn ended while it waited for them; `Stop` fired then, found no report, and sent it back. A turn that ends with background tasks running isn't the final answer, so the hook skips it (and another hook forces researchers into the foreground).
+
+</details>
+
+97. Both research agents reached the same quality at similar cost. What would make you choose deepagents, and what the Claude Agent SDK?
+
+<details><summary>Answer</summary>
+
+deepagents: you need other model providers, everything in one Python process, LangGraph features (checkpointers, interrupts, Studio, being a node in a bigger graph), and full control over context middleware. The Agent SDK: you're on Claude anyway and want Claude Code's harness as is (MCP-native tools without adapters, hooks and permissions, skills and plugins, compaction), and the same skills and MCP servers to behave identically in Claude Code and in your app. The price is lock-in to Claude and a CLI subprocess whose behaviour changes between versions (the background-agent default here).
 
 </details>
 

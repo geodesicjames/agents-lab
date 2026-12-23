@@ -7,7 +7,7 @@ families, citations outside them, mitigations only from mapped techniques, groun
 Not compared: "Other activity" flagging (05's sweep reports the log's other incidents; the brief has no such section),
 and the approval gate (06 has none). Run 05's numbers with: uv run python 05-multi-agent/eval.py --runs N
 
-Usage: uv run python 06-deep-agents/compare.py [--runs N] [--only NAME ...]   (default 3 runs per alert)
+Usage: uv run python 06-deep-agents/compare.py [--runs N] [--only NAME ...] [--harness sdk]   (default 3 runs per alert)
        uv run python 06-deep-agents/compare.py --selfcheck                   (scoring only, no model calls)
 """
 import argparse
@@ -66,7 +66,16 @@ def score(alert: int, r: dict, seconds: float) -> dict:
     }
 
 
-async def main(runs: int, only: list[str]) -> None:
+def sdk_run():
+    """07's run(): loaded by path, because both harnesses' agents live in a file named research.py."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("research_sdk", HERE.parent / "07-agent-sdk" / "research.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.run
+
+
+async def main(runs: int, only: list[str], harness: str = "deepagents") -> None:
     from agent import MODEL
     from attack import load_attack_store
     from research import run
@@ -79,13 +88,15 @@ async def main(runs: int, only: list[str]) -> None:
     async def one(i: int, alert: str) -> dict:
         async with gate:
             start = time.monotonic()
-            r = await run(TOPIC.format(alert=alert), attack_tools=attack_tools, verbose=False)
+            r = await run(TOPIC.format(alert=alert), attack_tools=attack_tools, verbose=False)  # 07 ignores attack_tools
             out = score(i, r, time.monotonic() - start)
             print(f"  done: {CASES[i][0]} ({out['seconds']:.0f} s, {out['workspace']})")
             return out
 
     start = time.monotonic()
-    print(f"{runs} runs x {len(cases)} alerts, {CONCURRENCY} at a time ({MODEL})")
+    if harness == "sdk":
+        run = sdk_run()
+    print(f"{runs} runs x {len(cases)} alerts, {CONCURRENCY} at a time ({MODEL}, {harness})")
     results = await asyncio.gather(*(one(i, c[1]) for _ in range(runs) for i, c in cases), return_exceptions=True)
     # summarize() looks results up by index into the case list it's given: renumber to the filtered list
     pos = {i: n for n, (i, _) in enumerate(cases)}
@@ -109,6 +120,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--only", nargs="*", default=[], help="case names from 05-multi-agent/eval.py")
+    parser.add_argument("--harness", choices=["deepagents", "sdk"], default="deepagents",
+                        help="sdk = the same agent on the Claude Agent SDK (07-agent-sdk/research.py)")
     parser.add_argument("--selfcheck", action="store_true")
     args = parser.parse_args()
     if args.selfcheck:
@@ -122,4 +135,4 @@ if __name__ == "__main__":
         assert cited("## ATT&CK techniques\n| T1105 | x |") == {"T1105"}  # section runs to the end of the file
         print("ok")
     else:
-        asyncio.run(main(args.runs, args.only))
+        asyncio.run(main(args.runs, args.only, args.harness))

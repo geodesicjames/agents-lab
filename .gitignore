@@ -9,3 +9,4 @@ __pycache__/
 05-multi-agent/data/
 06-deep-agents/workspace/
 03-MCP/data/large.log
+07-agent-sdk/workspace/

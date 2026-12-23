@@ -43,7 +43,9 @@ mitigations lookup, long-term memory of past incidents (LangGraph store, Postgre
 Week 6 (started 2026-12-22): Deep Agents. `06-deep-agents/research.py` is a `create_deep_agent` research agent
 (planning, files, a researcher subagent, skills, per-hop grounding) reusing 05's tools; `--log large.log` is the long
 task for context management; `compare.py` scores it against 05 on 05's alerts (≈ 10× cost, same grounding, wider scope).
-Next: Week 7 rebuilds it on the Claude Agent SDK.
+Week 7 (started 2026-12-23): `07-agent-sdk/research.py` is the same agent on the Claude Agent SDK (hooks for grounding,
+06's skills via a local plugin; `compare.py --harness sdk`). Next: two new Agent Skills with scripts, used in Claude Code,
+the SDK and the API.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -62,7 +64,8 @@ Next: Week 7 rebuilds it on the Claude Agent SDK.
 
 ## Version gotchas
 - Since 2026-12-22: langchain 1.7, langgraph 1.3, langchain-anthropic 1.9, deepagents 0.7.55 (pre-1.0: check its
-  docs for each feature's minimum version).
+  docs for each feature's minimum version). Since 2026-12-23: claude-agent-sdk 0.2.204 (bundled CLI 2.1.357; 0.x, re-check
+  hook and background-agent behaviour after upgrades).
 - LangChain/LangGraph 1.x only. Use `create_agent`; `AgentExecutor` and `create_react_agent`
   are old/deprecated. Ignore pre-1.0 examples, and check current docs before suggesting APIs.
 
@@ -81,4 +84,6 @@ Next: Week 7 rebuilds it on the Claude Agent SDK.
   `memory.py` (store), `supervisor.py`, `handoffs.py`, `gate.py`, `correlate.py` (sweep), `eval.py`
 - `06-deep-agents/` — Week 6: `research.py` (deep agent; per-run notes, report and harness files in `workspace/<run>/`,
   gitignored), `grounding.py`, `skills/`, `make_log.py` (writes the gitignored `03-MCP/data/large.log`), `compare.py` (06 vs 05 on 05's eval alerts)
+- `07-agent-sdk/` — Week 7: `research.py` (Agent SDK agent; runs in `workspace/<run>/`, gitignored), `soc-plugin/`
+  (local plugin; `skills/` is a symlink to 06's)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
