@@ -104,10 +104,31 @@ class GroundingCheck(AgentMiddleware):
         if messages[-1].tool_calls:  # still investigating: only the final report is checked
             return None
         tries = sum(m.type == "human" and m.text.startswith(GROUNDING_NOTE) for m in messages)
+        trimmed = []
+        if (body := report_body(messages)) is not None:
+            # same id: the add_messages reducer replaces the draft, so the engineer and memory get the report alone
+            trimmed = [messages[-1].model_copy(update={"content": body})]
+            messages = [*messages[:-1], *trimmed]
         note = report_problems(messages)
         if not note or tries >= MAX_REGROUNDS:
-            return None
-        return {"messages": [HumanMessage(note)], "jump_to": "model"}
+            return {"messages": trimmed} if trimmed else None
+        return {"messages": [*trimmed, HumanMessage(note)], "jump_to": "model"}
+
+
+def report_body(messages: list) -> str | None:
+    """A resent report without the reply to the check that Haiku puts before it, or None if there's nothing to cut.
+
+    Week 8 traces: after a send-back, Haiku opened the resend with "I checked the last report, and it contains neither
+    T1078 nor T1053.003…", naming the very IDs the note asked it to drop, so every resend failed again. The first draft
+    answers no one, so its opening line marks where a report starts; text before that line in a resend is cut.
+    """
+    drafts = [m for m in messages if m.type == "ai" and not m.tool_calls and m.text.strip()]
+    if len(drafts) < 2:
+        return None
+    start = messages[-1].text.find(drafts[0].text.strip().splitlines()[0].strip())
+    # shortcut: a resend that rewrote its opening line keeps its preamble (and fails as before); anchor on the
+    # report's first heading instead if that shows up in traces
+    return messages[-1].text[start:] if start > 0 else None
 
 
 def report_problems(messages: list) -> str | None:
@@ -163,6 +184,15 @@ if __name__ == "__main__":
         assert grounding([msgs[0], past, AIMessage(hist + "\nT1078 Valid Accounts")])["unretrieved_ids"] == {"T1078"}  # mapped
         capped = [msgs[0], *[HumanMessage(f"{GROUNDING_NOTE} …")] * MAX_REGROUNDS, msgs[1]]
         assert check({"messages": capped}, None) is None  # out of resends: let it through
+        # a resend that replies to the check before the report: the reply is cut, and the IDs it names don't count
+        draft = "**Triage: password guessing**\nT1110.001 https://attack.mitre.org/techniques/T1110/001/\nTECHNIQUES: T1110.001"
+        resend = [msgs[0], AIMessage(draft.replace("T1110.001 h", "T1110.001, ruled out T1078 h"), id="a1"),
+                  HumanMessage(f"{GROUNDING_NOTE} …"),
+                  AIMessage("I checked: the report no longer contains T1078.\n\n" + draft, id="a2")]
+        out = check({"messages": resend}, None)
+        assert out["messages"][0].text == draft and out["messages"][0].id == "a2" and "jump_to" not in out, out
+        assert report_body(resend[:2]) is None  # a first draft is never cut
+        assert report_body([*resend[:3], AIMessage("Rewritten opening, T1078 gone.\n" + draft[30:], id="a3")]) is None
         print("ok")
     else:  # the old entry point: run the demo alerts through the pipeline graph
         from pipeline import main
