@@ -40,3 +40,9 @@ dev = [
     "langgraph-cli[inmem]>=0.4.43",
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["08-evals"]
+# model tests cost money and need ANTHROPIC_API_KEY: opt in with `-m model`
+addopts = "-m 'not model'"
+markers = ["model: calls a model API (the Week 8 eval suite)"]

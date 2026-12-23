@@ -61,6 +61,7 @@ TECHNIQUE_ID = re.compile(r"\bT\d{4}(?:\.\d{3})?\b")
 TECHNIQUES_LINE = re.compile(r"^\W*TECHNIQUES:", re.MULTILINE)
 MITIGATION_ID = re.compile(r"\bM1\d{3}\b")
 TECHNIQUE_URL = re.compile(r"https://attack\.mitre\.org/techniques/T\d{4}(?:/\d{3})?/")
+HISTORY_LINE = re.compile(r"^\W*History:.*$", re.MULTILINE)
 
 
 def grounding(messages: list) -> dict[str, set[str]]:
@@ -69,12 +70,19 @@ def grounding(messages: list) -> dict[str, set[str]]:
     # M-IDs only from mitigations_for, T-IDs only from search_mitre_attack: mitigations_for echoes any T-ID it is
     # given, so counting its output for T-IDs would let a guessed technique ground itself
     mitigations = " ".join(m.text for m in messages if m.type == "tool" and m.name == "mitigations_for")
+    past = set(TECHNIQUE_ID.findall(" ".join(m.text for m in messages
+                                             if m.type == "tool" and m.name == "search_past_incidents")))
     report = messages[-1].text
+    # a History line reports a past conclusion: its IDs are grounded if the memory lookup returned them (Week 8 found
+    # the History rule and this check fighting: the model copied a past record's IDs and was sent back every time)
+    history = {t for line in HISTORY_LINE.findall(report) for t in TECHNIQUE_ID.findall(line) if t in past}
+    elsewhere = set(TECHNIQUE_ID.findall(HISTORY_LINE.sub("", report)))
     return {
         # a source link the tool never returned: the model presented memory as a lookup
         "unsourced_links": set(TECHNIQUE_URL.findall(report)) - set(TECHNIQUE_URL.findall(retrieved)),
         # any ID never retrieved, including ones only mentioned (e.g. "considered and left out")
-        "unretrieved_ids": (set(TECHNIQUE_ID.findall(report)) - set(TECHNIQUE_ID.findall(retrieved)))
+        "unretrieved_ids": (set(TECHNIQUE_ID.findall(report)) - set(TECHNIQUE_ID.findall(retrieved))
+                            - (history - elsewhere))
                            | (set(MITIGATION_ID.findall(report)) - set(MITIGATION_ID.findall(mitigations))),
     }
 
@@ -148,6 +156,11 @@ if __name__ == "__main__":
         # mitigations_for echoes the T-ID it was given: that doesn't ground T1078
         assert grounding([msgs[0], mit, AIMessage("T1078; M1032")])["unretrieved_ids"] == {"T1078"}
         assert check({"messages": [*msgs[:1], AIMessage("", tool_calls=[{"name": "grep_log", "args": {}, "id": "2"}])]}, None) is None
+        past = ToolMessage("1 past incident(s)...\nTECHNIQUES: T1078, T1053.003", name="search_past_incidents", tool_call_id="4")
+        hist = "**History:** 2026-11-10: a past report mapped T1078 and T1053.003; not seen today.\nT1110.001\nTECHNIQUES: T1110.001"
+        assert grounding([msgs[0], past, AIMessage(hist)])["unretrieved_ids"] == set()  # memory IDs, on the History line
+        assert grounding([msgs[0], AIMessage(hist)])["unretrieved_ids"] == {"T1078", "T1053.003"}  # no lookup: not grounded
+        assert grounding([msgs[0], past, AIMessage(hist + "\nT1078 Valid Accounts")])["unretrieved_ids"] == {"T1078"}  # mapped
         capped = [msgs[0], *[HumanMessage(f"{GROUNDING_NOTE} …")] * MAX_REGROUNDS, msgs[1]]
         assert check({"messages": capped}, None) is None  # out of resends: let it through
         print("ok")

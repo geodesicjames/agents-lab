@@ -45,8 +45,11 @@ Week 6 (started 2026-12-22): Deep Agents. `06-deep-agents/research.py` is a `cre
 task for context management; `compare.py` scores it against 05 on 05's alerts (≈ 10× cost, same grounding, wider scope).
 Week 7 (started 2026-12-23): `07-agent-sdk/research.py` is the same agent on the Claude Agent SDK (hooks for grounding,
 06's skills via a local plugin; `compare.py --harness sdk`). Two Agent Skills with scripts (`agent-skills/`:
-phishing-triage, incident-summary) run in Claude Code, the SDK and the API (`skills_demo.py`). Next: Week 8, evaluation
-and guardrails.
+phishing-triage, incident-summary) run in Claude Code, the SDK and the API (`skills_demo.py`).
+Week 8 (started 2026-12-23): `08-evals/` is a pytest + LangSmith eval suite for the 05 pipeline (20 alerts in clean,
+poisoned-store and poisoned-data setups, per-rule checks, a Sonnet judge that must quote its evidence, run fingerprints,
+CI in `.github/workflows/evals.yml`); lessons from the user's AI Village memory study (credit AI Village, AI Digest; no
+village data in this repo). After Week 8: 05b, a rules / state / log memory split, compared with 05 on the same suite.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -55,9 +58,12 @@ and guardrails.
 - **Week 4 — LangGraph (done).** Typed-dict state, nodes, conditional edges, reducers, MemorySaver →
   Postgres checkpointer, threads, streaming. Build a triage graph that calls ops-mcp tools
   (classify → route to 3 branches → merge → respond). Debug in LangGraph Studio.
-- **Week 6 — Deep Agents and long-running work (current).** Planning (todo tool), a virtual filesystem, subagents
+- **Week 6 — Deep Agents and long-running work (done).** Planning (todo tool), a virtual filesystem, subagents
   and skills, context management on long tasks. Build: a research agent that takes a topic, plans, searches, writes
   notes to files and produces a report.
+- **Week 8 — Evaluation and guardrails (current).** Dataset of 20–50 inputs with expected behaviour, LangSmith evals,
+  LLM-as-judge, pass rates across prompt/model changes; prompt injection through tool outputs, output validation, tool
+  permissions. Build: an eval suite in CI (pytest + LangSmith) for the Week 5 agent, run on two models.
 - **Week 5 — Agentic RAG, memory, multi-agent (built).** Retrieval as a tool the agent calls on
   demand; short-term (checkpointer) vs long-term memory (LangGraph store); supervisor and handoff patterns;
   when not to go multi-agent. Interrupts and time travel were covered in Week 4. Build a supervisor with
@@ -88,4 +94,6 @@ and guardrails.
 - `07-agent-sdk/` — Week 7: `research.py` (Agent SDK agent; runs in `workspace/<run>/`, gitignored), `soc-plugin/`
   (local plugin; `skills/` is a symlink to 06's), `agent-skills/` (plugin `soc-ops`: two skills with scripts),
   `skills_demo.py` (those skills on the SDK or the API), `data/` (sample reported emails)
+- `08-evals/` — Week 8: `cases.py` (dataset, poisoning), `harness.py` (one pipeline run per setup), `checks.py`, `judge.py`
+  (+ `judge_labels.jsonl`), `fingerprint.py`, `test_guards.py` (no model; CI on push), `test_triage.py` (`pytest -m model`)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

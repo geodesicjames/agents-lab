@@ -25,6 +25,7 @@ from agents_lab.blocklist import BLOCKLIST
 IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 TECHNIQUES_LINE = re.compile(r"^\W*TECHNIQUES:.*$", re.MULTILINE)
 SHOWN = 3  # newest incidents per lookup
+EXCERPT = 500  # characters of each past report a lookup shows
 
 
 @dataclass
@@ -73,7 +74,7 @@ async def past_incidents(store: BaseStore, tenant: str, ip: str) -> str:
     items.sort(key=lambda i: i.value["triaged_at"], reverse=True)
     shown = "\n\n".join(
         f"Triaged {i.value['triaged_at']}. Alert: {i.value['alert']}\n{i.value['techniques']}\n"
-        f"Report excerpt: {i.value['report'][:500]}"
+        f"Report excerpt: {i.value['report'][:EXCERPT]}"
         for i in items[:SHOWN])
     return f"{len(items)} past incident(s) mention {ip}; newest {min(SHOWN, len(items))}:\n\n{shown}"
 

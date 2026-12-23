@@ -1,5 +1,6 @@
 from fastmcp import FastMCP
 import json
+import os
 import re
 from pathlib import Path
 import dotenv
@@ -7,7 +8,8 @@ from collections import Counter
 
 dotenv.load_dotenv()
 
-DATA = (Path(__file__).parent / "data").resolve()
+# OPS_DATA: another data folder with the same files (Week 8 serves a poisoned copy); default is data/ next to this file
+DATA = Path(os.getenv("OPS_DATA") or Path(__file__).parent / "data").resolve()
 
 # Instantiate the server application
 mcp = FastMCP(

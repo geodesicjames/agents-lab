@@ -119,11 +119,13 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
 
 
 @asynccontextmanager
-async def pipeline(store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None):
-    """The compiled graph with its MCP session open; also the `langgraph dev` factory (None: Studio's own)."""
+async def pipeline(store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None,
+                   servers: dict = MCP_SERVERS):
+    """The compiled graph with its MCP session open; also the `langgraph dev` factory (None: Studio's own).
+    `servers`: another ops-mcp config, e.g. one serving a poisoned data folder (08-evals)."""
     # file reads + model load block; off the event loop (langgraph dev rejects blocking calls, and the loop stays free)
     attack_tools = await asyncio.to_thread(lambda: [make_attack_tool(load_attack_store()), make_mitigations_tool()])
-    async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
+    async with MultiServerMCPClient(servers).session("ops") as session:
         yield build_pipeline([*await load_mcp_tools(session), *attack_tools], store, checkpointer)
 
 

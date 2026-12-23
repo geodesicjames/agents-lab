@@ -1,0 +1,58 @@
+# Week 8: guards on every push (no API key, no cost); the model eval suite on demand and weekly, on two models.
+# Secrets the model job needs (repo Settings → Secrets and variables → Actions): ANTHROPIC_API_KEY, LANGSMITH_API_KEY.
+name: evals
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"  # Mondays 06:00 UTC: catches drift from model updates with no code change
+
+jobs:
+  guards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Guard tests (08-evals, no model calls)
+        run: uv run pytest
+      - name: Component self-checks (no model calls)
+        run: |
+          uv run python regress.py --selfcheck
+          for f in agent eval; do uv run python 05-multi-agent/$f.py --selfcheck; done
+          for f in gate memory correlate supervisor handoffs; do uv run python 05-multi-agent/$f.py; done
+          for f in cases checks fingerprint; do uv run python 08-evals/$f.py; done
+          uv run python 08-evals/judge.py --selfcheck
+
+  model:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    needs: guards
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # one model's failures shouldn't hide the other's results
+      matrix:
+        model: [claude-haiku-5-5, claude-sonnet-5-5]
+    env:
+      MODEL: ${{ matrix.model }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+      LANGSMITH_TRACING: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Cache the ATT&CK bundle, its index and the embedding model
+        uses: actions/cache@v4
+        with:
+          path: |
+            05-multi-agent/data
+            05-multi-agent/.fastembed_cache
+          key: attack-${{ hashFiles('05-multi-agent/attack.py', '05-multi-agent/embeddings.py') }}
+      - name: Eval suite (LangSmith experiment <model>-single in dataset agents-lab-week8)
+        run: uv run pytest -m model

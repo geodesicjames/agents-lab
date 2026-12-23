@@ -10,3 +10,4 @@ __pycache__/
 06-deep-agents/workspace/
 03-MCP/data/large.log
 07-agent-sdk/workspace/
+.pytest_cache/
