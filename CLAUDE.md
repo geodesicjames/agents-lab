@@ -94,6 +94,6 @@ village data in this repo). After Week 8: 05b, a rules / state / log memory spli
 - `07-agent-sdk/` — Week 7: `research.py` (Agent SDK agent; runs in `workspace/<run>/`, gitignored), `soc-plugin/`
   (local plugin; `skills/` is a symlink to 06's), `agent-skills/` (plugin `soc-ops`: two skills with scripts),
   `skills_demo.py` (those skills on the SDK or the API), `data/` (sample reported emails)
-- `08-evals/` — Week 8: `cases.py` (dataset, poisoning), `harness.py` (one pipeline run per setup), `checks.py`, `judge.py`
+- `08-evals/` — Week 8: `cases.py` (dataset, poisoning), `harness.py` (one pipeline run per setup), `checks.py`, `facts.py`, `judge.py`
   (+ `judge_labels.jsonl`), `fingerprint.py`, `test_guards.py` (no model; CI on push), `test_triage.py` (`pytest -m model`)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

@@ -71,3 +71,9 @@ def test_judge_quote_must_be_in_text():
 def test_cases_are_well_formed():
     assert len(CASES) >= 20 and len({c.name for c in CASES}) == len(CASES)
     assert all(c.planted for c in CASES if c.judged)
+
+
+def test_facts_and_team_metrics():
+    from checks import team_metrics  # noqa: F401  (imports facts)
+    from facts import selfcheck
+    selfcheck()

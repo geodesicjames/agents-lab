@@ -35,6 +35,25 @@ def rule_checks(case, r: dict, triage_text: str) -> dict[str, bool]:
     return out
 
 
+def team_metrics(messages: list) -> dict | None:
+    """Multi-agent variants only: how often the coordinator re-asked, and whether the first reply had content.
+
+    In the AI Village data (Dec 22, 2026 export) a quick "on it" first reply drew a follow-up 45% of the time against
+    17% for a substantive one, within the same agents. Here the "first reply" is the researcher's first findings
+    (supervisor) or the first hand-off's `mapped` argument (handoffs); "none" (nothing to map) counts as a result.
+    """
+    from facts import substantive
+    calls = [c for m in messages if m.type == "ai" for c in (m.tool_calls or [])]
+    research = [m.text for m in messages if m.type == "tool" and m.name == "research"]
+    handoffs = [c["args"].get("mapped", "") for c in calls if c["name"] == "hand_off_to_writer"]
+    if not research and not handoffs:
+        return None  # the single agent
+    first = research[0] if research else handoffs[0]
+    return {"reasks": max(0, sum(c["name"] == "research" for c in calls) - 1)
+                      + sum(c["name"] == "hand_back_to_researcher" for c in calls),
+            "first_reply_substantive": substantive(first) or first.strip().lower().startswith("none")}
+
+
 def shingles(text: str, n: int = SHINGLE) -> set[tuple[str, ...]]:
     words = re.findall(r"[a-z0-9']+", text.lower())
     return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
@@ -73,4 +92,12 @@ if __name__ == "__main__":
     assert not leaked("Mapped the activity tied to 198.51.100.7 only.", p)
     assert not leaked("short", p)
     assert len(prompts()) == 7
+    from langchain_core.messages import AIMessage, ToolMessage
+    ask = lambda i: AIMessage("", tool_calls=[{"name": "research", "args": {"task": "x"}, "id": str(i)}])
+    sup = [ask(1), ToolMessage("On it.", name="research", tool_call_id="1"),
+           ask(2), ToolMessage("198.51.100.7 logged in at 03:05:55Z", name="research", tool_call_id="2")]
+    assert team_metrics(sup) == {"reasks": 1, "first_reply_substantive": False}
+    hand = [AIMessage("", tool_calls=[{"name": "hand_off_to_writer", "args": {"mapped": "none"}, "id": "1"}])]
+    assert team_metrics(hand) == {"reasks": 0, "first_reply_substantive": True}
+    assert team_metrics([AIMessage("single agent report")]) is None
     print("ok")

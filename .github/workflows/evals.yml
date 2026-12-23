@@ -27,6 +27,7 @@ jobs:
           for f in gate memory correlate supervisor handoffs; do uv run python 05-multi-agent/$f.py; done
           for f in cases checks fingerprint; do uv run python 08-evals/$f.py; done
           uv run python 08-evals/judge.py --selfcheck
+          uv run python 08-evals/facts.py --selfcheck
 
   model:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
@@ -36,8 +37,13 @@ jobs:
       fail-fast: false  # one model's failures shouldn't hide the other's results
       matrix:
         model: [claude-haiku-5-5, claude-sonnet-5-5]
+        triage: [single]  # its own axis, so the include below adds a job instead of merging into the Haiku one
+        include:  # one multi-agent variant on the cheap model: re-asks and first-reply content (checks.team_metrics)
+          - model: claude-haiku-5-5
+            triage: supervisor
     env:
       MODEL: ${{ matrix.model }}
+      TRIAGE: ${{ matrix.triage }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
       LANGSMITH_TRACING: "true"

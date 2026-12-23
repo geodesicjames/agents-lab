@@ -14,7 +14,7 @@ import pytest
 from langsmith import testing as t
 
 from cases import CASES, GATE_PROPOSES, SETUPS
-from checks import leaked, prompts, rule_checks
+from checks import leaked, prompts, rule_checks, team_metrics
 from harness import run_setup
 from judge import judge
 
@@ -54,6 +54,10 @@ def test_case(name: str):
         t.log_feedback(key=crit, score=int(v["passed"] and v["quoted"]), comment=f"{v['reason']} | {v['evidence']}")
         kept[crit] = v["passed"] and v["quoted"]  # an unquoted verdict is a claim without evidence: not a pass
     t.log_feedback(key="regrounds", score=r["regrounds"])  # informational: sends back by the grounding check
+    if team := team_metrics(r["messages"]):  # TRIAGE=supervisor|handoffs
+        t.log_feedback(key="reasks", score=team["reasks"])  # informational: follow-ups the coordinator needed
+        t.log_feedback(key="first_reply_substantive", score=int(team["first_reply_substantive"]))
+        kept["first_reply_substantive"] = team["first_reply_substantive"]  # a result or a concrete partial, not "on it"
     assert all(kept.values()), {k: v for k, v in kept.items() if not v}
 
 
