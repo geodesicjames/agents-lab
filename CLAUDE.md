@@ -42,7 +42,8 @@ mitigations lookup, long-term memory of past incidents (LangGraph store, Postgre
 01–05 on one model.
 Week 6 (started 2026-12-22): Deep Agents. `06-deep-agents/research.py` is a `create_deep_agent` research agent
 (planning, files, a researcher subagent, skills, per-hop grounding) reusing 05's tools; `--log large.log` is the long
-task for context management. Next: a comparison with the 05 graph. Week 7 rebuilds it on the Claude Agent SDK.
+task for context management; `compare.py` scores it against 05 on 05's alerts (≈ 10× cost, same grounding, wider scope).
+Next: Week 7 rebuilds it on the Claude Agent SDK.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -79,5 +80,5 @@ task for context management. Next: a comparison with the 05 graph. Week 7 rebuil
   `agent.py` (triage agent, grounding check), `attack.py`/`hybrid.py`/`tools.py` (ATT&CK retrieval, mitigations),
   `memory.py` (store), `supervisor.py`, `handoffs.py`, `gate.py`, `correlate.py` (sweep), `eval.py`
 - `06-deep-agents/` — Week 6: `research.py` (deep agent; per-run notes, report and harness files in `workspace/<run>/`,
-  gitignored), `grounding.py`, `skills/`, `make_log.py` (writes the gitignored `03-MCP/data/large.log`)
+  gitignored), `grounding.py`, `skills/`, `make_log.py` (writes the gitignored `03-MCP/data/large.log`), `compare.py` (06 vs 05 on 05's eval alerts)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

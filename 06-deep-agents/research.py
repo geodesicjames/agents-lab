@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import sys
 import uuid
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -144,11 +145,17 @@ def score(report: Path) -> str:
         f"  missing: {', '.join(missing)}" if missing else "")
 
 
-async def main(topic: str, log: str = "sample.log", evict_at: int | None = None, summarize_at: int | None = None) -> None:
+async def run(topic: str, log: str = "sample.log", evict_at: int | None = None, summarize_at: int | None = None,
+              attack_tools: list | None = None, verbose: bool = True) -> dict:
+    """One research run. Returns its workspace, usage callback, call sizes, tool-call counts and send-backs, so
+    compare.py can score many runs; verbose prints the trace as it streams (off when runs overlap)."""
+    say = print if verbose else (lambda *a, **k: None)
     log_path = make_log.DATA / log
     if log == make_log.OUT.name and not log_path.exists():
         log_path.write_text(make_log.build())
-    attack_tools = await asyncio.to_thread(lambda: [make_attack_tool(load_attack_store()), make_mitigations_tool()])
+    if attack_tools is None:
+        attack_tools = await asyncio.to_thread(lambda: [make_attack_tool(load_attack_store()), make_mitigations_tool()])
+    calls, regrounds, refusals = Counter(), 0, 0
     async with MultiServerMCPClient(MCP_SERVERS).session("ops") as session:
         # a fresh folder per run: the lead starts with ls, and an old run's notes would pass for new research
         # seconds alone collide when runs start together (they then overwrite each other's notes): add a random suffix
@@ -164,24 +171,34 @@ async def main(topic: str, log: str = "sample.log", evict_at: int | None = None,
                 for m in (value or {}).get("messages", []) if isinstance(value, dict) else []:
                     who = "researcher" if ns else "lead"
                     for call in getattr(m, "tool_calls", None) or []:
-                        print(f"  [{who}] {call['name']}({str(call['args'])[:90]})")
+                        calls[call["name"]] += 1
+                        say(f"  [{who}] {call['name']}({str(call['args'])[:90]})")
                     if m.type == "tool" and m.text.startswith("Not written"):  # NotesGuard refused a notes write
-                        print(f"  [{who}] ✗ notes refused: {m.text[:120]}")
+                        refusals += 1
+                        say(f"  [{who}] ✗ notes refused: {m.text[:120]}")
                     if m.type == "human" and m.text.startswith(GROUNDING_NOTE):  # ReportCheck sent the report back
-                        print(f"  [{who}] ✗ report sent back: {m.text[:160]}")
+                        regrounds += 1
+                        say(f"  [{who}] ✗ report sent back: {m.text[:160]}")
                     if m.type == "tool" and "large_tool_results" in m.text:  # FilesystemMiddleware offloaded it
-                        print(f"  [{who}] ⇢ {m.name} result offloaded to a file")
+                        say(f"  [{who}] ⇢ {m.name} result offloaded to a file")
                     if m.type == "ai" and not m.tool_calls and not ns:
-                        print(f"\n{m.text}")
+                        say(f"\n{m.text}")
+    return {"workspace": workspace, "log": log_path, "usage": usage.usage_metadata, "sizes": sizes.sizes,
+            "calls": calls, "regrounds": regrounds, "refusals": refusals}
+
+
+async def main(topic: str, log: str = "sample.log", evict_at: int | None = None, summarize_at: int | None = None) -> None:
+    r = await run(topic, log, evict_at, summarize_at)
+    workspace = r["workspace"]
     print(f"files: {workspace}")
     harness = workspace / "harness"
     for kind in ("large_tool_results", "conversation_history"):
         files = list((harness / kind).glob("*")) if (harness / kind).exists() else []
         print(f"{kind}: {len(files)} file(s)")
-    print(f"model calls: {len(sizes.sizes)}, largest input {max(sizes.sizes, default=0):,} tokens")
+    print(f"model calls: {len(r['sizes'])}, largest input {max(r['sizes'], default=0):,} tokens")
     if log != "sample.log":
         print(score(workspace / "report.md"))
-    print(*usage_lines(usage.usage_metadata), sep="\n")
+    print(*usage_lines(r["usage"]), sep="\n")
 
 
 if __name__ == "__main__":

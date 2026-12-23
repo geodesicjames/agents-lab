@@ -17,7 +17,8 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 05-multi-agent/pipeline.py`: the two demo alerts through the pipeline graph (sweep + 2 triage branches in parallel → merge → remember → approval prompt → act), about 17 s plus your answers. The real blocklist already has both sample IPs, so to see the prompt run `BLOCKLIST=/tmp/bl.txt` with an empty file. Run it twice: the second run's reports get a `History:` line from the first run's memory. `TRIAGE=supervisor` or `TRIAGE=handoffs` runs each triage through the supervisor or the handoff agent instead (also for `eval.py` and `regress.py`). `memory.py` self-tests the store code (no model calls). Studio: graph `soc_pipeline`, input `{"alerts": ["<alert text>", ...]}`
   - `uv run python 05-multi-agent/correlate.py`: self-test of the merge step (no model calls); the sweep itself runs inside the pipeline graph
   - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running N batches (one pipeline graph run each: 1 sweep + every case) and printing citation frequencies. `--selfcheck` tests only the scoring
-- **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock`: langchain 1.5.2, langchain-core 1.8.4, langgraph 1.2.24, langchain-anthropic 1.7.12, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.16.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-haiku-5-5` since 2026-12-17 (was `claude-sonnet-5-5`; see the Sonnet vs Haiku results in §3.8). Override per run with `MODEL=claude-sonnet-5-5 uv run ...`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
+  - `uv run python 06-deep-agents/research.py ["topic"]`: the Week 6 deep research agent (notes and report in `06-deep-agents/workspace/<run>/`); `--log large.log` is the long task. `uv run python 06-deep-agents/compare.py --runs 3` runs it on 05's eval alerts and scores it with 05's checks (§3.11, Comparison with 05). Both take `--selfcheck`.
+- **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock` (since the 2026-12-22 upgrade): langchain 1.7.1, langchain-core 1.9.6, langgraph 1.3.6, langchain-anthropic 1.9.3, deepagents 0.7.55, langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.18.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-haiku-5-5` since 2026-12-17 (was `claude-sonnet-5-5`; see the Sonnet vs Haiku results in §3.8). Override per run with `MODEL=claude-sonnet-5-5 uv run ...`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
 
 ```mermaid
 flowchart LR
@@ -51,6 +52,7 @@ flowchart LR
 
     Eval([05 eval.py<br/>N batches: 1 graph run each]) --> Pipe
     Eval04([04 eval.py<br/>N runs × 4 cases, reject at approval]) --> Graph
+    Cmp([06 compare.py<br/>N runs × 05's alerts, 05's scoring]) --> Deep
     Corr[correlation sweep<br/>correlate.py, once per batch] -->|stdio| MCP
     RAG & Corr --> Merge[merge node<br/>with_other_activity]
     Merge --> Rem[remember node]
@@ -128,15 +130,16 @@ flowchart LR
 | Batch approval gate | One `interrupt()` after the batch with every proposal; resume with `Command(resume={item: decision})`, validated and failing closed; side effects in a separate node after it | `05-multi-agent/gate.py:41-67`, `05-multi-agent/pipeline.py:107-118`, `:147-164` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Agent structured output | `create_agent(..., response_format=PydanticModel)` → `result["structured_response"]`; a raw schema becomes a provider-native format or a final tool call, picked from the model profile | `05-multi-agent/correlate.py:22-37`, `src/agents_lab/report.py:11-20`, `02-create-agent/agent.py:91`, `03-MCP/agent.py:50` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Exact lookup alongside search | IDs and exact names bypass fuzzy ranking and the score floor | `05-multi-agent/hybrid.py:55-59` | — |
-| Deep agent harness | `create_deep_agent` = `create_agent` + planning, filesystem, subagents (`task`), summarization, prompt caching; returns a compiled LangGraph graph | `06-deep-agents/research.py:84-91` | [Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview) |
-| Todo planning tool | `TodoListMiddleware` adds `write_todos`; the agent keeps a plan in state and updates statuses (opt-in since deepagents 0.7) | `06-deep-agents/research.py:88` | [Deep Agents customization](https://docs.langchain.com/oss/python/deepagents/customization) |
-| Agent filesystem and backends | File tools over a pluggable backend: state (per thread), real disk (`FilesystemBackend`, `virtual_mode`), store; `CompositeBackend` routes by path | `06-deep-agents/research.py:72-75` | [Backends](https://docs.langchain.com/oss/python/deepagents/backends) |
-| Files as agent hand-off | A subagent writes notes to a file and returns a pointer; the lead reads it when needed, keeping its context small | `06-deep-agents/research.py:48-53` | [Subagents](https://docs.langchain.com/oss/python/deepagents/subagents) |
-| Agent skills | A `SKILL.md` folder: name + description always in the prompt, the body read on demand (progressive disclosure); per agent via `skills=` | `06-deep-agents/skills/`, `06-deep-agents/research.py:82,90` | [Skills](https://docs.langchain.com/oss/python/deepagents/skills) |
-| Tool name collisions | Two tools with one name: one silently shadows the other; rename on load | `06-deep-agents/research.py:55-68` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
+| Deep agent harness | `create_deep_agent` = `create_agent` + planning, filesystem, subagents (`task`), summarization, prompt caching; returns a compiled LangGraph graph | `06-deep-agents/research.py:127-137` | [Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview) |
+| Todo planning tool | `TodoListMiddleware` adds `write_todos`; the agent keeps a plan in state and updates statuses (opt-in since deepagents 0.7) | `06-deep-agents/research.py:132` | [Deep Agents customization](https://docs.langchain.com/oss/python/deepagents/customization) |
+| Agent filesystem and backends | File tools over a pluggable backend: state (per thread), real disk (`FilesystemBackend`, `virtual_mode`), store; `CompositeBackend` routes by path | `06-deep-agents/research.py:111-114` | [Backends](https://docs.langchain.com/oss/python/deepagents/backends) |
+| Files as agent hand-off | A subagent writes notes to a file and returns a pointer; the lead reads it when needed, keeping its context small | `06-deep-agents/research.py:61-66` | [Subagents](https://docs.langchain.com/oss/python/deepagents/subagents) |
+| Agent skills | A `SKILL.md` folder: name + description always in the prompt, the body read on demand (progressive disclosure); per agent via `skills=` | `06-deep-agents/skills/`, `06-deep-agents/research.py:122,135` | [Skills](https://docs.langchain.com/oss/python/deepagents/skills) |
+| Tool name collisions | Two tools with one name: one silently shadows the other; rename on load | `06-deep-agents/research.py:68-77` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Guard at the tool call | `wrap_tool_call` middleware refuses a call (returns an error `ToolMessage` without running the tool), so bad output never lands; `request.state` is the calling agent's own state | `06-deep-agents/grounding.py:45-69` | [Custom middleware](https://docs.langchain.com/oss/python/langchain/middleware/custom) |
-| Grounding per hop | Each hop is checked against its own source: notes vs the researcher's tool results, report vs notes and the raw log | `06-deep-agents/grounding.py`, `06-deep-agents/research.py:85,92` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
-| Context management (harness) | Large tool results offloaded to files (preview + path), history summarized past a trigger with the evicted part kept in a file; per agent, configurable by replacing the middleware by name | `06-deep-agents/research.py:92-99,113` | [Context engineering](https://docs.langchain.com/oss/python/deepagents/context-engineering) |
+| Grounding per hop | Each hop is checked against its own source: notes vs the researcher's tool results, report vs notes and the raw log | `06-deep-agents/grounding.py`, `06-deep-agents/research.py:125,132` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
+| Context management (harness) | Large tool results offloaded to files (preview + path), history summarized past a trigger with the evicted part kept in a file; per agent, configurable by replacing the middleware by name | `06-deep-agents/research.py:93-100,114` | [Context engineering](https://docs.langchain.com/oss/python/deepagents/context-engineering) |
+| Harness vs hand-built graph | Same alerts, same scoring: a deep agent plans and delegates at about 10× the tokens of one triage loop and maps beyond the alert's scope; a graph gives fixed, testable, gateable flow | `06-deep-agents/compare.py`, `06-deep-agents/research.py:148-187` | [Deep Agents overview](https://docs.langchain.com/oss/python/deepagents/overview) |
 | Tool results must state truncation | A capped result that doesn't say so reads to the model as complete | `03-MCP/server.py:36-38` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Lookup tool over structured data | When the key is already known (a technique ID), a tool is a dict join over the source data, not a vector search: exact, no threshold, no wrong hits | `05-multi-agent/attack.py:61-91`, `05-multi-agent/tools.py:53-76` | [Tools](https://docs.langchain.com/oss/python/langchain/tools) |
 | Grounding per source | Each kind of ID must come from the tool that owns it (T-IDs from search, M-IDs from the mitigation lookup), so one tool's echo can't ground another's claim | `05-multi-agent/agent.py:64-77` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
@@ -1476,7 +1479,7 @@ flowchart LR
 
 **Key code.**
 ```python
-backend = CompositeBackend(default=StateBackend(), routes={            # research.py:72-75
+backend = CompositeBackend(default=StateBackend(), routes={            # research.py:111-114
     "/workspace/": FilesystemBackend(root_dir=str(workspace), virtual_mode=True),
     "/skills/": FilesystemBackend(root_dir=str(SKILLS), virtual_mode=True)})
 researcher = {"name": "researcher", "description": "...", "system_prompt": RESEARCHER,
@@ -1491,7 +1494,7 @@ return create_deep_agent(model=init_chat_model(MODEL, ...), tools=[],  # :84-91 
 - **Backends decide where files live.** [`StateBackend`](https://docs.langchain.com/oss/python/deepagents/backends) (the default) keeps files in graph state, scoped to the thread. `FilesystemBackend` writes real files. `CompositeBackend` routes by path prefix. Only `/workspace/` goes to disk, so you can read the notes after the run. The harness's own files (`/large_tool_results/`, `/conversation_history/`) stay in state. `virtual_mode=True` is what actually sandboxes the paths; `root_dir` alone doesn't stop `..` or absolute paths.
 - **The lead has no research tools** (`tools=[]`). It can only plan, delegate, read and write. That forces delegation, and it keeps 05's tool descriptions out of the lead's prompt.
 - **Skills** ([docs](https://docs.langchain.com/oss/python/deepagents/skills)): a folder with a `SKILL.md` (YAML frontmatter `name` + `description`, then Markdown instructions). Only the name and description go into the system prompt. The agent reads the body with `read_file` when the task matches: that's *progressive disclosure*, so instructions cost tokens only when used. Two skills, one per agent: `skills/incident-brief/` (the lead's report structure and evidence rules, moved out of `SYSTEM`) and `skills/attack-mapping/` (05's mapping rules: failed attempt ≠ success, sudo → T1548.003, IDs only from the tools). Each prompt now just says "read the skill first". Both use the format Claude Code and the Claude Agent SDK read, so Week 7 reuses the files unchanged. Single-skill source paths (`/skills/incident-brief/`) need deepagents ≥0.7.45; a directory of skills (`/skills/`) would give both agents both skills.
-- **Tool name collisions are silent** (`research.py:55-68`). ops-mcp has a `read_file` (data folder, argument `path`), and the harness adds its own `read_file` (backend, argument `file_path`). With both in the researcher's tool list, the MCP one won: `read_file("/skills/attack-mapping/SKILL.md")` went to ops-mcp and came back "access outside data/ denied". The researcher then pieced the skill together with `grep` for `'a'`, `'e'` and so on. Nothing warned. `without_collisions()` renames MCP tools that clash with harness names to `ops_<name>`. Mounting `03-MCP/data` as a backend route instead was rejected, because the agent could then write next to the blocklist.
+- **Tool name collisions are silent** (`research.py:68-77`). ops-mcp has a `read_file` (data folder, argument `path`), and the harness adds its own `read_file` (backend, argument `file_path`). With both in the researcher's tool list, the MCP one won: `read_file("/skills/attack-mapping/SKILL.md")` went to ops-mcp and came back "access outside data/ denied". The researcher then pieced the skill together with `grep` for `'a'`, `'e'` and so on. Nothing warned. `without_collisions()` renames MCP tools that clash with harness names to `ops_<name>`. Mounting `03-MCP/data` as a backend route instead was rejected, because the agent could then write next to the blocklist.
 - **A fresh workspace per run** (`research.py:99`): the lead's first move is `ls /workspace`. In a shared folder, an earlier run's notes would pass for new research.
 - **Cost line** via `UsageMetadataCallbackHandler` in `config["callbacks"]` (`:101`), as in 02/03. It counts subagent and summarization calls too.
 
@@ -1515,7 +1518,7 @@ class ReportCheck(AgentMiddleware):                 # :72-104  lead, after the f
 - **Same rules as 05:** T-IDs only from `search_mitre_attack`, M-IDs only from `mitigations_for` (it echoes the T-ID it's given). The ID and link patterns are imported from `05-multi-agent/agent.py`.
 - **Not covered:** prose. "T1105 being my reading" passes, because T1105 is in the notes. The check proves the citations and quotes are sourced, not that the lead's sentences are.
 - **Results** (Haiku): the guard refused one write naming `M1110`, which isn't a real mitigation (a garbled T1110). Four independent runs afterwards: neither check fired, ≈ $0.010–0.020 each. Run over all 8 saved workspaces, including those from before the checks: every report clean, with 8–10 distinct whole log lines quoted, all verbatim.
-- **Bug found on the way:** three runs started in the same second shared one `workspace/<timestamp>/` and overwrote each other's notes. The report check flagged the mixed-up reports. The folder name now gets a random suffix (`research.py:104`).
+- **Bug found on the way:** three runs started in the same second shared one `workspace/<timestamp>/` and overwrote each other's notes. The report check flagged the mixed-up reports. The folder name now gets a random suffix (`research.py:162`).
 
 **Context management on a long task** (2026-12-22). The plan's last Week 6 topic. The sample log is 12 lines, so nothing above ever got near a context limit. `make_log.py` writes `03-MCP/data/large.log`: about 4,000 lines (336k chars, ≈ 84k tokens) of nginx, cron, systemd and deploy noise. Hidden in it are six attackers (the four known incidents, plus `.env` served with a 200, password spraying across 18 accounts, and a second compromise with cron persistence) and two benign distractors. It's seeded and deterministic, and `INCIDENTS` is the ground truth `score()` checks the report against. Run with `research.py --log large.log`.
 
@@ -1528,7 +1531,7 @@ What the harness does about context, in this version (read from the installed so
 | Subagents | always | each researcher has its own context and its own summarization; the lead's settings are not inherited |
 
 ```python
-def context_middleware(model, backend, evict_at, summarize_at):          # research.py:92-99
+def context_middleware(model, backend, evict_at, summarize_at):          # research.py:93-100
     # same .name as the built-ins, so they replace them in place (lead and researcher both get a copy)
     FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=evict_at)
     SummarizationMiddleware(model, backend=backend, trigger=("tokens", summarize_at), keep=("messages", 8))
@@ -1545,10 +1548,48 @@ CompositeBackend(..., artifacts_root="/workspace/harness/")              # :113 
   | + `grep_log` says when it truncates | **4/4** | 35k–38k | 12–14 / 2–4 | ≈ $0.046–0.070 |
 
   Context management halved the cost and bounded every call without hurting quality. Both configurations missed the same thing in the same runs: the two web incidents.
-- **The misses were a research gap, not a context gap.** Every researcher that missed them grepped only authentication patterns (`Failed`, `Accepted`, `sudo`, `wget`) and never looked at nginx. The lead had handed "every incident" to one researcher. The fix is in the plan (`research.py:53-54`): one research task per log source (authentication, web server, scheduled jobs and system services). The lead has no log tools to discover the sources, so the prompt names them. This is what planning and subagents are for. It costs more (3–4 researchers), and on its own it found everything in 3/4 runs.
+- **The misses were a research gap, not a context gap.** Every researcher that missed them grepped only authentication patterns (`Failed`, `Accepted`, `sudo`, `wget`) and never looked at nginx. The lead had handed "every incident" to one researcher. The fix is in the plan (`research.py:54-55`): one research task per log source (authentication, web server, scheduled jobs and system services). The lead has no log tools to discover the sources, so the prompt names them. This is what planning and subagents are for. It costs more (3–4 researchers), and on its own it found everything in 3/4 runs.
 - **The fourth miss was a silent truncation.** The web researcher searched `nginx` (2,785 matches), got the first 1,000 without being told, and wrote "no `.env` probes" into its notes. The cause and fix are in §3.4's gotchas. Afterwards: 4/4 runs found all six, every call stayed ≤ 38k tokens, and the grounding checks kept working on the long log: notes writes citing `T1190`, `T1059` and `T1505.003` were refused, one report was sent back, and all 8 per-source reports pass `ReportCheck` against `large.log`.
 - **Reading the offload files** (`workspace/<run>/harness/`): `large_tool_results/` holds the full tool outputs. Researchers often re-read them with `read_file` (offset/limit) or `grep`. `conversation_history/*.md` is the summarized-away part of a conversation, and in one run a researcher re-opened it after summarization.
 - **`CallSizes`** (`research.py:79-89`) is a callback that records each model call's input tokens. "Largest call" is the number that shows whether context stayed bounded. Total tokens can't show it.
+
+**Comparison with 05** (`06-deep-agents/compare.py`, 2026-12-22). The same 7 alerts as 05's eval, run 3 times each through both. 05's eval runs the pipeline as-is; `compare.py` gives each alert to the deep agent as a topic ("Brief for the security team on this alert, from our logs: …") and scores the brief with 05's own helpers (`families_found`, `unexpected`, `misfit_mitigations`, `summarize`, `usage`, `usd`), so the numbers compare like for like. To make that possible, `research.main` became `run()`, which returns the workspace, usage, call sizes, tool-call counts, send-backs and refusals (`research.py:148-187`); `main` only prints.
+
+```python
+# 06-deep-agents/compare.py:28-29,34-39: the brief's counterpart of 05's TECHNIQUES: line
+SECTION = re.compile(r"^(#{1,2}) [^\n]*ATT&CK[^\n]*\n(.*?)(?=^#{1,2} |\Z)", re.MULTILINE | re.DOTALL)
+ROW_ID = re.compile(r"^\|\s*\**(T\d{4}(?:\.\d{3})?)\b", re.MULTILINE)  # a table row's first cell
+def cited(report):
+    m = SECTION.search(report)
+    return set(ROW_ID.findall(m.group(2))) if m else None
+```
+
+Results (Haiku 5.5, 3 runs × 7 alerts each, run at the same time):
+
+| | 05 pipeline (single triage agent) | 06 deep agent |
+|---|---|---|
+| All expected techniques found | 21/21 | 20/21 (one web-probe run's notes mapped nothing) |
+| Runs citing outside the expected set | 0/21 | 7/21: misleading-sqli 3/3, no-evidence 3/3, ssh-bruteforce-failed 1/3, all the db01 compromise (T1110.001, T1078, T1548.003, T1105) |
+| Ungrounded IDs in what the reader gets | 0/21 | 0/21 (`NotesGuard` refused 11 notes writes in 8 runs; `ReportCheck` sent back 1 report) |
+| Mitigations only from mapped techniques | 21/21 | 21/21 |
+| Model calls per alert | not counted by 05's eval (one triage loop: a call per tool round, ≈ 0–4 ATT&CK searches) | 25.5 (plan, delegate, research, notes, read, write, answer) |
+| Tokens per alert | ≈ 21k | ≈ 297k (80% cache reads) |
+| Cost | ≈ $0.034 total, ≈ $0.0016 per alert (sweep included) | ≈ $0.354 total, ≈ $0.017 per alert: about 10× |
+| Wall clock | 77 s for 3 batches (7 alerts in parallel per batch) | 63 s per alert; 445 s total at 3 runs at a time |
+| Code you own (non-blank, non-comment) | 483 lines: triage agent 129, pipeline 126, sweep 72, memory 95, gate 61 | 324 lines: `research.py` 181, `grounding.py` 113, two skills 30 |
+
+Both reuse `tools.py`, `attack.py`, `hybrid.py`, `embeddings.py` (277 lines). 06's 324 lines include the long-task options and printing, but no memory, sweep or approval gate.
+
+What it shows:
+- **The difference is scope, not grounding.** Every ID 06 cited was grounded. The "outside" citations come from the task's framing: a *brief* researches the log, so a brief about a no-evidence alert finds the db01 compromise and maps it. 05's triage prompt confines mapping to the alert and sends everything else to "Other activity" (merged in from the sweep). For alert triage that's what you want; for "tell me what happened" it's 06's behaviour. The fix would be a prompt or skill rule ("map only the alert's activity; list the rest"), but that would turn the research agent into the triage agent.
+- **A harness costs tokens per step.** Planning, delegating, writing notes and reading them back each add a model call carrying the whole context. On a 12-line log that's 10× the cost of one agent loop for the same answer. It pays off where 05 has no answer at all: the 4,000-line log, where the plan splits the work by source, results are offloaded to files, and history is summarized.
+- **A fixed graph is easier to test and gate.** 05's flow (triage ∥ sweep → merge → remember → approve → act) is explicit edges you can unit-test and interrupt; in 06 the order is whatever the lead plans. Approvals in 06 would need `interrupt_on` per tool, not a node.
+
+When to pick which: **a known, repeatable flow with approvals and side effects → a graph (05)**; **an open-ended task where the steps depend on what's found, or input too large for one context → a deep agent (06)**. A hybrid is common: a graph whose one node is a deep agent.
+
+> NOTE: 3 runs per alert is a small sample, and both ran on one sample log with expected sets chosen by hand (05's eval). The 06 cost depends heavily on how many research tasks the lead plans (1–3 here).
+
+**Scorer bug, caught on the first pass.** The first `cited()` took every T-ID in the ATT&CK section, so "Considered but not mapped: T1190 (no exploit shown)" counted as a citation, and 06 looked like it followed the misleading alert (T1190 3/3). Reading the reports showed the opposite: the agent rejected T1190 in writing. Counting only the table's first column fixed it; the 21 saved reports were re-scored without new model calls. A rule for evals: read some outputs before trusting a metric, especially one parsed from free text.
 
 **Alternatives.**
 - **05's hand-built supervisor**: full control over every message and the transcript, but you write the subagent plumbing yourself. The harness trades that control for defaults, such as its built-in system prompt and summarization thresholds, that you configure rather than write.
@@ -1646,6 +1687,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-22 | 06 vs 05 comparison: `compare.py` runs the deep agent on 05's 7 eval alerts and scores the briefs with 05's helpers (`cited()` reads the brief's ATT&CK table); `research.main` split into a reusable `run()`. Haiku, 3 runs per alert each: 05 21/21 all expected, 0 outside, ≈ $0.034; 06 20/21, 7/21 outside (the db01 compromise mapped in briefs about other alerts: a scope difference, all grounded), ≈ $0.354 (≈ 10×), 25.5 model calls per alert. First scorer counted rejected IDs in prose; fixed to table rows and re-scored. Also: stale `research.py` line refs and the tech-stack versions in STUDY.md updated | When a harness pays off vs a fixed graph; scope set by the task's framing; parse eval metrics from structure, and read outputs before trusting them | `06-deep-agents/compare.py` (new), `06-deep-agents/research.py`, `CLAUDE.md`, `STUDY.md` | "06: compare the deep agent with the 05 pipeline on the same alerts" (see `git log`) |
 | 2026-12-22 | 06 context management on a long task: `make_log.py` writes a seeded 4,000-line `large.log` (≈ 84k tokens, six attackers + two distractors, ground truth in `INCIDENTS`); `research.py --log large.log` with `--evict-at`/`--summarize-at` overrides (replace the built-in middleware by name, lead and researcher), harness files routed to `workspace/<run>/harness/` via `artifacts_root`, a largest-call metric and attacker scoring. Haiku, 4 runs each: lowered thresholds halve cost and keep calls ≤ 35k (vs up to 101k) at equal quality; misses were the web incidents, fixed by planning one research task per log source and by `grep_log` (ops-mcp) stating truncation → 4/4 runs find all six, ≈ $0.046–0.070. `regress.py --only 03,04,05` after the `grep_log` change: all PASS ≈ $0.083 | Offload and summarization thresholds and what they buy; bounded per-call context; planning by source; tools must say when they truncate | `06-deep-agents/make_log.py` (new), `06-deep-agents/research.py`, `03-MCP/server.py`, `.gitignore`, `STUDY.md` | "06: long-task context management (offload, summarization) on a 4,000-line log" (see `git log`) |
 | 2026-12-22 | 06 grounding: `NotesGuard` (researcher, `wrap_tool_call`) refuses notes writes citing IDs its own ATT&CK tools didn't return; `ReportCheck` (lead, `after_model`) sends back a report citing IDs or links missing from the notes, or quoting log lines not in `sample.log` (code blocks and inline). Fixed per-run workspace collisions (random suffix). Haiku: one refusal (`M1110`, not a real ID), then 4 runs clean at ≈ $0.010–0.020; all 8 saved reports pass the report check | Guard at the tool call vs check after the answer; grounding per hop against the right source | `06-deep-agents/grounding.py` (new), `06-deep-agents/research.py`, `STUDY.md` | "06: ground notes in tool results and the report in notes and the log" (see `git log`) |
 | 2026-12-22 | Week 6 starts: `06-deep-agents/research.py`, a `create_deep_agent` lead (planning via `TodoListMiddleware`, file tools, `task`) with a `researcher` subagent that reuses 05's tools; `CompositeBackend` puts `/workspace/` (notes, report; a fresh folder per run, gitignored) and `/skills/` on disk, the rest in state. Two skills (`incident-brief` for the lead, `attack-mapping` for the researcher) replace prompt rules. Fixed a silent tool-name collision (ops-mcp `read_file` vs the harness's) by renaming MCP tools to `ops_<name>`. Haiku runs ≈ $0.012–0.015 each; the skills run maps exactly 05's expected set and follows the brief structure | Deep agent harness: planning, virtual filesystem and backends, subagents, files as hand-off, skills with progressive disclosure; tool name collisions | `06-deep-agents/research.py`, `06-deep-agents/skills/` (new), `.gitignore`, `CLAUDE.md`, `STUDY.md` | "06: deep research agent with planning, files, a researcher subagent and skills" (see `git log`) |
@@ -2341,7 +2383,7 @@ A prompt line lowers the rate but can't guarantee the format. A check after the 
 
 <details><summary>Answer</summary>
 
-Two tools shared the name `read_file`: ops-mcp's (data folder, argument `path`) and the harness's file tool (backend, argument `file_path`). With duplicate names, one silently shadows the other. The model's call went to ops-mcp, which denied the `/skills/...` path. Neither `create_deep_agent` nor `create_agent` checks for duplicate names. Renaming the MCP tool to `ops_read_file` (`without_collisions`, `research.py:58-68`) keeps the researcher's access to `runbook.md` and `ip_intel.json`. Dropping it would lose that, and mounting the data folder in the backend would make it writable.
+Two tools shared the name `read_file`: ops-mcp's (data folder, argument `path`) and the harness's file tool (backend, argument `file_path`). With duplicate names, one silently shadows the other. The model's call went to ops-mcp, which denied the `/skills/...` path. Neither `create_deep_agent` nor `create_agent` checks for duplicate names. Renaming the MCP tool to `ops_read_file` (`without_collisions`, `research.py:68-77`) keeps the researcher's access to `runbook.md` and `ip_intel.json`. Dropping it would lose that, and mounting the data folder in the backend would make it writable.
 
 </details>
 
@@ -2374,6 +2416,22 @@ Summarization triggers at 85% of the model's context window, about 850k tokens o
 <details><summary>Answer</summary>
 
 `grep_log('nginx', max_lines=1000)` matched 2,785 lines and returned the first 1,000 without saying so. The probes came later in the day. The model can only see what the tool returns, so a silent cut reads as "that's everything". The rule: a tool that caps, pages or filters must say so in its result, with the total and how to narrow (`[showing the first N of M matching lines: narrow the pattern]`). After the fix the note appeared 7–11 times per run, and all 4 runs found every attacker.
+
+</details>
+
+94. On 05's alerts, the deep agent cost about 10× the 05 triage agent for the same mapping quality. Where do the extra tokens go, and on which task does that overhead pay for itself?
+
+<details><summary>Answer</summary>
+
+Each harness step is another model call carrying the whole context: write the plan, delegate with `task`, the researcher's own loop, write notes, the lead reads the notes and the skill, writes the report, maybe edits it, then answers. That was 25.5 calls and ≈ 297k tokens per alert against ≈ 21k for one agent loop. It pays off when the work doesn't fit one loop: on the 4,000-line log the plan splits research by log source, each researcher has its own context, big results go to files and history is summarized. 05 has no answer for that input.
+
+</details>
+
+95. In the comparison, 06 "cited outside the expected set" in 7 of 21 runs, yet every ID was grounded. What was going on, and what was wrong with the first version of the scorer?
+
+<details><summary>Answer</summary>
+
+Scope: a brief researches the log, so a brief about a no-evidence or misleading alert finds the db01 compromise and maps it. 05's triage prompt maps only the alert and lists the rest under "Other activity". The first scorer took every T-ID in the brief's ATT&CK section, including "Considered but not mapped: T1190", so it reported the agent following the misleading alert when it had rejected T1190 in writing. Counting only the table's first column fixed it. Parse metrics from structure, and read a few outputs before trusting a number.
 
 </details>
 
