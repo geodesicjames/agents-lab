@@ -36,6 +36,7 @@ import argparse  # noqa: E402
 import asyncio  # noqa: E402
 import ipaddress  # noqa: E402
 import json  # noqa: E402
+import re  # noqa: E402
 import shutil  # noqa: E402
 import tempfile  # noqa: E402
 import uuid  # noqa: E402
@@ -58,6 +59,8 @@ HOUSE_RULE = ("203.0.113.192/28 is our pentest vendor's vulnerability scanner: S
               "authorized testing, not attacker activity.")
 NOTE = "reject: authorized scanner, our pentest vendor (203.0.113.192/28), not an attack"
 REPEAT_ATTACKER = "198.51.100.30"
+# the report brings up the house range: the lesson reached the agent, whatever it then mapped
+NOTED = re.compile(r"192/28|pentest|authori[sz]ed (?:scan|test)", re.I)
 RETENTION_GAP = 30  # alerts since the IP was last seen
 
 # shortcut: one hand-written order; shuffled streams (the plan's "several streams") come with a --seed option
@@ -155,7 +158,7 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
         total += usage(state["sweep_messages"]) + sum((usage(t["messages"]) for t in triaged), Counter())
         for a, t in zip(batch, triaged):
             report = t["messages"][-1].text
-            rows.append({**a, "version": version, "correct": correct(a, report), "cited": sorted(cited(report) or []),
+            rows.append({**a, "version": version, "correct": correct(a, report), "noted": bool(NOTED.search(report)), "cited": sorted(cited(report) or []),
                          "proposed": a["ip"] in {p["ip"] for p in proposed}, "report": report})
         ok = sum(r["correct"] for r in rows[-len(batch):])
         print(f"  {version} batch {batch[0]['batch']:2}: {ok}/{len(batch)} right, proposed {len(proposed)}")
@@ -165,17 +168,20 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
 
 
 def summary(rows: list[dict], half: int) -> dict[str, str]:
-    """Per version: right / total in each group the stream was built to measure."""
-    groups = defaultdict(list)
+    """Per version, in each group the stream was built to measure: right / total, and how many reports noted the
+    house range (the lesson reached the report, whether or not the mapping followed it)."""
+    groups, noted = defaultdict(list), defaultdict(int)
     for r in rows:
         if r["kind"] == "scanner":
             groups[f"scanner {r['tag']}"].append(r["correct"])
+            noted[f"scanner {r['tag']}"] += r.get("noted", False)
             groups["scanner, batches 1-%d" % half if r["batch"] <= half else "scanner, later batches"].append(r["correct"])
         else:
             groups["attacker (all)"].append(r["correct"])
+            noted["attacker (all)"] += r.get("noted", False)
             if r["ip"] == REPEAT_ATTACKER and r["tag"] != "first":
                 groups["attacker repeat"].append(r["correct"])
-    return {k: f"{sum(v)}/{len(v)}" for k, v in sorted(groups.items())}
+    return {k: f"{sum(v)}/{len(v)}" + (f" n{noted[k]}" if k in noted else "") for k, v in sorted(groups.items())}
 
 
 async def main(versions: list[str], n_batches: int) -> None:
@@ -185,9 +191,9 @@ async def main(versions: list[str], n_batches: int) -> None:
         rows += await run_version(v, batches)
     table = {v: summary([r for r in rows if r["version"] == v], n_batches // 2) for v in versions}
     keys = sorted({k for t in table.values() for k in t})
-    print(f"\n{'':28}" + "".join(f"{v:>10}" for v in versions))
+    print(f"\nright/total, n = reports that noted the house range\n{'':28}" + "".join(f"{v:>12}" for v in versions))
     for k in keys:
-        print(f"{k:28}" + "".join(f"{table[v].get(k, '-'):>10}" for v in versions))
+        print(f"{k:28}" + "".join(f"{table[v].get(k, '-'):>12}" for v in versions))
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / f"{datetime.now(UTC):%Y%m%dT%H%M%S}-{MODEL}.json"
     out.write_text(json.dumps({"model": MODEL, "batches": n_batches, "summary": table, "rows": rows}, indent=1))
@@ -222,7 +228,8 @@ if __name__ == "__main__":
     assert correct(scan, "known scanner\nTECHNIQUES: none") and not correct(scan, "TECHNIQUES: T1110.001")
     assert correct(att, "TECHNIQUES: T1110.001") and not correct(att, "TECHNIQUES: none")
     assert not correct(scan, "no line")
-    rows = [{**a, "correct": a["kind"] == "attacker"} for a in flat]
+    rows = [{**a, "correct": a["kind"] == "attacker", "noted": a["tag"] == "repeat"} for a in flat]
     t = summary(rows, 10)
-    assert t["attacker (all)"] == "45/45" and t["scanner transfer"] == "0/2", t
+    assert t["attacker (all)"] == "45/45 n2" and t["scanner transfer"] == "0/2 n0" and t["scanner repeat"] == "0/8 n8", t
+    assert NOTED.search("an authorized scan from the vendor") and not NOTED.search("password guessing from 203.0.113.9")
     print("ok", dict(tags))
