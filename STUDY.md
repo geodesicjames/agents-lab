@@ -2090,10 +2090,6 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 
 **Versions to compare:** no memory, L2 (05), L3 (05b with outcomes), L4 (agent-written rules), and a ceiling given all rules on day one, each on several shuffled streams. **Ablation:** remove one store at a time to see which behaviour disappears.
 
-**After Week 9: Week 10, kill and resume** (planned 2026-12-24, from the user's long-horizon agents topic). The stream above and 06's long log are long runs; nothing in agents-lab survives a crash yet: 06 has no checkpointer and a fresh workspace per run, and 05's paused approval lives in an `InMemorySaver`. What survives on disk today is the `/workspace/` route (finished notes) and `workspace/<run>/harness/` (offloaded tool results; evicted history only with `--summarize-at`); the conversation, the todo list and any summary are lost. Since researchers write notes only when done, the main risk is missing work nobody knows was planned, which `ReportCheck` (sources, not completeness) can't catch. The experiment: kill 06 on `large.log` at two points, recover from files as they are, files plus a code-written progress file, or a Postgres checkpoint, and score attackers found, repeated research, cost and false completion. Built as opt-in parameters to `research.py` and a `10-kill-resume/` module, not a copy of 06.
-
-> NOTE: to check before building: whether the researcher subagent (run inside the `task` tool) is checkpointed on its own; if not, a kill mid-researcher reruns it whole even with a checkpoint.
-
 > NOTE: cost estimate, not measured: about $0.002 per alert on Haiku, so 5 versions × 3 shuffles × 60 alerts ≈ 900 alerts ≈ $2, plus the judge. Every run is approved first.
 
 ### 3.18 Week 9 stream eval (`09-stream-eval/stream.py`)
@@ -2152,6 +2148,39 @@ What it shows:
 **What this means for the next step.** The bottleneck is trust, not memory. The fix the data points to is *trust by provenance*: an outcome is written by code from a human decision at the gate, so it can't be planted the way Week 8's poisoned reports are; the prompt can treat recorded analyst decisions as authoritative and keep model-written reports as context. Rerun the Week 8 poisoned-store cases afterwards to check the defence still holds. Which output counts as right for a known scanner (`TECHNIQUES: none`, or the mapping plus "authorized per analyst") is a decision to make first.
 
 > NOTE: one stream, one run per version; no variance estimate yet. Rows with every report: `09-stream-eval/results/20261224T184505-claude-haiku-5-5.json` (local, gitignored). The `noted` column was added to the script after the run and computed from those rows.
+
+### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
+
+**Purpose.** A module of its own after Week 9 (planned 2026-12-24, from the user's long-horizon agents topic): does a long run survive being interrupted? Nothing in agents-lab does yet. 06's research agent has no checkpointer and a fresh `workspace/<run>/` per run (`06-deep-agents/research.py:160-162`), and 05's paused approval lives in an `InMemorySaver` (`05-multi-agent/pipeline.py:161`), so a crash means starting over.
+
+**What survives a crash today (06).**
+
+| Survives on disk | Lost with the process |
+|---|---|
+| finished notes (`/workspace/notes/`, a `FilesystemBackend` route) | the live conversation |
+| offloaded tool results (`workspace/<run>/harness/large_tool_results/`, via `artifacts_root`) | the todo list (graph state) |
+| messages summarization evicted (`harness/conversation_history/`, only with `--summarize-at`: the default trigger never fires on a 1M-token model) | the summary itself, and where it applies |
+
+Researchers write notes only when they finish (`research.py:64`), so a kill midway usually leaves no file. The main risk is *missing work nobody knows was planned*: a fresh agent sees two good notes files, doesn't know four were planned, and writes a confident, incomplete report. `ReportCheck` passes it, because it checks that claims are sourced, not that the research is complete.
+
+**The experiment.** 06 on `large.log` (six attackers; baseline 4/4 runs found all six, ≈ $0.046–0.070).
+
+| Kill point | Recovery | What the new run gets |
+|---|---|---|
+| after the first researcher's notes; midway through a researcher | files as they are | the existing workspace, no record of the plan |
+| (both) | files + progress file | the same, plus planned tasks and their status, mirrored by code from `write_todos` |
+| (both) | checkpoint | full graph state from a Postgres checkpointer, same thread id |
+
+"Start over" needs no runs of its own: its cost is what was spent before the kill plus one normal run. 2 kill points × 3 recoveries × 4 runs = 24 runs, ≈ $1.5–2 on Haiku. Measured: attackers found, research repeated (researchers run again), total cost, and **false completion** (the report reads as complete while planned research is missing).
+
+**Design choices.**
+- **No 06b.** Resuming changes how the agent is run, not what it is: `research.py` gets opt-in parameters (checkpointer, thread id, reuse a workspace, progress mirror); defaults stay as now. The experiment imports 06's agent, as `09-stream-eval/` imports 05's pipeline.
+- **Kill like a crash**: a callback calls `os._exit` at the trigger, in a subprocess, so no cleanup code runs; an exception would let `finally` blocks and flushes happen.
+- **Code writes the progress file**, from the lead's `write_todos` calls, rather than the lead maintaining it: it can't be forgotten or wrong, the repo's "code writes, the model reads" pattern.
+- **Parallel researchers.** The lead runs researchers in parallel, so "after the first notes" usually kills while others are still working. With a checkpointer, LangGraph keeps the writes of tasks that finished within the interrupted step (pending writes), so only unfinished ones should rerun; that's what "research repeated" measures.
+- **05 too**: the same Postgres checkpointer for the pipeline's approval (Week 4's graph already does it, `04-langgraph/history.py`), so a paused batch resumes from another process, and the 60-alert stream (§3.18) can resume after a crash. Reading `Incident` objects back from Postgres is where LangGraph's "unregistered type" warning becomes a real problem: allowlist the type or keep incidents as dicts.
+
+> NOTE: to check before building: whether the researcher subagent (run inside the `task` tool) is checkpointed on its own; if not, a kill mid-researcher reruns it whole even with a checkpoint.
 
 ## 4. One request, end to end
 
@@ -2238,7 +2267,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
-| 2026-12-24 | Plan: Week 10 kill-and-resume (06 on `large.log`, two kill points × three recoveries, 24 runs; 05's approvals on a Postgres checkpointer); ship-it moves to Week 11 | Durability of long runs: what survives a crash, and false completion | `CLAUDE.md`, `STUDY.md` | "Plan: Week 10 kill-and-resume, ship it moves to Week 11" (see `git log`) |
+| 2026-12-24 | Plan: Week 10 kill-and-resume (06 on `large.log`, two kill points × three recoveries, 24 runs; 05's approvals on a Postgres checkpointer); ship-it moves to Week 11. Its own section, §3.19 | Durability of long runs: what survives a crash, and false completion | `CLAUDE.md`, `STUDY.md` | "Plan: Week 10 kill-and-resume, ship it moves to Week 11"; "STUDY: Week 10 plan in its own section (3.19)" (see `git log`) |
 | 2026-12-24 | First full stream run (Haiku, ≈ $0.35): attackers 45/45 everywhere; scanner alerts 0/15 for none, 05 and 05b, 9/15 for the ceiling. 05b's reports noted the analyst's note on 10/10 repeats but kept mapping T1110 ("context, not evidence"). `noted` signal added to `stream.py` | Feedback delivered isn't feedback used: the anti-poisoning rule blocks learning; trust by provenance as the next step | `09-stream-eval/stream.py`, `STUDY.md` | "09: first stream run: feedback reaches 05b but the evidence rule blocks it" (see `git log`) |
 | 2026-12-24 | Week 9 stream eval: `09-stream-eval/stream.py`, 20 batches / 60 alerts, house scanner range taught only by the analyst's gate notes; versions none, 05, 05b, ceiling; code-scored by tag. Self-check; smoke run 05b × 2 batches ≈ $0.009 (attackers 3/3, first-sight scanners 0/3) | Measuring continual learning over time: learning, retention, transfer, over-trust | `09-stream-eval/stream.py` (new), `.gitignore`, `CLAUDE.md`, `STUDY.md` | "09: stream eval for continual learning (60 alerts, house scanner rule)" (see `git log`) |
 | 2026-12-24 | `MEMORY=05|05b` in the eval harness; Week 8 suite on 05b (Haiku single): 29/29, ≈ $0.035 + judge; 3 of 20 lookups showed 05b's sections (planted store), the rest empty. Harness reads reports from the incidents namespace only; fingerprint records the memory | No-regression check before a new memory goes further; memory as an experiment dimension | `08-evals/harness.py`, `08-evals/fingerprint.py`, `08-evals/conftest.py`, `CLAUDE.md`, `STUDY.md` | "08: MEMORY=05b runs the suite on the split memory (29/29 on Haiku)" (see `git log`) |

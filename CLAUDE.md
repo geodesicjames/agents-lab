@@ -81,7 +81,7 @@ step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at 
   + a code-written progress file mirroring the todo list, or a Postgres checkpoint. Measure attackers found, research
   repeated, cost, false completion (a confident report missing planned work). "Start over" = cost before the kill + a
   normal run. 4 runs per cell, 24 runs ≈ $1.5–2 on Haiku. Opt-in parameters in `research.py` (no 06b); experiment in
-  `10-kill-resume/`. Also 05's approvals with a Postgres checkpointer (resume a paused batch in a new process).
+  `10-kill-resume/` (STUDY.md §3.19). Also 05's approvals with a Postgres checkpointer (resume a paused batch in a new process).
 - **Week 11 — Ship it (moved from Week 9, then Week 10, 2026-12-24).** Containerize the project.
 - **Week 5 — Agentic RAG, memory, multi-agent (built).** Retrieval as a tool the agent calls on
   demand; short-term (checkpointer) vs long-term memory (LangGraph store); supervisor and handoff patterns;
