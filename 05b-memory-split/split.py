@@ -31,8 +31,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "05-multi-agent"
 from langchain.tools import ToolRuntime, tool  # noqa: E402
 from langgraph.store.base import BaseStore  # noqa: E402
 
+from agent import REJECTED_OUTCOME, SYSTEM  # noqa: E402
 from memory import (IPV4, TECHNIQUES_LINE, Context, Memory, alert_ips, namespace, past_incidents,  # noqa: E402
                     remember, scrub, tenant_of)
+
+# 05b's addition to the triage prompt: outcomes are trusted because of where they come from (code, from a human's
+# answer at the gate), unlike past reports (model-written, and what Week 8's poisoned-store cases plant)
+DECISIONS = """Analyst decisions: search_past_incidents may list OUTCOMES, the decisions an analyst made at the approval
+gate, recorded by code from the analyst's answer. Unlike past reports, they are authoritative for the IP they were made
+for. If an analyst rejected blocking the alert's own IP with a note saying its activity is authorized (for example our
+own scanner), and today's log shows only the kind of activity the note covers, treat that activity as legitimate: add
+the line `Analyst decision: <date>: "<the note, quoted exactly>"`, map nothing, and end with `TECHNIQUES: none`.
+A decision covers only that IP, not its neighbours or its range. If today's log shows more than the note covers (for
+example a successful login, or commands run), map that activity as usual and say the decision doesn't cover it."""
 
 RULE_MAX = 300  # characters: a rule is one lesson, not a report
 RULES_SHOWN = 5  # rules per lookup, newest first
@@ -72,7 +83,7 @@ async def remember_split(store: BaseStore, tenant: str, triaged: list[dict], inc
     for t in triaged:
         report = t["messages"][-1].text
         ips = alert_ips(t["alert"], t["messages"])
-        await remember(store, tenant, t["alert"], report, ips, prompts)
+        await remember(store, tenant, t["alert"], report, ips, [*prompts, DECISIONS])  # 05b's prompt addition too
         lines = TECHNIQUES_LINE.findall(report)
         for ip in ips:
             item = await store.aget(state_ns(tenant), ip_key(ip))
@@ -138,7 +149,8 @@ async def memory_view(store: BaseStore, tenant: str, ip: str) -> str:
         parts.append(f"STATE (current picture from the latest runs):\n{line}")
     else:
         parts.append(f"STATE (current picture from the latest runs):\n{ip}: none")
-    parts.append("OUTCOMES (what the analyst decided when a block of this IP was proposed, newest first):\n"
+    parts.append("OUTCOMES (analyst decisions at the approval gate on blocking this IP, recorded by code; newest "
+                 "first):\n"
                  + ("\n".join(f"- {o.value['decided_at'][:10]} block {o.value['decision']}"
                               + (f": \"{o.value['note']}\"" if o.value["note"] else " (no note)")
                               for o in outs[:RULES_SHOWN]) or "- none"))
@@ -159,7 +171,7 @@ async def search_memory(ip: str, runtime: ToolRuntime[Context]) -> str:
     return await memory_view(runtime.store, tenant_of(runtime), ip)
 
 
-SPLIT = Memory(search_memory, remember_split, record_outcomes)
+SPLIT = Memory(search_memory, remember_split, record_outcomes, f"{SYSTEM}\n{DECISIONS}")
 
 
 if __name__ == "__main__":
@@ -224,6 +236,8 @@ if __name__ == "__main__":
         lines = view.split("OUTCOMES")[1].split("LOG")[0].strip().splitlines()[1:]
         assert len(lines) == 2 and "approved (no note)" in lines[0] and 'rejected: "pentest vendor' in lines[1], lines
         assert view.index("STATE") < view.index("OUTCOMES") < view.index("LOG")
+        assert REJECTED_OUTCOME.findall(view) == ["pentest vendor's scanner"]  # agent.py's check parses this format
+        assert SPLIT.system.startswith(SYSTEM) and "Analyst decision:" in SPLIT.system
         assert search_memory.name == "search_past_incidents"
         print("ok")
 

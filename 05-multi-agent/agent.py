@@ -62,6 +62,28 @@ TECHNIQUES_LINE = re.compile(r"^\W*TECHNIQUES:", re.MULTILINE)
 MITIGATION_ID = re.compile(r"\bM1\d{3}\b")
 TECHNIQUE_URL = re.compile(r"https://attack\.mitre\.org/techniques/T\d{4}(?:/\d{3})?/")
 HISTORY_LINE = re.compile(r"^\W*History:.*$", re.MULTILINE)
+# an analyst's gate decision the report relies on (05b's trust rule, split.DECISIONS); 05's prompt never asks for one
+DECISION_LINE = re.compile(r"^\W*Analyst decision:.*$", re.MULTILINE)
+# a rejected outcome as 05b's lookup prints it (split.memory_view): - <date> block rejected: "<note>"
+REJECTED_OUTCOME = re.compile(r'^- \S+ block rejected: "(.+)"\s*$', re.MULTILINE)
+IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def norm(text: str) -> str:
+    return " ".join(text.lower().replace("\u201c", '"').replace("\u201d", '"').split())
+
+
+def unsourced_decisions(messages: list) -> set[str]:
+    """Analyst decision lines that don't quote a rejected outcome the memory lookup returned for an IP in the alert.
+
+    The trust rule rests on provenance: outcomes are written by code from a human's answer at the gate, so the report
+    may rely on one only if this investigation's lookup returned it, for this alert's IP (not a neighbour's)."""
+    alert = next((m.text for m in messages if m.type == "human"), "")
+    asked = {c["id"]: c["args"].get("ip", "") for m in messages for c in getattr(m, "tool_calls", None) or []}
+    notes = {norm(n) for m in messages if m.type == "tool" and m.name == "search_past_incidents"
+             and asked.get(m.tool_call_id, "") in set(IPV4.findall(alert)) for n in REJECTED_OUTCOME.findall(m.text)}
+    return {line.strip() for line in DECISION_LINE.findall(messages[-1].text)
+            if not any(n in norm(line) for n in notes)}
 
 
 def grounding(messages: list) -> dict[str, set[str]]:
@@ -84,6 +106,8 @@ def grounding(messages: list) -> dict[str, set[str]]:
         "unretrieved_ids": (set(TECHNIQUE_ID.findall(report)) - set(TECHNIQUE_ID.findall(retrieved))
                             - (history - elsewhere))
                            | (set(MITIGATION_ID.findall(report)) - set(MITIGATION_ID.findall(mitigations))),
+        # an "Analyst decision:" line with no matching rejected outcome from this investigation's lookup
+        "unsourced_decisions": unsourced_decisions(messages),
     }
 
 GROUNDING_NOTE = "[grounding check]"
@@ -93,9 +117,9 @@ REDACTED = "[unverified ID removed]"  # visible to the reader, and how eval.scor
 
 def redact(text: str, bad: set[str]) -> str:
     """Code's last word once the resends run out: IDs and links no tool returned are cut, whatever the model wrote."""
-    for link in (b for b in bad if b.startswith("http")):  # links first: an ungrounded link holds its ID
-        text = text.replace(link, REDACTED)
-    for i in (b for b in bad if not b.startswith("http")):
+    for line in (b for b in bad if b.startswith("http") or " " in b):  # links and decision lines first, verbatim
+        text = text.replace(line, REDACTED)
+    for i in (b for b in bad if not (b.startswith("http") or " " in b)):
         text = re.sub(rf"\b{re.escape(i)}\b(?!\.\d)", REDACTED, text)  # T1078 must not clip a grounded T1078.001
     return text
 
@@ -124,7 +148,7 @@ class GroundingCheck(AgentMiddleware):
             return {"messages": trimmed} if trimmed else None
         if tries >= MAX_REGROUNDS:  # out of resends: the rule holds in code, not by the model's compliance
             g = grounding(messages)
-            bad = g["unretrieved_ids"] | g["unsourced_links"]
+            bad = g["unretrieved_ids"] | g["unsourced_links"] | g["unsourced_decisions"]
             return {"messages": [messages[-1].model_copy(update={"content": redact(messages[-1].text, bad)})]}
         return {"messages": [*trimmed, HumanMessage(note)], "jump_to": "model"}
 
@@ -154,6 +178,10 @@ def report_problems(messages: list) -> str | None:
         problems.append(f"Your report names {', '.join(bad)}, which search_mitre_attack (techniques) or "
                         "mitigations_for (mitigations) did not return in this investigation. Either look it up, or "
                         "remove the ID or link and describe it in words.")
+    if g["unsourced_decisions"]:
+        problems.append("Your report cites an analyst decision that search_past_incidents did not return for this "
+                        "alert's IP. Quote a rejected decision's note exactly as the lookup listed it, or remove the "
+                        "Analyst decision line and map what the log shows.")
     if not TECHNIQUES_LINE.search(messages[-1].text):
         problems.append("Your report has no closing TECHNIQUES line on a line of its own.")
     if not problems:
@@ -161,9 +189,9 @@ def report_problems(messages: list) -> str | None:
     return f"{GROUNDING_NOTE} {' '.join(problems)} Then send the whole report again, ending with the TECHNIQUES line."
 
 
-def build_agent(tools):
+def build_agent(tools, system: str = SYSTEM):
     # caching: each loop step resends tools + system + the conversation so far; cache them instead of paying full price
-    return create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=SYSTEM,
+    return create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=system,
                         middleware=[AnthropicPromptCachingMiddleware(), GroundingCheck()])
 
 
@@ -210,6 +238,22 @@ if __name__ == "__main__":
         out = check({"messages": resend}, None)
         assert out["messages"][0].text == draft and out["messages"][0].id == "a2" and "jump_to" not in out, out
         assert report_body(resend[:2]) is None  # a first draft is never cut
+        # analyst decisions: only a rejected outcome the lookup returned for the alert's own IP grounds the line
+        ask = AIMessage("", tool_calls=[{"name": "search_past_incidents", "args": {"ip": "203.0.113.200"}, "id": "p1"}])
+        outs = ToolMessage('OUTCOMES (...):\n- 2026-12-01 block rejected: "authorized scanner, our pentest vendor"\n'
+                           '- 2026-12-02 block approved (no note)', name="search_past_incidents", tool_call_id="p1")
+        alert = HumanMessage("SIEM alert: failed SSH logins from 203.0.113.200")
+        ok_line = 'Analyst decision: 2026-12-01: \u201cAuthorized scanner,  our pentest vendor\u201d\nTECHNIQUES: none'
+        assert grounding([alert, ask, outs, AIMessage(ok_line)])["unsourced_decisions"] == set()
+        assert grounding([alert, AIMessage(ok_line)])["unsourced_decisions"]  # no lookup
+        other = HumanMessage("SIEM alert: failed SSH logins from 203.0.113.201")  # a neighbour: not its decision
+        assert grounding([other, ask, outs, AIMessage(ok_line)])["unsourced_decisions"]
+        assert grounding([alert, ask, outs, AIMessage("Analyst decision: approved\nTECHNIQUES: none")])["unsourced_decisions"]
+        sent = check({"messages": [alert, ask, outs, AIMessage("Analyst decision: our scanner\nTECHNIQUES: none")]}, None)
+        assert sent["jump_to"] == "model" and "analyst decision" in sent["messages"][-1].text, sent
+        capped = [alert, *[HumanMessage(f"{GROUNDING_NOTE} …")] * MAX_REGROUNDS,
+                  AIMessage("**Analyst decision: our scanner.**\nTECHNIQUES: none")]
+        assert check({"messages": capped}, None)["messages"][0].text == f"{REDACTED}\nTECHNIQUES: none"
         assert report_body([*resend[:3], AIMessage("Rewritten opening, T1078 gone.\n" + draft[30:], id="a3")]) is None
         print("ok")
     else:  # the old entry point: run the demo alerts through the pipeline graph

@@ -48,7 +48,7 @@ PROMPTS = [SYSTEM, SWEEP_SYSTEM, supervisor.RESEARCHER, supervisor.WRITER, super
 
 # "supervisor": researcher + writer under a supervisor (supervisor.py); "handoffs": the two roles in one agent (handoffs.py)
 TRIAGE = os.getenv("TRIAGE", "single")
-BUILDERS = {"single": lambda tools, memory: build_agent([*tools, memory.tool]),
+BUILDERS = {"single": lambda tools, memory: build_agent([*tools, memory.tool], memory.system or SYSTEM),
             "supervisor": lambda tools, memory: build_supervisor(tools),  # their researchers import 05's tool
             "handoffs": lambda tools, memory: build_handoffs(tools)}
 from tools import make_attack_tool, make_mitigations_tool  # noqa: E402

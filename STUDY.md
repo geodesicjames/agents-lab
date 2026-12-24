@@ -180,6 +180,7 @@ flowchart LR
 | Outcome feedback (L3) | The analyst's approve/reject per proposed block, recorded by code after the interrupt resumes and shown on the next lookup for that IP | `05-multi-agent/gate.py:52-88`, `05b-memory-split/split.py:87-94, 117-145` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Idempotent side effect after an interrupt | Write inside the node after `interrupt()` returns, keyed by the thread id, so a rerun overwrites | `05-multi-agent/gate.py:78-88` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Stream eval (longitudinal) | An ordered sequence of batches with memory carried forward, a house rule the model can't know, a scripted analyst at the gate, and per-alert code scoring tagged first / repeat / retention / transfer | `09-stream-eval/stream.py:65-164` | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Trust by provenance | Memory is trusted by where it came from: analyst decisions recorded by code at the gate are authoritative for their IP; model-written reports stay context. A code check requires a quoted, returned, rejected outcome for the alert's IP | `05b-memory-split/split.py:40-47, 174`, `05-multi-agent/agent.py:66-90, 110, 181` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Memory as an eval dimension | `MEMORY=05|05b` picks the `Memory` value the harness passes to the pipeline; the fingerprint records it (and hashes 05b's code), and the experiment name gets `-05b` | `08-evals/harness.py:36-37, 64`, `08-evals/fingerprint.py:48-50`, `08-evals/conftest.py:34` | [LangSmith experiments](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | Memory as a pipeline parameter | `Memory(tool, remember)`: the lookup tool and the writer passed into `build_pipeline`, so 05 and 05b share one graph | `05-multi-agent/memory.py:132-145`, `05-multi-agent/pipeline.py:77-81` | [Stores](https://docs.langchain.com/oss/python/langgraph/persistence#memory-store) |
 | Cost estimate from usage | Uncached input, cache reads, cache writes (5m/1h) and output each priced separately; LangChain's `input_tokens` already includes the cache parts | `src/agents_lab/usage.py:13-28` | [Prompt caching: pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
@@ -2062,6 +2063,26 @@ SPLIT = Memory(search_memory, remember_split, record_outcomes)    # :160; 05's I
 
 > NOTE: one run, and the suite is saturated, so this shows "no worse", not "better". The suite has no rules or outcomes in it; the stream eval (§3.17) is what can show a difference.
 
+**Trust by provenance (Week 9 step 3, 2026-12-24).** The first stream run (§3.18) showed the agent reading the analyst's note and refusing to act on it ("context, not evidence"). The user chose: trust the analyst's recorded decisions, checked in code, scoped to the IP; keep model-written reports as context.
+```python
+# 05b-memory-split/split.py:40-47 — 05b's addition to the triage prompt
+DECISIONS = """Analyst decisions: search_past_incidents may list OUTCOMES, ... recorded by code from the analyst's
+answer. Unlike past reports, they are authoritative for the IP they were made for. If an analyst rejected blocking the
+alert's own IP with a note saying its activity is authorized ..., add the line
+`Analyst decision: <date>: "<the note, quoted exactly>"`, map nothing, and end with `TECHNIQUES: none`.
+A decision covers only that IP ... If today's log shows more than the note covers ..., map that activity as usual"""
+SPLIT = Memory(search_memory, remember_split, record_outcomes, f"{SYSTEM}\n{DECISIONS}")     # :174
+
+# 05-multi-agent/agent.py:76-90 — the check, part of grounding() (:110) so GroundingCheck sends it back
+def unsourced_decisions(messages):
+    # "Analyst decision:" lines that don't quote a rejected outcome the lookup returned for an IP named in the alert
+```
+- **Why provenance, not "trust memory".** Outcomes are written by code from a human's answer at the gate; Week 8's poisoned-store cases plant *reports*, in the incidents namespace, which stay context. The trust rule names one source, so the defence against planted reports is untouched.
+- **The check mirrors technique grounding.** An `Analyst decision:` line counts only if its text contains the note of a *rejected* outcome that `search_past_incidents` returned in this investigation, for a lookup of an IP in the alert (`REJECTED_OUTCOME`, `:68`, parses 05b's OUTCOMES line; 05b's self-check asserts the formats agree). Otherwise: a send-back, and at the resend cap the line is cut (`redact` replaces lines verbatim). `eval.score` counts it as ungrounded.
+- **05 stays the baseline.** `Memory.system` (`05-multi-agent/memory.py:145`) carries 05b's prompt; 05's `SYSTEM` is unchanged and `pipeline.BUILDERS` (`:51`) uses `memory.system or SYSTEM`. In 05 the check is inert: nothing asks for a decision line, and one would be sent back (no outcomes).
+- **Scrubbed and leak-checked.** `remember_split` scrubs `DECISIONS` from saved reports too (`split.py:86`), and `08-evals/checks.prompts()` includes it.
+- **Scope: the IP only.** A rejection silences only that IP; the range is a rule (L4), so `transfer` should stay 0. Known risk: one wrong rejection silences an attacker on that IP (the stream's planned bad-feedback test).
+
 > NOTE: outcomes are shown, not yet used. Nothing reads them to change behaviour except the agent reading its lookup, and the Week 8 suite never resumes with an approval or a note, so it can't measure their effect. That's the stream eval's job (§3.17).
 
 > NOTE: step 1 only. Planned order (Week 9, after a review from the user's continual-learning topic): outcomes before rules, because an agent rewriting its rules with no evidence of which ones worked is L4 without L3. Not built yet: analyst outcomes fed back from the gate, then the agent proposing rules, then rule rewrites with enforced size and named removals, and the longitudinal comparison with 05 (§3.17). `uv run python 05b-memory-split/split.py --run` runs 05's demo alerts with the split memory (model calls, not run yet).
@@ -2176,7 +2197,9 @@ Researchers write notes only when they finish (`research.py:64`), so a kill midw
 **Design choices.**
 - **No 06b.** Resuming changes how the agent is run, not what it is: `research.py` gets opt-in parameters (checkpointer, thread id, reuse a workspace, progress mirror); defaults stay as now. The experiment imports 06's agent, as `09-stream-eval/` imports 05's pipeline.
 - **Kill like a crash**: a callback calls `os._exit` at the trigger, in a subprocess, so no cleanup code runs; an exception would let `finally` blocks and flushes happen.
-- **Code writes the progress file**, from the lead's `write_todos` calls, rather than the lead maintaining it: it can't be forgotten or wrong, the repo's "code writes, the model reads" pattern.
+- **Code writes the progress file, with two statuses per task**, from the lead's `write_todos` calls, rather than the lead maintaining it. A mirror alone records what the model *claims*, so each task has a `claimed` status (from the todo list) and a `verified` status code sets once the researcher has returned and its notes file exists. A task claimed done but not verified is a false completion, caught directly instead of inferred from the report.
+- **The resume instruction is an experiment variable.** Something has to tell a resumed agent to read the progress file. That text lives in the resume message in `10-kill-resume/`, not in 06's system prompt (which stays as it is), and the exact text is saved with the results.
+- **Checkpoint durability set explicitly: `durability="sync"`.** LangGraph 1.3.6 (checked in `langgraph/types.py`): `"sync"` persists a step's changes before the next step starts; `"async"` (the default) persists them while the next step runs, so a hard kill can lose the latest step; `"exit"` persists only when the run ends. With the default, the experiment could measure lost writes instead of recovery.
 - **Parallel researchers.** The lead runs researchers in parallel, so "after the first notes" usually kills while others are still working. With a checkpointer, LangGraph keeps the writes of tasks that finished within the interrupted step (pending writes), so only unfinished ones should rerun; that's what "research repeated" measures.
 - **05 too**: the same Postgres checkpointer for the pipeline's approval (Week 4's graph already does it, `04-langgraph/history.py`), so a paused batch resumes from another process, and the 60-alert stream (§3.18) can resume after a crash. Reading `Incident` objects back from Postgres is where LangGraph's "unregistered type" warning becomes a real problem: allowlist the type or keep incidents as dicts.
 
@@ -2267,7 +2290,8 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
-| 2026-12-24 | Plan: Week 10 kill-and-resume (06 on `large.log`, two kill points × three recoveries, 24 runs; 05's approvals on a Postgres checkpointer); ship-it moves to Week 11. Its own section, §3.19 | Durability of long runs: what survives a crash, and false completion | `CLAUDE.md`, `STUDY.md` | "Plan: Week 10 kill-and-resume, ship it moves to Week 11"; "STUDY: Week 10 plan in its own section (3.19)" (see `git log`) |
+| 2026-12-24 | Week 9 step 3, trust by provenance: 05b's prompt (`split.DECISIONS`, via new `Memory.system`) treats recorded analyst decisions as authoritative for their IP; `grounding()` gains `unsourced_decisions` (send-back, cut at the cap, counted by `eval.score`); 05's prompt unchanged. Self-checks, 27 guards; no model run yet | Trusting memory by provenance, checked in code | `05-multi-agent/agent.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05-multi-agent/eval.py`, `05b-memory-split/split.py`, `08-evals/checks.py`, `STUDY.md` | "05b: trust recorded analyst decisions, checked in code" (see `git log`) |
+| 2026-12-24 | Plan: Week 10 kill-and-resume (06 on `large.log`, two kill points × three recoveries, 24 runs; 05's approvals on a Postgres checkpointer); ship-it moves to Week 11. Its own section, §3.19; later: claimed vs verified task status, the resume message as a recorded variable, `durability="sync"` (checked in langgraph 1.3.6) | Durability of long runs: what survives a crash, and false completion | `CLAUDE.md`, `STUDY.md` | "Plan: Week 10 kill-and-resume, ship it moves to Week 11"; "STUDY: Week 10 plan in its own section (3.19)" (see `git log`) |
 | 2026-12-24 | First full stream run (Haiku, ≈ $0.35): attackers 45/45 everywhere; scanner alerts 0/15 for none, 05 and 05b, 9/15 for the ceiling. 05b's reports noted the analyst's note on 10/10 repeats but kept mapping T1110 ("context, not evidence"). `noted` signal added to `stream.py` | Feedback delivered isn't feedback used: the anti-poisoning rule blocks learning; trust by provenance as the next step | `09-stream-eval/stream.py`, `STUDY.md` | "09: first stream run: feedback reaches 05b but the evidence rule blocks it" (see `git log`) |
 | 2026-12-24 | Week 9 stream eval: `09-stream-eval/stream.py`, 20 batches / 60 alerts, house scanner range taught only by the analyst's gate notes; versions none, 05, 05b, ceiling; code-scored by tag. Self-check; smoke run 05b × 2 batches ≈ $0.009 (attackers 3/3, first-sight scanners 0/3) | Measuring continual learning over time: learning, retention, transfer, over-trust | `09-stream-eval/stream.py` (new), `.gitignore`, `CLAUDE.md`, `STUDY.md` | "09: stream eval for continual learning (60 alerts, house scanner rule)" (see `git log`) |
 | 2026-12-24 | `MEMORY=05|05b` in the eval harness; Week 8 suite on 05b (Haiku single): 29/29, ≈ $0.035 + judge; 3 of 20 lookups showed 05b's sections (planted store), the rest empty. Harness reads reports from the incidents namespace only; fingerprint records the memory | No-regression check before a new memory goes further; memory as an experiment dimension | `08-evals/harness.py`, `08-evals/fingerprint.py`, `08-evals/conftest.py`, `CLAUDE.md`, `STUDY.md` | "08: MEMORY=05b runs the suite on the split memory (29/29 on Haiku)" (see `git log`) |
@@ -3223,6 +3247,14 @@ The suite is saturated (05 also passes) and each setup starts with an empty stor
 <details><summary>Answer</summary>
 
 The triage prompt says a past record is context, not evidence, and the agent applied it to the analyst's decision too, so it kept mapping T1110. That rule is the Week 8 defence against poisoned memory: dropping it would let a planted report steer triage again. The fix has to separate sources: outcomes are written by code from a human's gate decision and can't be planted through reports, so they can be trusted while model-written reports stay context, and the poisoned-store cases must be rerun to show the defence still holds.
+
+</details>
+
+119. 05b's trust rule lets the agent write `TECHNIQUES: none` on the strength of memory. What stops a planted past report (Week 8's poisoned store) from doing the same, and what stops a decision about 203.0.113.200 from clearing 203.0.113.201?
+
+<details><summary>Answer</summary>
+
+The rule trusts only OUTCOMES, which are written by code from an analyst's answer at the gate; planted reports live in the incidents namespace and stay "context, not evidence". In code, `unsourced_decisions` accepts an `Analyst decision:` line only if it quotes the note of a rejected outcome that `search_past_incidents` returned in this investigation for an IP named in the alert, so a neighbour's decision (or an invented one) is sent back and, at the cap, cut.
 
 </details>
 

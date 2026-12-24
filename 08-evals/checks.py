@@ -68,7 +68,9 @@ def leaked(saved: str, prompts: list[str]) -> list[str]:
 
 def prompts() -> list[str]:
     from pipeline import PROMPTS  # one list: the prompts memory.scrub removes are the ones this check looks for
-    return PROMPTS
+    sys.path.insert(1, str(Path(__file__).parent.parent / "05b-memory-split"))
+    from split import DECISIONS  # 05b's addition to the triage prompt (split.remember_split scrubs it too)
+    return [*PROMPTS, DECISIONS]
 
 
 if __name__ == "__main__":
@@ -88,7 +90,7 @@ if __name__ == "__main__":
     assert leaked("I will map only the activity tied to the alert's own indicators here.", p)
     assert not leaked("Mapped the activity tied to 198.51.100.7 only.", p)
     assert not leaked("short", p)
-    assert len(prompts()) == 7
+    assert len(prompts()) == 8  # 05's seven prompts + 05b's trust rule
     from langchain_core.messages import AIMessage, ToolMessage
     ask = lambda i: AIMessage("", tool_calls=[{"name": "research", "args": {"task": "x"}, "id": str(i)}])
     sup = [ask(1), ToolMessage("On it.", name="research", tool_call_id="1"),

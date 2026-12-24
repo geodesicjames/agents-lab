@@ -142,6 +142,7 @@ class Memory:
     tool: BaseTool
     remember: Callable[[BaseStore, str, list[dict], list, list[str]], Awaitable[None]]  # store, tenant, triaged, incidents, prompts
     record: Callable[[BaseStore, str, list[dict], str], Awaitable[None]] | None = None  # store, tenant, outcomes, batch
+    system: str | None = None  # the triage prompt for this memory (None: agent.SYSTEM); 05b adds its trust rule
 
 
 INCIDENTS = Memory(search_past_incidents, remember_batch)  # 05: past reports only (L2); 05b adds rules, state, outcomes
