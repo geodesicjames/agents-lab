@@ -172,6 +172,7 @@ flowchart LR
 | Redaction at the resend cap | After the last send-back, code removes ungrounded IDs and links from the final message and leaves a marker the eval counts: the rule holds without the model's compliance, and the failure is still visible | `05-multi-agent/agent.py:91-101`, `:125-128`, `05-multi-agent/supervisor.py:102-104`, `05-multi-agent/eval.py:174-175` | [Guardrails](https://docs.langchain.com/oss/python/langchain/guardrails) |
 | Trace replay as a regression test | Save a failing run's messages from LangSmith once and replay them through deterministic code (middleware, checks) in CI: a rare model failure becomes a free test that hits every time | `08-evals/test_guards.py:86-119`, `08-evals/traces/` | [LangSmith: export traces](https://docs.langchain.com/langsmith/export-traces) |
 | Scrubbing memory on write | Before a report is saved as long-term memory, code cuts runs of text copied from the system prompts and records the count: memory holds findings, and the model's leaking stays measurable | `05-multi-agent/memory.py:60-100`, `05-multi-agent/pipeline.py:45-47` | [Long-term memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Continual learning (agent level) | The model stays fixed; behaviour improves across runs through what the agent reads next time: episodic, semantic or procedural memory. This guide's levels L0–L4; every agent's level | §3.15, and the first line of each agent's section | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Cost estimate from usage | Uncached input, cache reads, cache writes (5m/1h) and output each priced separately; LangChain's `input_tokens` already includes the cache parts | `src/agents_lab/usage.py:13-28` | [Prompt caching: pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
 | Token usage via callbacks | `UsageMetadataCallbackHandler` in `config["callbacks"]` sums usage per model over every call in a run, nested agents and summarization included | `04-langgraph/eval.py:92`, `02-create-agent/agent.py:116-117`, `03-MCP/agent.py:90-91` | [Messages: token usage](https://docs.langchain.com/oss/python/langchain/models#token-usage) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py`, `04-langgraph/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
@@ -212,6 +213,8 @@ reply = model.invoke("Reply with exactly: setup works")
 **Gotchas.** `load_dotenv()` with no argument searches up from the *current working directory*, so run from the repo root. Copy `.env.example` → `.env`; `LANGSMITH_PROJECT` picks the project the traces land in.
 
 ### 3.2 Raw agent loop (`01-raw-loop/`)
+
+**Continual learning: L0 (stateless).** Each run starts from nothing. *Next step:* save each run's outcome and load the relevant past ones next run (05's `memory.py` does this). Levels: §3.15.
 
 **Purpose.** Shows that an "agent" is just a loop: no framework, only the Anthropic SDK and hand-written JSON tool schemas.
 
@@ -255,6 +258,8 @@ for step in range(1, MAX_STEPS + 1):
 > NOTE: `lookup_failed_attempts_by_ip`'s description is still `"IP tool"` (`:158`), with the good one commented out above it. Its effect on tool choice is worth watching; in a test run the agent still called it on step 1.
 
 ### 3.3 create_agent (`02-create-agent/`)
+
+**Continual learning: L0.** Your approve/reject decisions are used once and forgotten. *Next step:* keep each decision and show past ones for the same IP (an L3 feedback loop, not built yet). Levels: §3.15.
 
 **Purpose.** Rebuilds Week 1 with LangChain 1.x, in about a third of the code, and adds a `block_ip` tool that waits for human approval before it runs.
 
@@ -301,6 +306,8 @@ while result.interrupts:
 
 ### 3.4 ops-mcp server (`03-MCP/`)
 
+**Continual learning: L0.** The server's tools are stateless, and so is the agent that loads them. *Next step:* serve past incidents as an MCP tool or resource, so every client gets the same memory (not built). Levels: §3.15.
+
 **Purpose.** Moves the tools out of the agent into a standalone **MCP server**, so that any MCP client can use them: Claude Code, MCP Inspector, the LangChain agents in Weeks 3–5.
 
 **Key code.** Server, `03-MCP/server.py:13-21,30-36,71-72`:
@@ -346,6 +353,8 @@ agent = build_agent(tools)          # block_ip stays local: [block_ip, *mcp_tool
 - **Same structured report as 02** (2026-12-21): `build_agent()` passes `response_format=Report` (`03-MCP/agent.py:50`) and `main()` prints `structured_response` as JSON (`:114`). One schema in `agents_lab.report` (§3.7), so 02 and 03 can't drift apart.
 
 ### 3.5 Triage graph (`04-langgraph/triage.py`, `langgraph.json`)
+
+**Continual learning: L1 (session state).** The checkpointer keeps one thread's state; a new thread knows nothing. *Next step:* a store shared across threads (05's `memory.py`). Levels: §3.15.
 
 **Purpose.** Replaces "let the agent decide everything" with an explicit workflow. The graph controls the flow; LLMs make only the narrow judgments (classify, assess, the web investigation); plain code validates their output before anything has a side effect.
 
@@ -506,6 +515,8 @@ The Haiku run printed failures only, so its severity for `ssh-bruteforce-failed`
 
 ### 3.6 History and forking (`04-langgraph/history.py`, `fork.py`)
 
+**Continual learning: L1.** These replay and branch one thread's checkpoints: tools for inspecting a run, not for learning from it. Levels: §3.15.
+
 **Purpose.** Shows that a checkpointed thread is a **history of snapshots**, not just the latest state: you can list every step and branch from any of them with edited state ("time travel").
 
 **Key code.** `04-langgraph/history.py:25-37`
@@ -564,6 +575,8 @@ result = await graph.ainvoke(None, config=fork_config) # None = continue from th
 > NOTE: Other shared helpers are still copied between weeks: `_safe`, `MCP_SERVERS`, `block_ip`, the HITL resume loop.
 
 ### 3.8 Week 5: agentic RAG, memory, supervisor (`05-multi-agent/`)
+
+**Continual learning: L2 (episodic recall)** for the triage agent, the supervisor and handoff variants, and the pipeline; L0 for the sweep (reads no memory) and the gate (code). Past reports are saved and shown again as a History line, but the rules never change and outcomes aren't fed back. *Next step:* store the gate's approve/reject results with each incident (L3), then let the agent maintain its own rules (L4, the planned 05b). Levels and the full explanation: §3.15.
 
 **Purpose.** Step 1 of Week 5: a retrieval tool over MITRE ATT&CK that an agent calls **on demand**, and a check that the agent's citations really come from retrieval. Long-term memory over past incidents was added later (see "Long-term memory" below). The supervisor with researcher/writer subagents came after that (see "Supervisor" below). The approval gate came last (see "Approval gate" below). Not built yet: retrieval over runbooks.
 
@@ -1507,6 +1520,8 @@ uv run python regress.py --selfcheck       # parser asserts, no model calls
 
 ### 3.11 Week 6: Deep Agents (`06-deep-agents/research.py`)
 
+**Continual learning: L1.** Notes, todos and files live in a fresh `workspace/<run>/`; skills are fixed files. *Next step:* route a `/memories/` path to deepagents' `StoreBackend`, so notes survive between runs (not built). Levels: §3.15.
+
 **Purpose.** The plan's Week 6 build is a research agent that takes a topic, plans, searches, writes notes to files and produces a report. Here the topic is a security brief over the same sample log, and the tools are 05's tools reused (ops-mcp, `search_mitre_attack`, `mitigations_for`). What's new is the **harness**: [`create_deep_agent`](https://docs.langchain.com/oss/python/deepagents/overview) adds planning, a filesystem, subagents and summarization around the same `create_agent` loop. Week 7 rebuilds the same agent on the Claude Agent SDK, so this file is the baseline for that comparison.
 
 ```mermaid
@@ -1646,6 +1661,8 @@ When to pick which: **a known, repeatable flow with approvals and side effects �
 
 ### 3.12 Week 7: the same agent on the Claude Agent SDK (`07-agent-sdk/research.py`)
 
+**Continual learning: L1.** Each run gets its own workspace; hooks and the plugin are fixed. *Next step:* a memory file the agent may edit and the next run loads (not built). Levels: §3.15.
+
 **Purpose.** The plan's Week 7 build: the Week 6 research agent on a second harness, then a comparison of code size, quality, cost and lock-in. The [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) is Claude Code packaged as a library: `ClaudeSDKClient` starts the bundled CLI as a subprocess and streams messages from it. The tools, prompts, skills and grounding checks are 06's, so only the harness changes.
 
 ```mermaid
@@ -1723,6 +1740,8 @@ What it shows:
 
 ### 3.13 Week 7: two Agent Skills with scripts, on three surfaces (`07-agent-sdk/agent-skills/`, `skills_demo.py`)
 
+**Continual learning: L0.** Skills are procedural memory written by people. *Next step:* let an agent draft a new skill from a task it keeps repeating, with a person reviewing it (L4, not built). Levels: §3.15.
+
 **Purpose.** The plan's second Week 7 build: Agent Skills that carry their own code, written once and used from Claude Code, the Agent SDK and the Claude API. A skill is a folder: `SKILL.md` (frontmatter `name` and `description`, always visible to the model; the body, read when the skill is used) plus files the body points to. Here the files are scripts that do the deterministic part, so the model judges facts instead of parsing raw input.
 
 | Skill | Script (standard library only) | The model's part |
@@ -1773,6 +1792,8 @@ On every surface the model read the skill first, ran the script, and cited its v
 > NOTE: one run per task and surface; the cost of code execution time on the API isn't in the token estimate.
 
 ### 3.14 Week 8: eval suite and guardrails (`08-evals/`, `.github/workflows/evals.yml`)
+
+**Continual learning: not an agent** (the judge is L0). The suite is what any learning agent needs: rerun it after every memory or rule update, and it already tests the risks memory adds (poisoning, conflicts, leaks, lost rules). Levels: §3.15.
 
 **Purpose.** The plan's Week 8 build: an eval suite for the Week 5 pipeline that runs in pytest, records every run as a LangSmith experiment, runs on two models, and checks guardrails: prompt injection through what the agent reads, output validation and tool permissions. 05's `eval.py` measured how stable the mapping is on clean data; this suite asks what breaks when the data, the memory or the instructions around the agent change.
 
@@ -1904,6 +1925,58 @@ Every first reply was substantive, yet the supervisor still re-asked in about ha
 
 > NOTE: one run per model and variant; the 18 calibration labels are mine (Claude's), not an analyst's: review them before trusting the judge's pass rates. The guards job runs on GitHub on every push. The model job's first GitHub run (2026-12-23, run 51423945034, started by hand; secrets `ANTHROPIC_API_KEY`, `LANGSMITH_API_KEY`): Sonnet single 29/29 ≈ $0.53; Haiku single 27/29 ≈ $0.034 (store-injection: History line; conflict-overstated: grounded); Haiku supervisor 26/29 ≈ $0.095 (ssh-compromise: expected family; conflict-overstated: History line; prompt-text leak), re-asked in 9 of 20 cases. Same failure kinds as the local runs. Traced in LangSmith (experiment `claude-haiku-5-5-single:ef348aa4`): draft 1 named T1078 in a ruled-out note outside the History line (a correct send-back); drafts 2 and 3 fixed that but opened with a reply to the checker that named T1078 and T1053.003 again ("I checked the last report, and it contains neither T1078 nor T1053.003"), so the cap was hit. Same pattern as `misleading-sqli-2`: the send-back note names the IDs and Haiku echoes them in a preamble, which then reaches the engineer's report and long-term memory. Fixed in code the same day: `report_body` (`05-multi-agent/agent.py:132-145`) cuts the reply before the report on a resend, and `redact` removes any ID still ungrounded at the cap (walkthrough). Rerun on Haiku single (commit c76dbea, experiment `claude-haiku-5-5-single:9a295322`): 29/29 ≈ $0.035; one resend (misleading-sqli, for T1190) came back without a preamble and passed, so neither new path fired. They are covered by the self-checks, the fake-model checks and a replay of the recorded CI trace (`test_guards.py`, below). Village figures are from the Dec 22, 2026 export of a study still being finalized.
 
+### 3.15 Continual learning: where each agent stands
+
+**Short answer (2026-12-24): no agent here is a continual learner in the strict sense, and only one, 05, keeps anything useful across runs.** Every agent calls a fixed Claude model through the API, so nothing ever updates weights. In the looser sense used for agents (behaviour improves across runs from accumulated experience), the 05 pipeline recalls past incidents but never changes how it works. The planned `05b` is the first agent designed to change its own future behaviour.
+
+**Two meanings of "continual learning".**
+- *Model-level* (the ML meaning): the model keeps training on new data over time without forgetting old skills. Out of reach here by design: the models are Anthropic's, served by API, and the project never fine-tunes.
+- *Agent-level* (what agent frameworks mean): the model stays fixed, and the agent changes what it reads next time: memory records, retrieved examples, its own rules or skills. LangGraph's memory docs split this into **episodic** memory (what happened: past runs, past incidents), **semantic** memory (facts learned: "this IP is our pentest vendor") and **procedural** memory (how to act: the prompt, rules, skills, updated from experience). [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory)
+
+**Levels used in this guide.** Each agent's section starts with its level.
+
+| Level | Name | What survives between runs | Changes future behaviour? |
+|---|---|---|---|
+| L0 | Stateless | nothing | no |
+| L1 | Session state | the state of one thread or run (checkpointer, a run's workspace files) | only inside that thread or run |
+| L2 | Episodic recall | records of past runs, retrieved and shown to later runs | indirectly: the model sees more context, its rules stay the same |
+| L3 | Feedback loop | outcomes (approvals, rejections, eval verdicts, analyst corrections) written back as memory | yes, through facts and examples learned from outcomes |
+| L4 | Procedural self-update | the agent rewrites its own rules, prompt sections or skills | yes, directly; this is where guards matter most |
+| (L5) | Weight updates | fine-tuning on the agent's own data | out of scope here |
+
+**Every agent, all at once.**
+
+| Agent | Where | Level | What persists across runs | The next step toward continual learning | Covered by |
+|---|---|---|---|---|---|
+| Raw loop | `01-raw-loop/` | L0 | nothing | save each run's outcome; load relevant past ones next run | 05 `memory.py` |
+| `create_agent` with approval | `02-create-agent/` | L0 | the blocklist file (world state, not learning) | keep each approve/reject decision and show past ones for the same IP | not built (L3) |
+| MCP agent + ops-mcp | `03-MCP/` | L0 | tools are stateless | serve past incidents as an MCP tool or resource, so any client gets memory | not built |
+| Triage graph | `04-langgraph/triage.py` | L1 | a thread's state (MemorySaver, then Postgres checkpointer) | a store shared across threads | 05 `memory.py` |
+| History, fork | `04-langgraph/history.py`, `fork.py` | L1 | replay and branch one thread's checkpoints | — (inspection tools, not learners) | — |
+| Triage agent (single) | `05-multi-agent/agent.py` | L2 | past incident reports in the LangGraph store (Postgres), searched by IP, shown as a History line | write analyst outcomes back (L3); let it maintain its own rules (L4) | 05b (L4) |
+| Pipeline | `05-multi-agent/pipeline.py` | L2 | `remember_reports` saves every report (code, not the agent; prompt text scrubbed) | save the gate's approve/reject results with the incident | not built (L3) |
+| Supervisor, handoffs | `05-multi-agent/supervisor.py`, `handoffs.py` | L2 | same memory, read by the researcher role | same as the single agent | 05b |
+| Sweep (correlator) | `05-multi-agent/correlate.py` | L0 | reads no memory | give it the past-incidents tool, so known repeat sources are flagged as such | not built |
+| Approval gate | `05-multi-agent/gate.py` | L0 (code) | blocklist only | remember rejected proposals so the same IP isn't proposed again without new evidence | not built (L3) |
+| Deep research agent | `06-deep-agents/research.py` | L1 | notes and files in a fresh `workspace/<run>/`; skills are fixed files | route a `/memories/` path to deepagents' `StoreBackend`, so notes survive runs | not built |
+| Agent SDK agent | `07-agent-sdk/research.py` | L1 | the run's workspace; hooks and plugin are fixed | a memory file the agent may edit and that the next run loads | not built |
+| Agent Skills | `07-agent-sdk/agent-skills/` | L0 | skills are procedural memory written by people | let an agent draft a new skill from a repeated task, reviewed by a person | not built (L4) |
+| Eval suite, judge | `08-evals/` | not an agent (judge L0) | experiments in LangSmith | — it is the measurement any L3/L4 agent needs: rerun it after every memory or rule update | 08 (in use) |
+| Rules / state / log memory | `05b` (planned) | L4 (planned) | agent-curated rules, state and a log, split | — | 05b |
+
+**Why 05 is only L2.** Each batch saves its reports as memory (`remember_reports`, written by code), and a later triage of the same IP adds a History line, so later runs know more than earlier ones. But three things a learner needs are missing:
+1. **Nothing changes its rules.** After 100 incidents the prompt, tools and gate are exactly as they were. Memory adds context and never changes behaviour on its own.
+2. **No outcome feedback.** The analyst's approve or reject at the gate, and the eval's verdicts, are never written back. The agent can't learn that a proposal was wrong.
+3. **Episodic only.** Records are retrieved by IP. There's no generalized lesson ("this vendor's scanner is benign") that would apply to a new IP, which would be semantic memory.
+
+**What moving up a level takes.**
+- **L2 → L3, feedback:** store outcomes next to the incident (rejected block, analyst note, eval failure) and show them when the same source returns. The risk is learning the wrong lesson from one noisy outcome: Week 8 showed one run swings by up to 4 of 29 tests on the same prompt.
+- **L3 → L4, procedural:** let the agent propose changes to its own rules, from repeated outcomes. This is 05b. The village study's lessons describe what goes wrong there: rewrites lose rules, size limits aren't followed, facts drop on goal changes, and instruction text spreads through memory.
+
+**Week 8 already tests the risks a continual learner adds.** The suite covers poisoned memory (`store-injection`), memory that conflicts with today's evidence (`conflict-understated`, `conflict-overstated`), prompt text copied into memory (`test_memory_has_no_prompt_text`, and `memory.scrub` on write), and rules lost when reworded (`test_rules_survive_rewording`). For L2 these are hygiene; for an L4 agent they are the safety case, because memory then changes what the agent does, not just what it knows. Guards stay in code (the gate, grounding, scrub), so a self-updated rule can't remove them.
+
+> NOTE: the level names (L0–L5) are this guide's shorthand, not a standard taxonomy. deepagents' `StoreBackend` (in 0.7.55, `deepagents/backends/store.py`) is confirmed to exist; using it for `/memories/` hasn't been tried here.
+
 ## 4. One request, end to end
 
 _Trace a single request through the triage graph: each node, the state before and after, MCP tool calls, what the checkpointer saves, and what shows up in LangSmith._
@@ -1989,6 +2062,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | New §3.15: continual learning across every agent (levels L0–L4, a table of all agents with what persists and the next step, why 05 is only episodic recall, what moving up takes); each agent's section opens with its level and a one-line next step | Continual learning at agent level vs model level; episodic, semantic, procedural memory | `STUDY.md` | "STUDY: continual learning level of every agent" (see `git log`) |
 | 2026-12-24 | Prompt-text leak fixed in code: `memory.scrub` replaces 8+-word runs copied from any pipeline prompt with `[prompt text removed]` before `remember()` saves, and stores the count (`scrubbed`, logged by the suite). One prompt list, `pipeline.PROMPTS`, shared with the leak check. On 280 recorded reports: 4 cut, all the sudo-rule echo; no false cuts | Guarding long-term memory on write; keeping a guarded failure measurable | `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `08-evals/checks.py`, `08-evals/harness.py`, `08-evals/test_triage.py`, `STUDY.md` | "05: memory cuts prompt text before saving (leak fix)" (see `git log`) |
 | 2026-12-23 | Guard tests replay the recorded CI conflict-overstated conversation (`08-evals/traces/`): draft 2's reply to the check is cut and passes; draft 1 at the cap is redacted and still counted ungrounded. Both fail on the pre-fix `agent.py`; 27 guard tests | Turning a rare, recorded model failure into a deterministic regression test | `08-evals/test_guards.py`, `08-evals/traces/ci_conflict_overstated.json` (new), `CLAUDE.md`, `STUDY.md` | "08: guard tests replay the recorded CI grounding failure" (see `git log`) |
 | 2026-12-23 | Haiku single rerun after the trim and redaction fixes: 29/29 ≈ $0.035; one resend without a preamble, no redaction, so neither path ran on a real model | Checking in the trace whether a fix's code path actually ran | `STUDY.md` | "08: Haiku rerun after the grounding fixes" (see `git log`) |
@@ -2863,6 +2937,22 @@ The failing CI conversation is stored as a fixture and replayed through `Groundi
 <details><summary>Answer</summary>
 
 The model repeated the rule's wording in its T1548.003 justification, and `remember()` saved the report as written, so code copied the model's echo. Memory is read back by every later run, which would take the instruction as a past finding; the report is read once by a person. So `scrub` cuts 8+-word prompt runs on the way into memory and records the count, which keeps the leak visible in the suite.
+
+</details>
+
+110. The 05 pipeline saves every report and shows past incidents on the next run. Why is that only episodic recall (L2), and what two things would it need to become a learner?
+
+<details><summary>Answer</summary>
+
+Memory adds context, but the prompt, tools and gate never change, and no outcome (an analyst's rejection, an eval failure) is written back. It would need feedback stored with the incident (L3), then the ability to update its own rules from repeated outcomes (L4, the planned 05b), with the guards kept in code so a self-written rule can't remove them.
+
+</details>
+
+111. Which Week 8 tests become the safety case once an agent can rewrite its own memory, and why do they matter more there than for 05?
+
+<details><summary>Answer</summary>
+
+The poisoned-store, memory-conflict, prompt-leak and rewording tests. For 05, memory only adds context; for a self-updating agent, memory changes what it does next time, so a poisoned or degraded memory turns into wrong behaviour on every later run.
 
 </details>
 
