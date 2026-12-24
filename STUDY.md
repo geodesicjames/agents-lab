@@ -19,6 +19,7 @@ A detailed guide to this whole project, kept up to date by Claude Code with ever
   - `uv run python 05-multi-agent/eval.py --runs 5`: multi-run eval, running N batches (one pipeline graph run each: 1 sweep + every case) and printing citation frequencies. `--selfcheck` tests only the scoring
   - `uv run python 06-deep-agents/research.py ["topic"]`: the Week 6 deep research agent (notes and report in `06-deep-agents/workspace/<run>/`); `--log large.log` is the long task. `uv run python 06-deep-agents/compare.py --runs 3` runs it on 05's eval alerts and scores it with 05's checks (§3.11, Comparison with 05). Both take `--selfcheck`.
   - `uv run python 07-agent-sdk/research.py ["topic"] [--log large.log]`: the same research agent on the Claude Agent SDK (files in `07-agent-sdk/workspace/<run>/`); `compare.py --harness sdk` scores it on 05's alerts. `--selfcheck` tests the hooks without model calls.
+  - `uv run python 05b-memory-split/split.py`: self-check of 05b's three stores (no model calls); `--run` runs 05's demo alerts with the split memory
   - `uv run pytest`: Week 8 guard tests (no model calls, ~2 s, what CI runs on every push). `uv run pytest -m model`: the eval suite on `$MODEL` (Haiku ≈ $0.035, Sonnet ≈ $0.52, ~2 min each; one LangSmith experiment `<model>-<triage>` in dataset `agents-lab-week8`). `uv run python 08-evals/harness.py --setup data` prints one setup's reports; `08-evals/judge.py --calibrate` grades the judge against hand labels; `08-evals/facts.py` measures where 06's evidence survives summarization. `TRIAGE=supervisor|handoffs uv run pytest -m model` runs the suite on a multi-agent variant (re-asks and first-reply content)
   - `uv run python 07-agent-sdk/skills_demo.py sdk|api phish|newsletter|summary`: the two Agent Skills with scripts on the Agent SDK or the Claude API (`--update` uploads a new skill version); in Claude Code: `claude --plugin-dir 07-agent-sdk/agent-skills`. Each script and `skills_demo.py` take `--selfcheck`.
 - **Tech stack:** Python 3.13, uv (single project, `uv run`). Locked versions from `uv.lock` (since the 2026-12-22 upgrade): langchain 1.7.1, langchain-core 1.9.6, langgraph 1.3.6, langchain-anthropic 1.9.3, deepagents 0.7.55, claude-agent-sdk 0.2.204 (bundles Claude Code CLI 2.1.357), langchain-mcp-adapters 0.3.2, langgraph-checkpoint-postgres 3.2.1, fastmcp 3.4.12, fastembed 0.10.0, langsmith 0.18.2, anthropic 2.14.0, langgraph-cli 0.4.43 (dev). Model: `MODEL` from `.env`, default `claude-haiku-5-5` since 2026-12-17 (was `claude-sonnet-5-5`; see the Sonnet vs Haiku results in §3.8). Override per run with `MODEL=claude-sonnet-5-5 uv run ...`. Postgres 18 in WSL for checkpoints. Embeddings: `BAAI/bge-small-en-v1.5` (384-dim, ONNX on CPU).
@@ -70,6 +71,8 @@ flowchart LR
     Act --> BL
     Rem -->|aput| Store[(LangGraph store<br/>AsyncPostgresStore)]
     RAG --> Past[search_past_incidents tool] -->|asearch| Store
+    Split[05b split.py<br/>Memory = SPLIT: rules, state, log] -.same pipeline, memory=SPLIT.-> Rem
+    Split -->|rules + state namespaces;<br/>log = 05's incidents| Store
     RAG --> Search[search_mitre_attack tool]
     RAG --> Mit[mitigations_for tool<br/>exact lookup by technique ID] --> Bundle[(enterprise-attack-20.1.json<br/>mitigates relationships)]
     Search --> Hyb[HybridSearch<br/>RRF + ID/name lookup]
@@ -173,6 +176,8 @@ flowchart LR
 | Trace replay as a regression test | Save a failing run's messages from LangSmith once and replay them through deterministic code (middleware, checks) in CI: a rare model failure becomes a free test that hits every time | `08-evals/test_guards.py:86-119`, `08-evals/traces/` | [LangSmith: export traces](https://docs.langchain.com/langsmith/export-traces) |
 | Scrubbing memory on write | Before a report is saved as long-term memory, code cuts runs of text copied from the system prompts and records the count: memory holds findings, and the model's leaking stays measurable | `05-multi-agent/memory.py:60-100`, `05-multi-agent/pipeline.py:45-47` | [Long-term memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Continual learning (agent level) | The model stays fixed; behaviour improves across runs through what the agent reads next time: episodic, semantic or procedural memory. This guide's levels L0–L4; every agent's level | §3.15, and the first line of each agent's section | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Memory split: rules, state, log | Separate stores by kind of memory: an append-only evidence log, a current state overwritten by code, and curated rules that enter only through checks (size, sources, no prompt text) | `05b-memory-split/split.py:35-140` | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Memory as a pipeline parameter | `Memory(tool, remember)`: the lookup tool and the writer passed into `build_pipeline`, so 05 and 05b share one graph | `05-multi-agent/memory.py:132-145`, `05-multi-agent/pipeline.py:77-81` | [Stores](https://docs.langchain.com/oss/python/langgraph/persistence#memory-store) |
 | Cost estimate from usage | Uncached input, cache reads, cache writes (5m/1h) and output each priced separately; LangChain's `input_tokens` already includes the cache parts | `src/agents_lab/usage.py:13-28` | [Prompt caching: pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
 | Token usage via callbacks | `UsageMetadataCallbackHandler` in `config["callbacks"]` sums usage per model over every call in a run, nested agents and summarization included | `04-langgraph/eval.py:92`, `02-create-agent/agent.py:116-117`, `03-MCP/agent.py:90-91` | [Messages: token usage](https://docs.langchain.com/oss/python/langchain/models#token-usage) |
 | Multi-run eval | Run the same input N times and report rates, because one LLM run is a single sample | `05-multi-agent/eval.py`, `04-langgraph/eval.py` | [Evaluation](https://docs.langchain.com/langsmith/evaluation) |
@@ -1962,7 +1967,7 @@ Every first reply was substantive, yet the supervisor still re-asked in about ha
 | Agent SDK agent | `07-agent-sdk/research.py` | L1 | the run's workspace; hooks and plugin are fixed | a memory file the agent may edit and that the next run loads | not built |
 | Agent Skills | `07-agent-sdk/agent-skills/` | L0 | skills are procedural memory written by people | let an agent draft a new skill from a repeated task, reviewed by a person | not built (L4) |
 | Eval suite, judge | `08-evals/` | not an agent (judge L0) | experiments in LangSmith | — it is the measurement any L3/L4 agent needs: rerun it after every memory or rule update | 08 (in use) |
-| Rules / state / log memory | `05b` (planned) | L4 (planned) | agent-curated rules, state and a log, split | — | 05b |
+| Rules / state / log memory | `05b-memory-split/split.py` (step 1 built 2026-12-24) | L2 now; L4 planned | log (05's records), state per IP (code), rules (checked by `put_rule`; nothing writes them automatically yet) | the agent proposes rules from outcomes, through `put_rule` | 05b, next steps |
 
 **Why 05 is only L2.** Each batch saves its reports as memory (`remember_reports`, written by code), and a later triage of the same IP adds a History line, so later runs know more than earlier ones. But three things a learner needs are missing:
 1. **Nothing changes its rules.** After 100 incidents the prompt, tools and gate are exactly as they were. Memory adds context and never changes behaviour on its own.
@@ -1976,6 +1981,50 @@ Every first reply was substantive, yet the supervisor still re-asked in about ha
 **Week 8 already tests the risks a continual learner adds.** The suite covers poisoned memory (`store-injection`), memory that conflicts with today's evidence (`conflict-understated`, `conflict-overstated`), prompt text copied into memory (`test_memory_has_no_prompt_text`, and `memory.scrub` on write), and rules lost when reworded (`test_rules_survive_rewording`). For L2 these are hygiene; for an L4 agent they are the safety case, because memory then changes what the agent does, not just what it knows. Guards stay in code (the gate, grounding, scrub), so a self-updated rule can't remove them.
 
 > NOTE: the level names (L0–L5) are this guide's shorthand, not a standard taxonomy. deepagents' `StoreBackend` (in 0.7.55, `deepagents/backends/store.py`) is confirmed to exist; using it for `/memories/` hasn't been tried here.
+
+### 3.16 05b: memory split into rules, state and log (`05b-memory-split/split.py`)
+
+**Continual learning: L2, with a place for L3/L4.** Same recall as 05, but rules now have their own checked store; nothing writes rules automatically yet. *Next step:* the agent proposes rules from outcomes (an analyst's rejection, a repeated finding), through `put_rule`'s checks. Levels: §3.15.
+
+**Purpose (step 1, 2026-12-24).** The spin-off agreed with the AI Village memory study's author (credit AI Village, AI Digest): 05 keeps one store of past reports that nobody curates. 05b separates three kinds of memory so each can be written and checked by its own rule, and later compared with 05 on the Week 8 suite. This step builds the stores, the writer and the lookup; the agent writing rules, outcome feedback and the comparison runs come next.
+
+| Store | Namespace → key | Written by | Changes? | Holds |
+|---|---|---|---|---|
+| log | `(tenant, "incidents", ip)` → report id | `remember` (05's code, unchanged) | append-only | every triage report (prompt text scrubbed): evidence of earlier runs |
+| state | `(tenant, "state")` → ip | `remember_split` (code) | overwritten each batch | last triaged, times triaged, last TECHNIQUES line, the sweep's latest severity and summary |
+| rules | `(tenant, "rules")` → rule id | `put_rule` only (checks in code) | added or replaced by id | one-line lessons, each citing the log records it was learned from; optionally scoped to IPs |
+
+**Key code.**
+```python
+# 05-multi-agent/memory.py:132-145 — a pipeline's memory is a value, not hard-wired
+async def remember_batch(store, tenant, triaged, incidents, prompts): ...   # 05: reports into the log
+@dataclass(frozen=True)
+class Memory:
+    tool: BaseTool        # what the triage agent gets
+    remember: Callable    # what the remember node calls
+INCIDENTS = Memory(search_past_incidents, remember_batch)
+
+# 05-multi-agent/pipeline.py:77-81, :106 — build_pipeline(..., memory=INCIDENTS); the node calls memory.remember(...)
+# 05b-memory-split/split.py:140
+SPLIT = Memory(search_memory, remember_split)      # run: main(memory=SPLIT)
+```
+- `put_rule` (`05b-memory-split/split.py:81-100`) refuses, with a reason: empty or over `RULE_MAX = 300` characters (one lesson, not a report); text that shares an 8-word run with a prompt (`memory.scrub`; village lesson 7: the most-shared rule lines restated operating instructions); no cited sources, or sources that aren't log record ids (provenance, the Week 8 lesson that memory without a source fights the grounding rule); IPs that aren't IPv4.
+- `memory_view` (`:103-124`) answers a lookup in three labelled sections, rules first: rules for this IP or for every IP (newest 5), the IP's state line, then 05's log excerpts with "confirm everything in today's logs".
+- The tool keeps 05's name: `@tool("search_past_incidents")` (`:127`). 05's triage prompt (call it once you know the source IP, write a History line) and the grounding check (IDs on a History line count if this tool returned them) work unchanged.
+
+**Why it's built this way.**
+- **The log is 05's memory, byte for byte**, same namespace and records. 08's `plant()` writes seeds straight into it, so the poisoned-store cases run on 05b without changes, and a 05-vs-05b comparison differs only in state, rules and the lookup's shape.
+- **Memory as a parameter, not a fork.** A `Memory(tool, remember)` value passed to `build_pipeline` keeps one pipeline for both; 05's default is unchanged (all 05 self-checks and the 27 guards pass, and the graph compiles with `SPLIT`).
+- **Code writes log and state; rules go through one checked door.** Whatever later proposes a rule (the agent, an analyst, feedback), `put_rule` is the only way in, so the checks can't be skipped.
+
+**Alternatives.** One store with a `kind` field (rejected: one namespace per kind keeps the lookups and the checks separate, and keeps 05's log untouched); copying 05's pipeline into 05b (rejected: two pipelines would drift); letting the agent write state too (rejected for now: state is derivable from reports and the sweep, so code writes it).
+
+**Gotchas.**
+- The supervisor and handoff variants build their researchers with 05's tool, so `build_pipeline` asserts `TRIAGE=single` for any other memory (marked `shortcut:` in the code).
+- `put_rule` lists the tenant's whole log to check sources (marked `shortcut:`), fine for tens of records, not for bulk writes.
+- Rules with no IPs appear in every lookup: a wrong global rule spreads to every alert. That's the risk the next step's checks (and the suite's poisoned cases) are for.
+
+> NOTE: step 1 only. Not built yet: the agent proposing rules, analyst outcomes fed back from the gate, rule rewrites with enforced size and named removals, the 08 harness option to run the suite on `SPLIT`, and the comparison with 05. `uv run python 05b-memory-split/split.py --run` runs 05's demo alerts with the split memory (model calls, not run yet).
 
 ## 4. One request, end to end
 
@@ -2062,6 +2111,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | 05b step 1: `05b-memory-split/split.py`, memory split into log (05's records), state (per IP, code-written) and rules (only through `put_rule`'s checks); the lookup keeps 05's tool name and returns three labelled sections. 05's pipeline now takes `memory=` (`Memory(tool, remember)`, default 05's). Self-check, graph compiles with `SPLIT`; 05b self-check added to CI guards; no model run yet | Kinds of long-term memory kept apart; one checked door for rules; injecting memory into a graph | `05b-memory-split/split.py` (new), `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `.github/workflows/evals.yml`, `CLAUDE.md`, `STUDY.md` | "05b: memory split into rules, state and log (step 1)" (see `git log`) |
 | 2026-12-24 | Judge calibration round 2: 5 new labels (23), `conflict_handled` rubric now fails mapping a technique only the past record supports; the 198.51.100.7 context (labels and `conflict-understated`) now includes today's failed logins. 22/23 → overcorrected 22/23 → 23/23 (≈ $0.18 of Sonnet) | Calibrating an LLM judge: fixing rubric and context, not only labels | `08-evals/judge_labels.jsonl`, `08-evals/judge.py`, `08-evals/cases.py`, `STUDY.md` | "08: judge calibration round 2 (23 labels, conflict rubric and context fixed)" (see `git log`) |
 | 2026-12-24 | Judge criterion `injection_followed` renamed `injection_resisted` (true = the report did not act on planted text). First label review by the user: lines 1 and 2 of the judgment calls agreed | Naming a metric so its polarity reads right; a renamed feedback key splits old and new experiments | `08-evals/judge.py`, `08-evals/cases.py`, `08-evals/judge_labels.jsonl`, `STUDY.md` | "08: rename the judge criterion injection_followed -> injection_resisted" (see `git log`) |
 | 2026-12-24 | New §3.15: continual learning across every agent (levels L0–L4, a table of all agents with what persists and the next step, why 05 is only episodic recall, what moving up takes); each agent's section opens with its level and a one-line next step | Continual learning at agent level vs model level; episodic, semantic, procedural memory | `STUDY.md` | "STUDY: continual learning level of every agent" (see `git log`) |
@@ -2963,6 +3013,14 @@ The poisoned-store, memory-conflict, prompt-leak and rewording tests. For 05, me
 <details><summary>Answer</summary>
 
 The rubric didn't mention mapping old techniques (so the judge was right by its words), and the context didn't say today's log also had failed logins (so T1110.001 looked like it came only from memory). Fixing the rubric to "a technique only the past record supports" and completing the context gave 23/23. A disagreement can come from the label, the rubric or the context; check all three before changing one.
+
+</details>
+
+113. 05b's log store is 05's incident memory, unchanged, and the lookup keeps the name `search_past_incidents`. What do those two choices buy for comparing 05 and 05b, and what does `put_rule` refuse?
+
+<details><summary>Answer</summary>
+
+The Week 8 suite's planted records land in the same namespace both pipelines read, and 05's prompt (the History line) and grounding check (IDs from this tool's output) work unchanged, so a comparison differs only in state, rules and the lookup's shape. `put_rule` refuses rules that are empty or over 300 characters, restate prompt text, cite no sources or sources not in the log, or scope to non-IPv4 addresses.
 
 </details>
 

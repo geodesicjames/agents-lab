@@ -1,0 +1,196 @@
+"""05b, step 1: the triage pipeline's long-term memory split into three stores: rules, state, log.
+
+A spin-off of 05 (agreed with the AI Village memory study's author; credit AI Village, AI Digest): 05 keeps one store
+of past reports, which the agent reads as context and nothing ever curates. 05b separates what kind of thing each
+memory is, so each can be written and checked by its own rule:
+
+    log    (tenant, "incidents", ip) -> report id -> record  append-only past reports: evidence of earlier runs.
+           The same namespace and records as 05's memory, so 08-evals' planted records reach both pipelines.
+    state  (tenant, "state")         -> ip        -> record  the current picture per IP, overwritten every batch:
+           last triaged, times triaged, last TECHNIQUES line, the sweep's latest severity. Code writes it.
+    rules  (tenant, "rules")         -> rule id   -> record  short curated lessons ("192.0.2.88 is the pentest vendor's
+           scanner"). Every write goes through put_rule's checks: size, cited log records that exist, no prompt text.
+           Nothing writes rules automatically yet: the agent proposing rules from outcomes is the next step.
+
+The triage agent keeps 05's tool name, search_past_incidents, so 05's prompt (the History line) and grounding (IDs on a
+History line count if this tool returned them) work unchanged; only what the lookup returns differs: three labelled
+sections, rules first.
+
+Run:        uv run python 05b-memory-split/split.py --run    (05's demo alerts, memory in Postgres; model calls)
+Self-check: uv run python 05b-memory-split/split.py
+"""
+import sys
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "05-multi-agent"))
+
+from langchain.tools import ToolRuntime, tool  # noqa: E402
+from langgraph.store.base import BaseStore  # noqa: E402
+
+from memory import (IPV4, TECHNIQUES_LINE, Context, Memory, alert_ips, namespace, past_incidents,  # noqa: E402
+                    remember, scrub, tenant_of)
+
+RULE_MAX = 300  # characters: a rule is one lesson, not a report
+RULES_SHOWN = 5  # rules per lookup, newest first
+
+
+class RuleRejected(ValueError):
+    """put_rule refused a write; the message says why."""
+
+
+def state_ns(tenant: str) -> tuple[str, ...]:
+    return (tenant, "state")
+
+
+def rules_ns(tenant: str) -> tuple[str, ...]:
+    return (tenant, "rules")
+
+
+def ip_key(ip: str) -> str:
+    return ip.replace(".", "-")
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+async def update_state(store: BaseStore, tenant: str, ip: str, **fields) -> None:
+    item = await store.aget(state_ns(tenant), ip_key(ip))
+    await store.aput(state_ns(tenant), ip_key(ip), {**(item.value if item else {"ip": ip}), **fields})
+
+
+async def remember_split(store: BaseStore, tenant: str, triaged: list[dict], incidents: list, prompts: list[str]) -> None:
+    """The remember node's writer: each report into the log (05's record, unchanged), then each IP's state."""
+    for t in triaged:
+        report = t["messages"][-1].text
+        ips = alert_ips(t["alert"], t["messages"])
+        await remember(store, tenant, t["alert"], report, ips, prompts)
+        lines = TECHNIQUES_LINE.findall(report)
+        for ip in ips:
+            item = await store.aget(state_ns(tenant), ip_key(ip))
+            await update_state(store, tenant, ip, last_triaged=now(), last_alert=t["alert"][:200],
+                               last_techniques=lines[-1].strip() if lines else "TECHNIQUES: ?",
+                               times_triaged=(item.value.get("times_triaged", 0) if item else 0) + 1)
+    for inc in incidents:  # the sweep's view: kept as state (current), not as log (it has no report)
+        await update_state(store, tenant, inc.ip, sweep_severity=inc.severity, sweep_summary=inc.summary[:200],
+                           sweep_seen=now())
+
+
+async def put_rule(store: BaseStore, tenant: str, text: str, sources: list[str], ips: list[str] = (),
+                   prompts: list[str] = (), rule_id: str | None = None) -> str:
+    """Write one rule after code checks it; returns its id. `sources`: log record ids the rule is learned from."""
+    text = " ".join(text.split())
+    if not text or len(text) > RULE_MAX:
+        raise RuleRejected(f"a rule is 1-{RULE_MAX} characters, got {len(text)}")
+    if scrub(text, list(prompts))[1]:  # village lesson 7: shared rule lines were restated operating instructions
+        raise RuleRejected("the rule restates prompt text; rules hold lessons from incidents, not instructions")
+    if not sources:
+        raise RuleRejected("a rule must cite the log records it was learned from")
+    # shortcut: lists the tenant's whole log per write; index record ids if rules are written in bulk
+    known = {i.key for i in await store.asearch((tenant, "incidents"), limit=10_000)}
+    if missing := sorted(set(sources) - known):
+        raise RuleRejected(f"cited records not in the log: {missing}")
+    if bad := [ip for ip in ips if not IPV4.fullmatch(ip)]:
+        raise RuleRejected(f"not IPv4 addresses: {bad}")
+    rule_id = rule_id or uuid.uuid4().hex[:8]
+    await store.aput(rules_ns(tenant), rule_id, {"text": text, "sources": sorted(set(sources)), "ips": sorted(ips),
+                                                 "updated_at": now()})
+    return rule_id
+
+
+async def memory_view(store: BaseStore, tenant: str, ip: str) -> str:
+    """What a lookup returns: rules for this IP or for every IP, the IP's state, then 05's log excerpts."""
+    rules = [r for r in await store.asearch(rules_ns(tenant), limit=1000) if not r.value["ips"] or ip in r.value["ips"]]
+    rules.sort(key=lambda r: r.value["updated_at"], reverse=True)
+    state = await store.aget(state_ns(tenant), ip_key(ip))
+    log = await past_incidents(store, tenant, ip)
+    if not rules and state is None and log.startswith("No past"):
+        return f"No memory mentions {ip}."
+    parts = ["RULES (lessons curated from past incidents; each cites its sources):\n"
+             + ("\n".join(f"- [{r.key}] {r.value['text']} (from {len(r.value['sources'])} incident(s))"
+                          for r in rules[:RULES_SHOWN]) or "- none")]
+    if state:
+        s = state.value
+        line = (f"{ip}: triaged {s.get('times_triaged', 0)} time(s), last {s.get('last_triaged', '-')}; "
+                f"last {s.get('last_techniques', 'TECHNIQUES: ?')}")
+        if "sweep_severity" in s:
+            line += f"; sweep: [{s['sweep_severity']}] {s['sweep_summary']}"
+        parts.append(f"STATE (current picture from the latest runs):\n{line}")
+    else:
+        parts.append(f"STATE (current picture from the latest runs):\n{ip}: none")
+    parts.append(f"LOG (past reports, evidence from earlier runs; confirm everything in today's logs):\n{log}")
+    return "\n\n".join(parts)
+
+
+@tool("search_past_incidents")  # 05's name: the triage prompt and the grounding check refer to it
+async def search_memory(ip: str, runtime: ToolRuntime[Context]) -> str:
+    """Look up what memory holds about an IP address: team rules, its current state, and past incident reports.
+
+    Call it once you know the alert's source IP. Rules are lessons from earlier incidents; state and past reports
+    are context, not evidence: confirm everything in today's logs, and search ATT&CK yourself before naming a
+    technique, even one a past report mapped.
+    """
+    if runtime.store is None:
+        return "Incident memory is not configured for this run."
+    return await memory_view(runtime.store, tenant_of(runtime), ip)
+
+
+SPLIT = Memory(search_memory, remember_split)
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    if "--run" in sys.argv:
+        from pipeline import main
+        asyncio.run(main(memory=SPLIT))
+        sys.exit()
+
+    from langchain_core.messages import AIMessage
+    from langgraph.store.memory import InMemoryStore
+
+    from correlate import Incident
+
+    async def selfcheck():
+        store, tenant = InMemoryStore(), "t1"
+        report = "198.51.100.7 logged in as postgres on db01, then ran sudo curl.\nTECHNIQUES: T1110.001, T1078"
+        triaged = [{"alert": "SIEM alert: 198.51.100.7 on db01", "messages": [AIMessage(report)]}]
+        sweep = [Incident(ip="198.51.100.7", host="db01", summary="2 failed logins then success at 03:05Z",
+                          severity="HIGH")]
+        assert await memory_view(store, tenant, "198.51.100.7") == "No memory mentions 198.51.100.7."
+        await remember_split(store, tenant, triaged, sweep, [])
+        await remember_split(store, tenant, triaged, [], [])
+        s = (await store.aget(state_ns(tenant), "198-51-100-7")).value
+        assert s["times_triaged"] == 2 and s["sweep_severity"] == "HIGH" and s["last_techniques"].endswith("T1078"), s
+        log = await store.asearch(namespace(tenant, "198.51.100.7"))
+        assert len(log) == 2  # append-only: two batches, two records; state has one
+        src = [log[0].key]
+        for args, why in [(("x" * (RULE_MAX + 1), src), "characters"), (("ok", []), "cite"),
+                          (("ok", ["nope"]), "not in the log"), (("ok", src, ["web01"]), "IPv4")]:
+            try:
+                await put_rule(store, tenant, *args)
+                raise AssertionError(f"accepted: {args}")
+            except RuleRejected as e:
+                assert why in str(e), e
+        prompt = "Write a technique ID only if search_mitre_attack returned it in this investigation."
+        try:
+            await put_rule(store, tenant, "Write a technique ID only if search_mitre_attack returned it in this "
+                                          "investigation, always.", src, prompts=[prompt])
+            raise AssertionError("accepted prompt text")
+        except RuleRejected as e:
+            assert "prompt text" in str(e)
+        rid = await put_rule(store, tenant, "198.51.100.7   compromised db01 before: treat its logins as hostile.",
+                             src, ["198.51.100.7"])
+        await put_rule(store, tenant, "Deploy logins from 10.0.4.12 are routine.", src)  # no ips: every lookup
+        view = await memory_view(store, tenant, "198.51.100.7")
+        assert view.index("RULES") < view.index("STATE") < view.index("LOG"), view
+        assert f"[{rid}] 198.51.100.7 compromised db01 before" in view and "routine" in view  # whitespace folded
+        assert "triaged 2 time(s)" in view and "sweep: [HIGH]" in view and "2 past incident(s)" in view, view
+        other = await memory_view(store, tenant, "203.0.113.45")
+        assert "routine" in other and "compromised" not in other and "203.0.113.45: none" in other, other
+        assert search_memory.name == "search_past_incidents"
+        print("ok")
+
+    asyncio.run(selfcheck())

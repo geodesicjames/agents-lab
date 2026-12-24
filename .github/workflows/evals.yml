@@ -32,6 +32,7 @@ jobs:
           uv run python regress.py --selfcheck
           for f in agent eval; do uv run python 05-multi-agent/$f.py --selfcheck; done
           for f in gate memory correlate supervisor handoffs; do uv run python 05-multi-agent/$f.py; done
+          uv run python 05b-memory-split/split.py
           for f in cases checks fingerprint; do uv run python 08-evals/$f.py; done
           uv run python 08-evals/judge.py --selfcheck
           uv run python 08-evals/facts.py --selfcheck

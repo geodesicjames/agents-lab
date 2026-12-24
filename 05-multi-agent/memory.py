@@ -13,11 +13,12 @@ Self-check: uv run python 05-multi-agent/memory.py
 import os
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from langchain.tools import ToolRuntime, tool
+from langchain.tools import BaseTool, ToolRuntime, tool
 from langgraph.store.base import BaseStore
 
 from agents_lab.blocklist import BLOCKLIST
@@ -126,6 +127,22 @@ async def search_past_incidents(ip: str, runtime: ToolRuntime[Context]) -> str:
     if runtime.store is None:
         return "Incident memory is not configured for this run."
     return await past_incidents(runtime.store, tenant_of(runtime), ip)
+
+
+async def remember_batch(store: BaseStore, tenant: str, triaged: list[dict], incidents: list, prompts: list[str]) -> None:
+    """05's writer: each triage report into the incident log; the sweep's incidents aren't kept."""
+    for t in triaged:
+        await remember(store, tenant, t["alert"], t["messages"][-1].text, alert_ips(t["alert"], t["messages"]), prompts)
+
+
+@dataclass(frozen=True)
+class Memory:
+    """A pipeline's long-term memory: the lookup tool the triage agent gets, and the writer the remember node calls."""
+    tool: BaseTool
+    remember: Callable[[BaseStore, str, list[dict], list, list[str]], Awaitable[None]]  # store, tenant, triaged, incidents, prompts
+
+
+INCIDENTS = Memory(search_past_incidents, remember_batch)  # 05: one store of past reports; 05b swaps in its split
 
 
 @asynccontextmanager

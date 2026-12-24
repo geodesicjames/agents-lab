@@ -36,7 +36,7 @@ from agent import ALERTS, MCP_SERVERS, MODEL, SYSTEM, build_agent, grounding  # 
 from attack import load_attack_store  # noqa: E402
 from correlate import SWEEP_SYSTEM, Incident, build_correlator, run_sweep, with_other_activity  # noqa: E402
 from gate import act, approve  # noqa: E402
-from memory import Context, alert_ips, postgres_store, remember, search_past_incidents, tenant_of  # noqa: E402
+from memory import INCIDENTS, Context, Memory, postgres_store, tenant_of  # noqa: E402
 import handoffs  # noqa: E402
 import supervisor  # noqa: E402
 from handoffs import build_handoffs  # noqa: E402
@@ -48,8 +48,9 @@ PROMPTS = [SYSTEM, SWEEP_SYSTEM, supervisor.RESEARCHER, supervisor.WRITER, super
 
 # "supervisor": researcher + writer under a supervisor (supervisor.py); "handoffs": the two roles in one agent (handoffs.py)
 TRIAGE = os.getenv("TRIAGE", "single")
-BUILDERS = {"single": lambda tools: build_agent([*tools, search_past_incidents]),
-            "supervisor": build_supervisor, "handoffs": build_handoffs}
+BUILDERS = {"single": lambda tools, memory: build_agent([*tools, memory.tool]),
+            "supervisor": lambda tools, memory: build_supervisor(tools),  # their researchers import 05's tool
+            "handoffs": lambda tools, memory: build_handoffs(tools)}
 from tools import make_attack_tool, make_mitigations_tool  # noqa: E402
 
 
@@ -73,9 +74,12 @@ class BatchState(TypedDict):
     actions: Annotated[list[str], operator.add]  # what the gate did: rejections from approve, blocks from act
 
 
-def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None):
+def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None,
+                   memory: Memory = INCIDENTS):
     # the triage agent gets the memory tool; the sweep doesn't need history
-    agent = BUILDERS[TRIAGE](tools)
+    # shortcut: the supervisor and handoff variants always read 05's memory; pass the tool through if 05b needs them
+    assert memory is INCIDENTS or TRIAGE == "single", "another memory needs TRIAGE=single"
+    agent = BUILDERS[TRIAGE](tools, memory)
     correlator = build_correlator(MODEL, tools)
 
     def fan_out(state: BatchState) -> list:
@@ -99,9 +103,7 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
         # code saves every report, not the agent: memory can't depend on the model remembering to call a tool.
         # The triage report only: the "Other activity" appendix would add the db01 compromise to every alert's record
         if runtime.store is not None:
-            for t in state["triaged"]:
-                await remember(runtime.store, tenant_of(runtime), t["alert"], t["messages"][-1].text,
-                               alert_ips(t["alert"], t["messages"]), PROMPTS)
+            await memory.remember(runtime.store, tenant_of(runtime), state["triaged"], state["incidents"], PROMPTS)
         return {}
 
     builder = StateGraph(BatchState, context_schema=Context)
@@ -126,13 +128,13 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
 
 @asynccontextmanager
 async def pipeline(store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None,
-                   servers: dict = MCP_SERVERS):
+                   servers: dict = MCP_SERVERS, memory: Memory = INCIDENTS):
     """The compiled graph with its MCP session open; also the `langgraph dev` factory (None: Studio's own).
     `servers`: another ops-mcp config, e.g. one serving a poisoned data folder (08-evals)."""
     # file reads + model load block; off the event loop (langgraph dev rejects blocking calls, and the loop stays free)
     attack_tools = await asyncio.to_thread(lambda: [make_attack_tool(load_attack_store()), make_mitigations_tool()])
     async with MultiServerMCPClient(servers).session("ops") as session:
-        yield build_pipeline([*await load_mcp_tools(session), *attack_tools], store, checkpointer)
+        yield build_pipeline([*await load_mcp_tools(session), *attack_tools], store, checkpointer, memory)
 
 
 async def stream(graph, payload, config) -> dict | None:
@@ -152,10 +154,10 @@ async def stream(graph, payload, config) -> dict | None:
     return None
 
 
-async def main(alerts: list[str] = ALERTS) -> None:
+async def main(alerts: list[str] = ALERTS, memory: Memory = INCIDENTS) -> None:
     # InMemorySaver: the approval happens in this process. A Postgres saver would let it wait for a later process
     config = {"configurable": {"thread_id": uuid.uuid4().hex}}
-    async with postgres_store() as store, pipeline(store, InMemorySaver()) as graph:
+    async with postgres_store() as store, pipeline(store, InMemorySaver(), memory=memory) as graph:
         paused = await stream(graph, {"alerts": alerts}, config)
         state = (await graph.aget_state(config)).values
         for t, report in zip(sorted(state["triaged"], key=lambda t: t["index"]), state["reports"]):

@@ -96,4 +96,6 @@ village data in this repo). After Week 8: 05b, a rules / state / log memory spli
   `skills_demo.py` (those skills on the SDK or the API), `data/` (sample reported emails)
 - `08-evals/` — Week 8: `cases.py` (dataset, poisoning), `harness.py` (one pipeline run per setup), `checks.py`, `facts.py`, `judge.py`
   (+ `judge_labels.jsonl`), `fingerprint.py`, `test_guards.py` (no model; CI on push; replays `traces/`), `test_triage.py` (`pytest -m model`)
+- `05b-memory-split/` — after Week 8: `split.py` (memory split into rules, state, log; `Memory` value passed to 05's
+  `build_pipeline(memory=...)`; step 1: stores and checks, no rule writer yet)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
