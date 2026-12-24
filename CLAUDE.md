@@ -75,6 +75,10 @@ step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at 
   a promotion gate for rules (candidate → ≥2 independent outcomes → Week 8 suite passes → user approves; versioned,
   rollback); a ~60-alert stream with house rules (learning, transfer, retention, unlearning, bad feedback) on no memory,
   L2, L3, L4 and an all-rules ceiling, shuffled streams, one-store ablations. The Week 8 suite stays the safety check.
+  Remaining, in order (STUDY.md §3.17 table, from the user's Week 9 build brief): outcome records linked to their log
+  records and scrubbed; a richer stream (partner job, scanner contract ending = unlearning, one wrong rejection = bad
+  feedback); 5 shuffled streams with spread and one-store ablations; the sweep reading 05b's memory with code guards and
+  gate-level scoring; then L4 rules (range scope, outcome ids as sources, promotion gate).
 - **Week 10 — Kill and resume (added 2026-12-24, from the user's long-horizon agents topic).** Does a long run survive
   being interrupted? On 06's `large.log` task (six attackers, baseline 4/4, ≈ $0.05–0.07): kill (`os._exit` in a
   subprocess) after the first researcher's notes, midway through a researcher, and just after a notes write before the

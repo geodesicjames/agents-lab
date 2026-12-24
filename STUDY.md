@@ -2124,6 +2124,18 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 
 **Versions to compare:** no memory, L2 (05), L3 (05b with outcomes), L4 (agent-written rules), and a ceiling given all rules on day one, each on several shuffled streams. **Ablation:** remove one store at a time to see which behaviour disappears.
 
+**Remaining Week 9 work, in order** (recorded 2026-12-24; from the user's Week 9 build brief, compared against what was built; status kept here):
+
+| # | Item | Status |
+|---|---|---|
+| 1 | `unanswered` outcomes: no answer is not a decision | built (§3.12 gate, §3.16) |
+| 2 | Simulated clock: `Context.now`, passed to every memory writer | built (§3.16) |
+| 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | next |
+| 4 | Richer stream: a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
+| 5 | Measurement: 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
+| 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | planned |
+| 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup | planned |
+
 > NOTE: cost estimate, not measured: about $0.002 per alert on Haiku, so 5 versions × 3 shuffles × 60 alerts ≈ 900 alerts ≈ $2, plus the judge. Every run is approved first.
 
 ### 3.18 Week 9 stream eval (`09-stream-eval/stream.py`)
