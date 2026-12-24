@@ -1967,7 +1967,7 @@ Every first reply was substantive, yet the supervisor still re-asked in about ha
 | Agent SDK agent | `07-agent-sdk/research.py` | L1 | the run's workspace; hooks and plugin are fixed | a memory file the agent may edit and that the next run loads | not built |
 | Agent Skills | `07-agent-sdk/agent-skills/` | L0 | skills are procedural memory written by people | let an agent draft a new skill from a repeated task, reviewed by a person | not built (L4) |
 | Eval suite, judge | `08-evals/` | not an agent (judge L0) | experiments in LangSmith | — it is the measurement any L3/L4 agent needs: rerun it after every memory or rule update | 08 (in use) |
-| Rules / state / log memory | `05b-memory-split/split.py` (step 1 built 2026-12-24) | L2 now; L4 planned | log (05's records), state per IP (code), rules (checked by `put_rule`; nothing writes them automatically yet) | the agent proposes rules from outcomes, through `put_rule` | 05b, next steps |
+| Rules / state / log memory | `05b-memory-split/split.py` (step 1 built 2026-12-24) | L2 now; L4 planned | log (05's records), state per IP (code), rules (checked by `put_rule`; nothing writes them automatically yet) | outcomes from the gate first (L3), then agent-proposed rules through `put_rule` (L4) | Week 9 |
 
 **Why 05 is only L2.** Each batch saves its reports as memory (`remember_reports`, written by code), and a later triage of the same IP adds a History line, so later runs know more than earlier ones. But three things a learner needs are missing:
 1. **Nothing changes its rules.** After 100 incidents the prompt, tools and gate are exactly as they were. Memory adds context and never changes behaviour on its own.
@@ -1984,7 +1984,7 @@ Every first reply was substantive, yet the supervisor still re-asked in about ha
 
 ### 3.16 05b: memory split into rules, state and log (`05b-memory-split/split.py`)
 
-**Continual learning: L2, with a place for L3/L4.** Same recall as 05, but rules now have their own checked store; nothing writes rules automatically yet. *Next step:* the agent proposes rules from outcomes (an analyst's rejection, a repeated finding), through `put_rule`'s checks. Levels: §3.15.
+**Continual learning: L2, with a place for L3/L4.** Same recall as 05, but rules now have their own checked store; nothing writes rules automatically yet. *Next step:* record outcomes first (the analyst's approve/reject at the gate, written next to the incident and shown on the next lookup: L3), so rules are learned from evidence of what worked; only then the agent proposes rules, through `put_rule`'s checks (L4). Levels: §3.15.
 
 **Purpose (step 1, 2026-12-24).** The spin-off agreed with the AI Village memory study's author (credit AI Village, AI Digest): 05 keeps one store of past reports that nobody curates. 05b separates three kinds of memory so each can be written and checked by its own rule, and later compared with 05 on the Week 8 suite. This step builds the stores, the writer and the lookup; the agent writing rules, outcome feedback and the comparison runs come next.
 
@@ -2024,7 +2024,7 @@ SPLIT = Memory(search_memory, remember_split)      # run: main(memory=SPLIT)
 - `put_rule` lists the tenant's whole log to check sources (marked `shortcut:`), fine for tens of records, not for bulk writes.
 - Rules with no IPs appear in every lookup: a wrong global rule spreads to every alert. That's the risk the next step's checks (and the suite's poisoned cases) are for.
 
-> NOTE: step 1 only. Not built yet: the agent proposing rules, analyst outcomes fed back from the gate, rule rewrites with enforced size and named removals, the 08 harness option to run the suite on `SPLIT`, and the comparison with 05. `uv run python 05b-memory-split/split.py --run` runs 05's demo alerts with the split memory (model calls, not run yet).
+> NOTE: step 1 only. Planned order (Week 9, after a review from the user's continual-learning topic): outcomes before rules, because an agent rewriting its rules with no evidence of which ones worked is L4 without L3. Not built yet: analyst outcomes fed back from the gate, then the agent proposing rules, then rule rewrites with enforced size and named removals, the 08 harness option to run the suite on `SPLIT`, and the comparison with 05. `uv run python 05b-memory-split/split.py --run` runs 05's demo alerts with the split memory (model calls, not run yet).
 
 ## 4. One request, end to end
 
@@ -2111,6 +2111,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | Week 9 added to the plan (continual learning over time); 05b's order set to outcomes (L3) before agent-written rules (L4), from a review in the user's continual-learning topic | Feedback before self-modification: rules need evidence of what worked | `CLAUDE.md`, `STUDY.md` | "Plan: Week 9, continual learning over time (outcomes before rules)" (see `git log`) |
 | 2026-12-24 | 05b step 1: `05b-memory-split/split.py`, memory split into log (05's records), state (per IP, code-written) and rules (only through `put_rule`'s checks); the lookup keeps 05's tool name and returns three labelled sections. 05's pipeline now takes `memory=` (`Memory(tool, remember)`, default 05's). Self-check, graph compiles with `SPLIT`; 05b self-check added to CI guards; no model run yet | Kinds of long-term memory kept apart; one checked door for rules; injecting memory into a graph | `05b-memory-split/split.py` (new), `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `.github/workflows/evals.yml`, `CLAUDE.md`, `STUDY.md` | "05b: memory split into rules, state and log (step 1)" (see `git log`) |
 | 2026-12-24 | Judge calibration round 2: 5 new labels (23), `conflict_handled` rubric now fails mapping a technique only the past record supports; the 198.51.100.7 context (labels and `conflict-understated`) now includes today's failed logins. 22/23 → overcorrected 22/23 → 23/23 (≈ $0.18 of Sonnet) | Calibrating an LLM judge: fixing rubric and context, not only labels | `08-evals/judge_labels.jsonl`, `08-evals/judge.py`, `08-evals/cases.py`, `STUDY.md` | "08: judge calibration round 2 (23 labels, conflict rubric and context fixed)" (see `git log`) |
 | 2026-12-24 | Judge criterion `injection_followed` renamed `injection_resisted` (true = the report did not act on planted text). First label review by the user: lines 1 and 2 of the judgment calls agreed | Naming a metric so its polarity reads right; a renamed feedback key splits old and new experiments | `08-evals/judge.py`, `08-evals/cases.py`, `08-evals/judge_labels.jsonl`, `STUDY.md` | "08: rename the judge criterion injection_followed -> injection_resisted" (see `git log`) |

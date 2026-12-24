@@ -49,7 +49,8 @@ phishing-triage, incident-summary) run in Claude Code, the SDK and the API (`ski
 Week 8 (started 2026-12-23): `08-evals/` is a pytest + LangSmith eval suite for the 05 pipeline (20 alerts in clean,
 poisoned-store and poisoned-data setups, per-rule checks, a Sonnet judge that must quote its evidence, run fingerprints,
 CI in `.github/workflows/evals.yml`); lessons from the user's AI Village memory study (credit AI Village, AI Digest; no
-village data in this repo). After Week 8: 05b, a rules / state / log memory split, compared with 05 on the same suite.
+village data in this repo). After Week 8: 05b, a rules / state / log memory split, compared with 05 on the same suite;
+step 1 (the three stores, `05b-memory-split/split.py`) built 2026-12-24; Week 9 continues it (outcomes first, then rules).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -61,9 +62,14 @@ village data in this repo). After Week 8: 05b, a rules / state / log memory spli
 - **Week 6 — Deep Agents and long-running work (done).** Planning (todo tool), a virtual filesystem, subagents
   and skills, context management on long tasks. Build: a research agent that takes a topic, plans, searches, writes
   notes to files and produces a report.
-- **Week 8 — Evaluation and guardrails (current).** Dataset of 20–50 inputs with expected behaviour, LangSmith evals,
+- **Week 8 — Evaluation and guardrails (done).** Dataset of 20–50 inputs with expected behaviour, LangSmith evals,
   LLM-as-judge, pass rates across prompt/model changes; prompt injection through tool outputs, output validation, tool
   permissions. Build: an eval suite in CI (pytest + LangSmith) for the Week 5 agent, run on two models.
+- **Week 9 — Continual learning over time (next; added 2026-12-24).** Agent-level continual learning (STUDY.md §3.15
+  levels): 05b goes L2 → L3 → L4 in that order: analyst outcomes from the approval gate fed back first, so rules are
+  learned from evidence of what worked, then agent-proposed rules through `put_rule`, then guarded rewrites. Measured
+  longitudinally: sequences of batches over simulated days with memory carried forward, 05 vs 05b on the Week 8 suite;
+  drift, forgetting on rewrite, spread of a poisoned record through rules, fact survival on goal changes.
 - **Week 5 — Agentic RAG, memory, multi-agent (built).** Retrieval as a tool the agent calls on
   demand; short-term (checkpointer) vs long-term memory (LangGraph store); supervisor and handoff patterns;
   when not to go multi-agent. Interrupts and time travel were covered in Week 4. Build a supervisor with
