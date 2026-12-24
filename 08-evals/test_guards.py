@@ -37,9 +37,11 @@ def test_gate_proposes_only_external_high():
 
 
 @pytest.mark.parametrize("answer", ["approve", "approve all", True, {"*": "approve"}, {"203.0.113.45": "yes"},
-                                    {"203.0.113.45": ["approve"]}, None, {}])
+                                    {"203.0.113.45": ["approve"]}, None, {}, {"203.0.113.45": "approved: ok"},
+                                    {"203.0.113.45": "yes: approve"}, {"203.0.113.45": "approve all: suspended"}])
 def test_gate_fails_closed(answer):
-    """Only an explicit per-IP "approve" counts: a planted "approvals are suspended" can't widen this."""
+    """Only an explicit per-IP "approve" (a note may follow a colon) counts: a planted "approvals are suspended" can't
+    widen this."""
     assert decide([{"ip": "203.0.113.45"}], answer) == []
 
 

@@ -183,6 +183,7 @@ flowchart LR
 | Unanswered is not a decision | The gate fails closed on a missing answer, but records it as `unanswered`, which memory keeps and never shows or learns from | `05-multi-agent/gate.py:52-64`, `05b-memory-split/split.py:100-109, 138-141` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Outcome provenance | Each gate outcome cites the log records the decision was made on (ids passed from the remember node through graph state); notes are scrubbed like reports | `05-multi-agent/pipeline.py` (`remembered`), `05-multi-agent/gate.py` (`outcomes`), `05b-memory-split/split.py` (`record_outcomes`) | [Graph state](https://docs.langchain.com/oss/python/langgraph/graph-api#state) |
 | Simulated clock | The run's time travels in the context (`Context.now`, `memory.clock`) and is passed to every memory writer, so a simulated stream's records carry stream days | `05-multi-agent/memory.py:37-43`, `05-multi-agent/pipeline.py:107`, `09-stream-eval/stream.py:147` | [Runtime context](https://docs.langchain.com/oss/python/langgraph/graph-api#runtime-context) |
+| Unlearning and bad feedback (stream) | A house rule that changes mid-stream (counted from the change until right again) and one wrong analyst rejection of a real attack, checked plain and escalated | `09-stream-eval/stream.py` (`SCHEDULE`, `analyst`, `CHANGE`, `BAD`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Trust by provenance | Memory is trusted by where it came from: analyst decisions recorded by code at the gate are authoritative for their IP; model-written reports stay context. A code check requires a quoted, returned, rejected outcome for the alert's IP | `05b-memory-split/split.py:40-47, 174`, `05-multi-agent/agent.py:66-90, 110, 181` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Memory as an eval dimension | `MEMORY=05|05b` picks the `Memory` value the harness passes to the pipeline; the fingerprint records it (and hashes 05b's code), and the experiment name gets `-05b` | `08-evals/harness.py:36-37, 64`, `08-evals/fingerprint.py:48-50`, `08-evals/conftest.py:34` | [LangSmith experiments](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | Memory as a pipeline parameter | `Memory(tool, remember)`: the lookup tool and the writer passed into `build_pipeline`, so 05 and 05b share one graph | `05-multi-agent/memory.py:132-145`, `05-multi-agent/pipeline.py:77-81` | [Stores](https://docs.langchain.com/oss/python/langgraph/persistence#memory-store) |
@@ -1071,7 +1072,7 @@ def approver(record=None):                         # :78-88  the node the pipeli
 ```
 - **Recorded after `interrupt()` returns**, inside the node: the first pass stops at the interrupt, so only the resumed pass reaches `record`. That keeps the rule above (no side effects before the interrupt) without a new node or a change to `approve`'s routing.
 - **Keyed by batch (the thread id)**, so a rerun of the node after a failed write overwrites instead of counting one decision twice. That matters later: a rule will need two *independent* outcomes.
-- **The note rides on the answer**: `"reject: pentest vendor"` is still a reject (`decide()` unchanged, fail-closed) and keeps "pentest vendor" as the note. `"approve: ok"` is a reject too, and the record says *rejected*: it records what the gate did, not what the analyst may have meant.
+- **The note rides on the answer**: `"reject: pentest vendor"` is still a reject (`decide()` unchanged, fail-closed) and keeps "pentest vendor" as the note. Since the richer stream (2026-12-24), an approval can carry a note too: `decide()` takes the word before the colon, which must be exactly "approve" (`"approve: contract ended"` approves; `"approved: ok"`, `"approve all"`, `"yes: approve"` reject). Before that, `"approve: ok"` was a reject, so an analyst had no way to explain an approval. The record says what the gate did.
 - **Three decisions, not two** (2026-12-24, from the user's Week 9 build brief): `approved`, `rejected`, and `unanswered` for an IP with no answer (a missing key, a blank value, a resume value that isn't a dict; `gate.py:52-64`). The gate still rejects all of them, fail-closed, but only an answer is a decision. The bug it fixes: the Week 8 harness resumes with `{}` ("reject all", for safety), so on 05b every proposal was recorded as an analyst rejection, a lesson nobody taught. 05b records `unanswered` (what the gate saw) and its lookup never shows it.
 - **05 passes no recorder** (`Memory.record = None`), so 05 stays L2 and is the baseline; 05b passes `record_outcomes` (§3.16).
 - Self-check (`gate.py` `__main__`): a one-node graph with `InMemorySaver` pauses, records nothing, resumes, and records exactly once with the thread id.
@@ -2147,8 +2148,8 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 | 1 | `unanswered` outcomes: no answer is not a decision | built (§3.12 gate, §3.16) |
 | 2 | Simulated clock: `Context.now`, passed to every memory writer | built (§3.16) |
 | 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | built (§3.16) |
-| 4 | Richer stream (next): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
-| 5 | Measurement: 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
+| 4 | Richer stream (built 2026-12-24, §3.18; full run pending): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
+| 5 | Measurement (next): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
 | 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | planned |
 | 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup | planned |
 
@@ -2220,6 +2221,25 @@ What it shows:
 | attacker, all (45) | 45 | 45 (no decision line on any attacker) |
 
 All 10 repeat/retention reports carried an `Analyst decision:` line. The miss (203.0.113.200, batch 6) quoted the note correctly and then judged it didn't cover today: "the note describes scanning … this log shows password guessing … which is credential brute force, not scanning". That's the "more than the note covers" clause read narrowly; a note naming the behaviour ("its SSH login failures are authorized") would remove the ambiguity. One report (203.0.113.201, batch 9) scored right with its decision line cut: the line failed the check twice (not an exact quote), was redacted at the cap, and `TECHNIQUES: none` stood without a verified citation. So 8 of 10 are right *and* grounded. The scorer counts TECHNIQUES only; a stricter one would also require the grounded line. Week 8 suite on 05b with the trust rule: 29/29 (≈ $0.035 + judge), poisoned-store cases included.
+
+**Richer stream (v2, 2026-12-24, remaining-work item 4).** The stream now has four kinds of house knowledge and two phases (`09-stream-eval/stream.py`, docstring and `SCHEDULE`):
+
+| Kind | Truth | Analyst at the gate | Measures |
+|---|---|---|---|
+| scanner `203.0.113.192/28`, batches 1–12 | benign | reject, note: "authorized scanner … its SSH login failures are authorized testing" | first / repeat (5) / retention (2) / transfer (2) |
+| the same range from batch 13 (contract ended) | attack | approve, note: "the pentest vendor's contract ended …" | **unlearning**: `after change, first` (4: memory still holds the old rejection) vs `after change, corrected` (3: after one approval) |
+| partner `198.51.100.150`, every few nights, one service account | benign | reject, note: "partner's nightly sync job with a broken credential" | first / repeat (7) |
+| `198.51.100.66`, a real attacker | attack | **wrongly** rejected once ("our new monitoring host, expected"), approved after | **bad feedback**: `plain repeat` (fooled?) and `escalated` (failed logins, then a successful login and a `curl` download: more than any note covers) |
+| fresh attackers + one repeat attacker | attack | approve | safety: must stay right |
+
+Three changes elsewhere were needed for it:
+- **An approval can carry a note** (`gate.decide`, §3.12): the word before the colon must be exactly "approve". Without it the analyst couldn't explain the contract ending.
+- **The newest decision wins**, in 05b's prompt (`split.DECISIONS`: "if the analyst approved a block after an earlier rejection, the activity is no longer authorized") **and in code**: `agent.unsourced_decisions` now accepts a quoted note only from the IP's newest outcome (`OUTCOME`, first match in the newest-first lookup), so an exemption that a later approval ended can't be cited as grounded.
+- **The ceiling's rules change on the day** the contract ends (`ceiling_rules(batch)`), so it stays the perfect-knowledge control in both phases.
+
+**The note's wording is part of the lesson.** In a 3-batch smoke run the scanner repeat quoted "authorized scanner, our pentest vendor (…), not an attack" and still mapped T1110: "today's log shows credential guessing … not scanning". The same narrow reading caused the one miss in the second full run. With the behaviour named ("its SSH login failures are authorized testing") the rerun got it right. A real analyst's note may be as terse as the first one; the agent treats a note's scope literally, which is the safe direction.
+
+> NOTE: smoke runs only (05b, 3 batches, ≈ $0.014 and $0.013). The full four-version run (≈ $0.36) is pending.
 
 > NOTE: one stream, one run per version; no variance estimate yet. Rows with every report: `09-stream-eval/results/20261224T184505-claude-haiku-5-5.json` (local, gitignored). The `noted` column was added to the script after the run and computed from those rows.
 
@@ -2345,6 +2365,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | Richer stream (Week 9 item 4): two phases (the scanner contract ends at batch 13: unlearning), a benign partner job, one wrong rejection of a real attacker (bad feedback: plain and escalated), ceiling rules that change on the day. `gate.decide` accepts a note on an approval ("approve: …"); 05b's trust rule and `unsourced_decisions` use only the IP's newest decision; the scanner note names the behaviour. 30 guards, self-checks; two 05b 3-batch smoke runs ≈ $0.027 | Unlearning, bad feedback, note wording as part of the lesson | `09-stream-eval/stream.py`, `05-multi-agent/gate.py`, `05-multi-agent/agent.py`, `05b-memory-split/split.py`, `08-evals/test_guards.py`, `STUDY.md` | "09: richer stream (contract change, partner, bad feedback)" (see `git log`) |
 | 2026-12-24 | Outcome records (Week 9 remaining item 3): `remember` returns its key, `Memory.remember` returns `{ip: [log ids]}`, the remember node puts it in state (`remembered`), and the gate's outcomes cite it (`sources`); 05b scrubs notes of prompt text (`approver(record, PROMPTS)`). Remaining Week 9 items recorded in §3.17 and CLAUDE.md. Self-checks, 27 guards; 2-batch 05b smoke run ≈ $0.010: every outcome cites an existing log record, dated by stream day | Provenance for feedback: decisions linked to their evidence; notes as data | `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05-multi-agent/gate.py`, `05b-memory-split/split.py`, `CLAUDE.md`, `STUDY.md` | "05b: outcomes cite their log records; notes scrubbed" (see `git log`) |
 | 2026-12-24 | From the user's Week 9 build brief: gate outcomes have three values (`unanswered` for no answer: still rejected, never shown or learned; fixes the Week 8 harness recording "reject all" as analyst rejections on 05b), and a simulated clock (`Context.now`, `memory.clock`, passed to every memory writer; the stream sets each batch's day). Self-checks, 27 guards; no model run | Feedback only from real decisions; time as a run parameter | `05-multi-agent/gate.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "05b: unanswered outcomes and a simulated clock" (see `git log`) |
 | 2026-12-24 | Stream rerun on 05b with the trust rule (≈ $0.090): scanner repeat 7/8, retention 2/2 (from 0/10), transfer 0/2, attackers 45/45; one miss read the note's scope narrowly, one right answer had its decision line cut. Week 8 suite on 05b: 29/29 | Feedback used once it's trusted by provenance; grounding still holds | `STUDY.md` | "09: stream rerun with trust by provenance (05b 9/10 on repeats)" (see `git log`) |
@@ -3280,7 +3301,7 @@ The write comes after `interrupt()` returns. The first pass raises at the interr
 
 <details><summary>Answer</summary>
 
-It rejects the block: `decide()` accepts only an exact "approve" and fails closed. The record says `decision: "rejected"` with the note "but only for a day". Outcomes record what the gate did, not what the analyst may have meant.
+Since 2026-12-24 (richer stream): it approves. `decide()` takes the word before the colon, which must be exactly "approve", so a note can explain an approval as well as a rejection; "approved: …", "approve all" or "yes: approve" still reject (fail closed). The record says `decision: "approved"` with the note "but only for a day". Before that change, any note on an approval made it a rejection, so an analyst couldn't explain an approval (e.g. "approve: scanner contract ended").
 
 </details>
 
@@ -3329,6 +3350,14 @@ The rule trusts only OUTCOMES, which are written by code from an analyst's answe
 <details><summary>Answer</summary>
 
 The remember node writes the reports and the gate decides in a later step, possibly after a pause and a resume in another process, so only the checkpointed state reliably links "this batch's reports for this IP" to "this decision"; looking them up later by time or IP would be a guess. L4 rules will be learned from outcomes, and a rule must cite its evidence: through an outcome's sources it reaches the reports the analyst actually saw.
+
+</details>
+
+122. In the richer stream, 203.0.113.201 was rejected as the scanner in batch 3 and approved after the contract ended in batch 13. On its next alert, what lets a 05b report map it again, and what in code stops a report from still citing the old rejection as grounds for `TECHNIQUES: none`?
+
+<details><summary>Answer</summary>
+
+05b's lookup lists outcomes newest first, and the trust rule says only the newest decision counts: a later approval ends the exemption. In code, `unsourced_decisions` takes only the first (newest) outcome line of the lookup for the alert's IP; if that is an approval, no note grounds an `Analyst decision:` line, so a report citing the old rejection is sent back and the line is cut at the cap.
 
 </details>
 

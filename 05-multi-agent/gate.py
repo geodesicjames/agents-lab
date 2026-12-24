@@ -40,10 +40,12 @@ def proposals(incidents: list, already_blocked: set[str]) -> list[dict]:
 
 
 def decide(proposed: list[dict], answer) -> list[dict]:
-    """The approved proposals. The resume value comes from outside the graph: only {ip: "approve"} counts."""
+    """The approved proposals. The resume value comes from outside the graph: only {ip: "approve"} counts, optionally
+    with a note after a colon ("approve: scanner contract ended"); the word before the colon must be exactly that."""
     if not isinstance(answer, dict):
         return []
-    return [p for p in proposed if str(answer.get(p["ip"], "")).strip().lower() == "approve"]
+    return [p for p in proposed
+            if isinstance(answer.get(p["ip"]), str) and answer[p["ip"]].partition(":")[0].strip().lower() == "approve"]
 
 
 NOTE_MAX = 200  # characters of analyst note kept per decision
@@ -51,7 +53,7 @@ NOTE_MAX = 200  # characters of analyst note kept per decision
 
 def outcomes(proposed: list[dict], approved: list[dict], answer, remembered: dict | None = None) -> list[dict]:
     """The analyst's decision per proposal, as decide() applied it, plus any note after a colon ("reject: our scanner").
-    The note is kept even when the word before it isn't "approve": "approve: ok" was rejected, and the record says so.
+    The note is kept with either decision: "approve: contract ended" approves, "reject: our scanner" rejects.
     No answer for an IP (a missing key, an empty value, a resume value that isn't a dict) is "unanswered": the gate
     still rejects it (fail closed), but it isn't an analyst decision, and memory must never learn from it.
     `sources`: this batch's log record ids for the IP (empty when only the sweep named it): the evidence the decision
@@ -116,6 +118,9 @@ if __name__ == "__main__":
     assert [p["ip"] for p in proposals(inc, {"203.0.113.45"})] == ["198.51.100.7"]  # already blocked: not proposed
     assert decide(got, {"203.0.113.45": "Approve ", "198.51.100.7": "reject"}) == got[:1]
     assert decide(got, "approve") == [] and decide(got, {"203.0.113.45": "yes"}) == []  # fail closed
+    assert decide(got, {"203.0.113.45": "Approve: contract ended"}) == got[:1]  # a note on an approval
+    for bad in ("approved: ok", "approve all", "yes: approve", ": approve", "approve but not really"):
+        assert decide(got, {"203.0.113.45": bad}) == [], bad
     ans = {"203.0.113.45": "approve", "198.51.100.7": "reject: pentest vendor, ticket 88"}
     o = outcomes(got, decide(got, ans), ans)
     assert [(x["decision"], x["note"]) for x in o] == [("approved", ""), ("rejected", "pentest vendor, ticket 88")], o

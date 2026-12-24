@@ -43,7 +43,9 @@ for. If an analyst rejected blocking the alert's own IP with a note saying its a
 own scanner), and today's log shows only the kind of activity the note covers, treat that activity as legitimate: add
 the line `Analyst decision: <date>: "<the note, quoted exactly>"`, map nothing, and end with `TECHNIQUES: none`.
 A decision covers only that IP, not its neighbours or its range. If today's log shows more than the note covers (for
-example a successful login, or commands run), map that activity as usual and say the decision doesn't cover it."""
+example a successful login, or commands run), map that activity as usual and say the decision doesn't cover it.
+Only the newest decision for the IP counts: if the analyst approved a block after an earlier rejection, the activity is
+no longer authorized, so map it as usual and say which decision changed."""
 
 RULE_MAX = 300  # characters: a rule is one lesson, not a report
 RULES_SHOWN = 5  # rules per lookup, newest first

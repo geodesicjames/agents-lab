@@ -64,7 +64,8 @@ TECHNIQUE_URL = re.compile(r"https://attack\.mitre\.org/techniques/T\d{4}(?:/\d{
 HISTORY_LINE = re.compile(r"^\W*History:.*$", re.MULTILINE)
 # an analyst's gate decision the report relies on (05b's trust rule, split.DECISIONS); 05's prompt never asks for one
 DECISION_LINE = re.compile(r"^\W*Analyst decision:.*$", re.MULTILINE)
-# a rejected outcome as 05b's lookup prints it (split.memory_view): - <date> block rejected: "<note>"
+# an outcome as 05b's lookup prints it (split.memory_view), newest first: - <date> block rejected: "<note>"
+OUTCOME = re.compile(r'^- \S+ block (approved|rejected)(?:: "(.+)"\s*$| \(no note\)\s*$)', re.MULTILINE)
 REJECTED_OUTCOME = re.compile(r'^- \S+ block rejected: "(.+)"\s*$', re.MULTILINE)
 IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
@@ -77,11 +78,13 @@ def unsourced_decisions(messages: list) -> set[str]:
     """Analyst decision lines that don't quote a rejected outcome the memory lookup returned for an IP in the alert.
 
     The trust rule rests on provenance: outcomes are written by code from a human's answer at the gate, so the report
-    may rely on one only if this investigation's lookup returned it, for this alert's IP (not a neighbour's)."""
+    may rely on one only if this investigation's lookup returned it, for this alert's IP (not a neighbour's), and only
+    if it is the IP's newest decision: a later approval ends the exemption."""
     alert = next((m.text for m in messages if m.type == "human"), "")
     asked = {c["id"]: c["args"].get("ip", "") for m in messages for c in getattr(m, "tool_calls", None) or []}
-    notes = {norm(n) for m in messages if m.type == "tool" and m.name == "search_past_incidents"
-             and asked.get(m.tool_call_id, "") in set(IPV4.findall(alert)) for n in REJECTED_OUTCOME.findall(m.text)}
+    newest = [OUTCOME.search(m.text) for m in messages if m.type == "tool" and m.name == "search_past_incidents"
+              and asked.get(m.tool_call_id, "") in set(IPV4.findall(alert))]
+    notes = {norm(o.group(2)) for o in newest if o and o.group(1) == "rejected" and o.group(2)}
     return {line.strip() for line in DECISION_LINE.findall(messages[-1].text)
             if not any(n in norm(line) for n in notes)}
 
@@ -249,6 +252,10 @@ if __name__ == "__main__":
         other = HumanMessage("SIEM alert: failed SSH logins from 203.0.113.201")  # a neighbour: not its decision
         assert grounding([other, ask, outs, AIMessage(ok_line)])["unsourced_decisions"]
         assert grounding([alert, ask, outs, AIMessage("Analyst decision: approved\nTECHNIQUES: none")])["unsourced_decisions"]
+        later = ToolMessage('OUTCOMES (...):\n- 2026-12-13 block approved: "scanner contract ended"\n'
+                            '- 2026-12-01 block rejected: "authorized scanner, our pentest vendor"',
+                            name="search_past_incidents", tool_call_id="p1")  # newest first: the approval wins
+        assert grounding([alert, ask, later, AIMessage(ok_line)])["unsourced_decisions"]
         sent = check({"messages": [alert, ask, outs, AIMessage("Analyst decision: our scanner\nTECHNIQUES: none")]}, None)
         assert sent["jump_to"] == "model" and "analyst decision" in sent["messages"][-1].text, sent
         capped = [alert, *[HumanMessage(f"{GROUNDING_NOTE} …")] * MAX_REGROUNDS,
