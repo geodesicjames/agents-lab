@@ -75,7 +75,14 @@ step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at 
   a promotion gate for rules (candidate → ≥2 independent outcomes → Week 8 suite passes → user approves; versioned,
   rollback); a ~60-alert stream with house rules (learning, transfer, retention, unlearning, bad feedback) on no memory,
   L2, L3, L4 and an all-rules ceiling, shuffled streams, one-store ablations. The Week 8 suite stays the safety check.
-- **Week 10 — Ship it (moved from Week 9, 2026-12-24).** Containerize the project.
+- **Week 10 — Kill and resume (added 2026-12-24, from the user's long-horizon agents topic).** Does a long run survive
+  being interrupted? On 06's `large.log` task (six attackers, baseline 4/4, ≈ $0.05–0.07): kill (`os._exit` in a
+  subprocess) after the first researcher's notes and midway through a researcher; recover with files as they are, files
+  + a code-written progress file mirroring the todo list, or a Postgres checkpoint. Measure attackers found, research
+  repeated, cost, false completion (a confident report missing planned work). "Start over" = cost before the kill + a
+  normal run. 4 runs per cell, 24 runs ≈ $1.5–2 on Haiku. Opt-in parameters in `research.py` (no 06b); experiment in
+  `10-kill-resume/`. Also 05's approvals with a Postgres checkpointer (resume a paused batch in a new process).
+- **Week 11 — Ship it (moved from Week 9, then Week 10, 2026-12-24).** Containerize the project.
 - **Week 5 — Agentic RAG, memory, multi-agent (built).** Retrieval as a tool the agent calls on
   demand; short-term (checkpointer) vs long-term memory (LangGraph store); supervisor and handoff patterns;
   when not to go multi-agent. Interrupts and time travel were covered in Week 4. Build a supervisor with
