@@ -49,19 +49,22 @@ def decide(proposed: list[dict], answer) -> list[dict]:
 NOTE_MAX = 200  # characters of analyst note kept per decision
 
 
-def outcomes(proposed: list[dict], approved: list[dict], answer) -> list[dict]:
+def outcomes(proposed: list[dict], approved: list[dict], answer, remembered: dict | None = None) -> list[dict]:
     """The analyst's decision per proposal, as decide() applied it, plus any note after a colon ("reject: our scanner").
     The note is kept even when the word before it isn't "approve": "approve: ok" was rejected, and the record says so.
     No answer for an IP (a missing key, an empty value, a resume value that isn't a dict) is "unanswered": the gate
-    still rejects it (fail closed), but it isn't an analyst decision, and memory must never learn from it."""
-    answer = answer if isinstance(answer, dict) else {}
+    still rejects it (fail closed), but it isn't an analyst decision, and memory must never learn from it.
+    `sources`: this batch's log record ids for the IP (empty when only the sweep named it): the evidence the decision
+    was made on, so a later rule can cite the outcome and, through it, the reports."""
+    answer, remembered = (answer if isinstance(answer, dict) else {}), remembered or {}
 
     def decision(p):
         if p in approved:
             return "approved"
         return "rejected" if str(answer.get(p["ip"], "")).strip() else "unanswered"
     return [{"ip": p["ip"], "host": p["host"], "reason": p["reason"], "decision": decision(p),
-             "note": str(answer.get(p["ip"], "")).partition(":")[2].strip()[:NOTE_MAX]} for p in proposed]
+             "note": str(answer.get(p["ip"], "")).partition(":")[2].strip()[:NOTE_MAX],
+             "sources": sorted(remembered.get(p["ip"], []))} for p in proposed]
 
 
 def blocklist_of(runtime: Runtime[Context]) -> Path:
@@ -76,20 +79,20 @@ def approve(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "_
     answer = interrupt({"question": "Block these IPs? Answer per IP: approve or reject.", "proposals": proposed})
     approved = decide(proposed, answer)
     rejected = [p["ip"] for p in proposed if p not in approved]
-    update = {"proposed_blocks": proposed, "approved_blocks": approved, "outcomes": outcomes(proposed, approved, answer),
+    update = {"proposed_blocks": proposed, "approved_blocks": approved, "outcomes": outcomes(proposed, approved, answer, state.get("remembered")),
               "actions": [f"Rejected blocking {ip}" for ip in rejected]}
     return Command(goto="act" if approved else END, update=update)
 
 
-def approver(record=None):
-    """The approve node, plus record(store, tenant, outcomes, batch, now) for the analyst's decisions (L3 feedback).
+def approver(record=None, prompts: list[str] = ()):
+    """The approve node, plus record(store, tenant, outcomes, batch, now, prompts) for the analyst's decisions (L3).
     It runs after interrupt() returns, so once per decision; the batch id (thread) keys the records, so a rerun of
     this node after a failed write overwrites instead of counting a decision twice."""
     async def approve_node(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "__end__"]]:
         cmd = approve(state, runtime)
         if record and cmd.update.get("outcomes") and runtime.store is not None:
             await record(runtime.store, tenant_of(runtime), cmd.update["outcomes"],
-                         get_config()["configurable"].get("thread_id", "no-thread"), clock(runtime))
+                         get_config()["configurable"].get("thread_id", "no-thread"), clock(runtime), list(prompts))
         return cmd
     return approve_node
 
@@ -116,6 +119,8 @@ if __name__ == "__main__":
     ans = {"203.0.113.45": "approve", "198.51.100.7": "reject: pentest vendor, ticket 88"}
     o = outcomes(got, decide(got, ans), ans)
     assert [(x["decision"], x["note"]) for x in o] == [("approved", ""), ("rejected", "pentest vendor, ticket 88")], o
+    o = outcomes(got, [], ans, {"203.0.113.45": ["k2", "k1"]})
+    assert [x["sources"] for x in o] == [["k1", "k2"], []], o  # 198.51.100.7: no report this batch, nothing to cite
     assert [x["decision"] for x in outcomes(got, [], "approve")] == ["unanswered"] * 2  # not a dict: no answers
     assert [x["decision"] for x in outcomes(got, [], {"203.0.113.45": " ", "198.51.100.7": "no"})] == \
         ["unanswered", "rejected"]  # blank is no answer; anything else not "approve" is a rejection
@@ -131,27 +136,29 @@ if __name__ == "__main__":
 
     calls = []
 
-    async def record(store, tenant, outs, batch, now):
-        calls.append((tenant, [x["decision"] for x in outs], batch, now))
+    async def record(store, tenant, outs, batch, now, prompts):
+        calls.append((tenant, [x["decision"] for x in outs], batch, now, [x["sources"] for x in outs], prompts))
 
     class S(TypedDict, total=False):
         incidents: list
         proposed_blocks: list
         approved_blocks: list
         outcomes: list
+        remembered: dict
         actions: list
 
     async def graph_check():
         g = StateGraph(S, context_schema=Context)
-        g.add_node("approve", approver(record))
+        g.add_node("approve", approver(record, ["a prompt"]))
         g.add_node("act", lambda s: {})
         g.add_edge(START, "approve")
         graph = g.compile(checkpointer=InMemorySaver(), store=InMemoryStore())
         cfg = {"configurable": {"thread_id": "b1"}}
         ctx = Context(tenant="t1", blocklist=tempfile.mktemp(), now="2026-12-05T12:00:00+00:00")
-        await graph.ainvoke({"incidents": inc}, cfg, context=ctx)
+        await graph.ainvoke({"incidents": inc, "remembered": {"198.51.100.7": ["r1"]}}, cfg, context=ctx)
         assert calls == [], calls  # paused at the interrupt: nothing recorded yet
         await graph.ainvoke(Command(resume=ans), cfg, context=ctx)
-        assert calls == [("t1", ["approved", "rejected"], "b1", "2026-12-05T12:00:00+00:00")], calls
+        assert calls == [("t1", ["approved", "rejected"], "b1", "2026-12-05T12:00:00+00:00", [[], ["r1"]],
+                          ["a prompt"])], calls
     asyncio.run(graph_check())
     print("ok")

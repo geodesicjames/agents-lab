@@ -71,6 +71,7 @@ class BatchState(TypedDict):
     reports: list[str]  # final reports, in alert order
     proposed_blocks: list[dict]  # approval gate: {ip, host, reason} per proposed block
     approved_blocks: list[dict]
+    remembered: dict[str, list[str]]  # this batch's log record ids per IP (remember node); outcomes cite them
     outcomes: list[dict]  # the analyst's decision per proposal (gate.outcomes); memory.record keeps them
     actions: Annotated[list[str], operator.add]  # what the gate did: rejections from approve, blocks from act
 
@@ -103,10 +104,10 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
     async def remember_reports(state: BatchState, runtime: Runtime[Context]) -> dict:
         # code saves every report, not the agent: memory can't depend on the model remembering to call a tool.
         # The triage report only: the "Other activity" appendix would add the db01 compromise to every alert's record
-        if runtime.store is not None:
-            await memory.remember(runtime.store, tenant_of(runtime), state["triaged"], state["incidents"], PROMPTS,
-                                  clock(runtime))
-        return {}
+        if runtime.store is None:
+            return {}
+        return {"remembered": await memory.remember(runtime.store, tenant_of(runtime), state["triaged"],
+                                                    state["incidents"], PROMPTS, clock(runtime))}
 
     builder = StateGraph(BatchState, context_schema=Context)
     # one branch failing (e.g. a rate limit) would fail the whole batch, so model-calling nodes retry first
@@ -114,7 +115,7 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
     builder.add_node("sweep", sweep, retry_policy=RetryPolicy(max_attempts=3))
     builder.add_node("merge", merge)
     builder.add_node("remember", remember_reports)
-    builder.add_node("approve", approver(memory.record))  # returns Command(goto="act" | END): no outgoing edge needed
+    builder.add_node("approve", approver(memory.record, PROMPTS))  # returns Command(goto="act" | END): no outgoing edge needed
     builder.add_node("act", act)
     builder.add_conditional_edges(START, fan_out, ["triage", "sweep"])
     # every triage branch and the sweep run in the same superstep, so merge runs once, after all of them

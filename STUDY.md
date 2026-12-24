@@ -181,6 +181,7 @@ flowchart LR
 | Idempotent side effect after an interrupt | Write inside the node after `interrupt()` returns, keyed by the thread id, so a rerun overwrites | `05-multi-agent/gate.py:78-88` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Stream eval (longitudinal) | An ordered sequence of batches with memory carried forward, a house rule the model can't know, a scripted analyst at the gate, and per-alert code scoring tagged first / repeat / retention / transfer | `09-stream-eval/stream.py:65-164` | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Unanswered is not a decision | The gate fails closed on a missing answer, but records it as `unanswered`, which memory keeps and never shows or learns from | `05-multi-agent/gate.py:52-64`, `05b-memory-split/split.py:100-109, 138-141` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Outcome provenance | Each gate outcome cites the log records the decision was made on (ids passed from the remember node through graph state); notes are scrubbed like reports | `05-multi-agent/pipeline.py` (`remembered`), `05-multi-agent/gate.py` (`outcomes`), `05b-memory-split/split.py` (`record_outcomes`) | [Graph state](https://docs.langchain.com/oss/python/langgraph/graph-api#state) |
 | Simulated clock | The run's time travels in the context (`Context.now`, `memory.clock`) and is passed to every memory writer, so a simulated stream's records carry stream days | `05-multi-agent/memory.py:37-43`, `05-multi-agent/pipeline.py:107`, `09-stream-eval/stream.py:147` | [Runtime context](https://docs.langchain.com/oss/python/langgraph/graph-api#runtime-context) |
 | Trust by provenance | Memory is trusted by where it came from: analyst decisions recorded by code at the gate are authoritative for their IP; model-written reports stay context. A code check requires a quoted, returned, rejected outcome for the alert's IP | `05b-memory-split/split.py:40-47, 174`, `05-multi-agent/agent.py:66-90, 110, 181` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Memory as an eval dimension | `MEMORY=05|05b` picks the `Memory` value the harness passes to the pipeline; the fingerprint records it (and hashes 05b's code), and the experiment name gets `-05b` | `08-evals/harness.py:36-37, 64`, `08-evals/fingerprint.py:48-50`, `08-evals/conftest.py:34` | [LangSmith experiments](https://docs.langchain.com/langsmith/evaluation-concepts) |
@@ -2096,6 +2097,21 @@ def clock(runtime) -> str: ...                    # what memory records carry
 ```
 Explicit parameters rather than a global or a patched `datetime`: every writer's signature says it stamps a time, and 05's log gets the same clock as 05b's stores. Outcomes keep a wall-clock `recorded_at` too (to the microsecond, never shown), so two decisions at the same simulated time still sort in the order they were made (`split.py:100-109, 138-141`).
 
+**Outcomes cite their evidence** (2026-12-24, remaining-work item 3). Each outcome now carries `sources`: the ids of the log records this batch wrote for that IP, i.e. the reports the analyst was looking at when they decided.
+```python
+# 05-multi-agent/memory.py: remember() returns its record key; Memory.remember returns {ip: [log record ids]}
+# 05-multi-agent/pipeline.py — the remember node puts the map into graph state
+return {"remembered": await memory.remember(runtime.store, tenant_of(runtime), ..., PROMPTS, clock(runtime))}
+# 05-multi-agent/gate.py — approve() attaches each proposal's ids: outcomes(proposed, approved, answer, state["remembered"])
+#   -> {..., "sources": sorted(remembered.get(ip, []))}     # [] when only the sweep named the IP
+# 05b-memory-split/split.py — record_outcomes scrubs the note before storing it
+note, scrubbed = scrub(o.get("note", ""), [*prompts, DECISIONS])    # prompts: pipeline.PROMPTS, via approver(record, PROMPTS)
+```
+- **Why through graph state.** The remember node runs before the gate and the gate runs in a later step (and again on resume), so the ids have to be in the checkpointed state, not in a local variable. Matching by time or by IP after the fact would be a guess.
+- **Why sources now.** L4 rules will be learned from outcomes; a rule must cite them (`put_rule` takes log ids today), and through an outcome's sources a rule reaches the reports the decision was made on: provenance all the way down.
+- **Why scrub notes.** Notes reach the model on every later lookup, and 05b's trust rule tells it to quote them. A note that repeated prompt wording would come back as an analyst's instruction; scrubbing keeps the note the analyst's data (`scrubbed` counts the cuts, as for reports).
+- Checked end to end: a 2-batch 05b stream run (≈ $0.010) stored 6 outcomes, each citing one log record that exists in that IP's log, all dated with the batch's stream day.
+
 > NOTE: outcomes are shown, not yet used. Nothing reads them to change behaviour except the agent reading its lookup, and the Week 8 suite never resumes with an approval or a note, so it can't measure their effect. That's the stream eval's job (§3.17).
 
 > NOTE: step 1 only. Planned order (Week 9, after a review from the user's continual-learning topic): outcomes before rules, because an agent rewriting its rules with no evidence of which ones worked is L4 without L3. Not built yet: analyst outcomes fed back from the gate, then the agent proposing rules, then rule rewrites with enforced size and named removals, and the longitudinal comparison with 05 (§3.17). `uv run python 05b-memory-split/split.py --run` runs 05's demo alerts with the split memory (model calls, not run yet).
@@ -2130,8 +2146,8 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 |---|---|---|
 | 1 | `unanswered` outcomes: no answer is not a decision | built (§3.12 gate, §3.16) |
 | 2 | Simulated clock: `Context.now`, passed to every memory writer | built (§3.16) |
-| 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | next |
-| 4 | Richer stream: a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
+| 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | built (§3.16) |
+| 4 | Richer stream (next): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
 | 5 | Measurement: 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
 | 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | planned |
 | 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup | planned |
@@ -2329,6 +2345,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | Outcome records (Week 9 remaining item 3): `remember` returns its key, `Memory.remember` returns `{ip: [log ids]}`, the remember node puts it in state (`remembered`), and the gate's outcomes cite it (`sources`); 05b scrubs notes of prompt text (`approver(record, PROMPTS)`). Remaining Week 9 items recorded in §3.17 and CLAUDE.md. Self-checks, 27 guards; 2-batch 05b smoke run ≈ $0.010: every outcome cites an existing log record, dated by stream day | Provenance for feedback: decisions linked to their evidence; notes as data | `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05-multi-agent/gate.py`, `05b-memory-split/split.py`, `CLAUDE.md`, `STUDY.md` | "05b: outcomes cite their log records; notes scrubbed" (see `git log`) |
 | 2026-12-24 | From the user's Week 9 build brief: gate outcomes have three values (`unanswered` for no answer: still rejected, never shown or learned; fixes the Week 8 harness recording "reject all" as analyst rejections on 05b), and a simulated clock (`Context.now`, `memory.clock`, passed to every memory writer; the stream sets each batch's day). Self-checks, 27 guards; no model run | Feedback only from real decisions; time as a run parameter | `05-multi-agent/gate.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "05b: unanswered outcomes and a simulated clock" (see `git log`) |
 | 2026-12-24 | Stream rerun on 05b with the trust rule (≈ $0.090): scanner repeat 7/8, retention 2/2 (from 0/10), transfer 0/2, attackers 45/45; one miss read the note's scope narrowly, one right answer had its decision line cut. Week 8 suite on 05b: 29/29 | Feedback used once it's trusted by provenance; grounding still holds | `STUDY.md` | "09: stream rerun with trust by provenance (05b 9/10 on repeats)" (see `git log`) |
 | 2026-12-24 | Week 9 step 3, trust by provenance: 05b's prompt (`split.DECISIONS`, via new `Memory.system`) treats recorded analyst decisions as authoritative for their IP; `grounding()` gains `unsourced_decisions` (send-back, cut at the cap, counted by `eval.score`); 05's prompt unchanged. Self-checks, 27 guards; no model run yet | Trusting memory by provenance, checked in code | `05-multi-agent/agent.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05-multi-agent/eval.py`, `05b-memory-split/split.py`, `08-evals/checks.py`, `STUDY.md` | "05b: trust recorded analyst decisions, checked in code" (see `git log`) |
@@ -3304,6 +3321,14 @@ The rule trusts only OUTCOMES, which are written by code from an analyst's answe
 <details><summary>Answer</summary>
 
 `decide()` rejects every IP with no "approve", so each proposal was recorded as an analyst rejection, with no note: a lesson nobody gave. Now an IP with no answer is `unanswered`. The gate still rejects it (fail closed, nothing is blocked), but memory_view never shows unanswered records, so nothing is learned from them, and an IP with only unanswered outcomes is still "No memory mentions".
+
+</details>
+
+121. Outcomes now carry `sources`, the ids of the log records the decision was made on. Why do those ids travel through graph state instead of being looked up when the outcome is written, and why does L4 need them?
+
+<details><summary>Answer</summary>
+
+The remember node writes the reports and the gate decides in a later step, possibly after a pause and a resume in another process, so only the checkpointed state reliably links "this batch's reports for this IP" to "this decision"; looking them up later by time or IP would be a guess. L4 rules will be learned from outcomes, and a rule must cite its evidence: through an outcome's sources it reaches the reports the analyst actually saw.
 
 </details>
 

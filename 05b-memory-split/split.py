@@ -79,13 +79,17 @@ async def update_state(store: BaseStore, tenant: str, ip: str, **fields) -> None
 
 
 async def remember_split(store: BaseStore, tenant: str, triaged: list[dict], incidents: list, prompts: list[str],
-                         now: str) -> None:
+                         now: str) -> dict[str, list[str]]:
     """The remember node's writer: each report into the log (05's record, unchanged), then each IP's state.
-    `now`: the run's time (memory.clock), so a simulated stream's records carry its days, not the wall clock."""
+    `now`: the run's time (memory.clock), so a simulated stream's records carry its days, not the wall clock.
+    Returns this batch's log record ids per IP, as 05's writer does (outcomes cite them)."""
+    saved = {}
     for t in triaged:
         report = t["messages"][-1].text
         ips = alert_ips(t["alert"], t["messages"])
-        await remember(store, tenant, t["alert"], report, ips, [*prompts, DECISIONS], now)  # 05b's prompt addition too
+        key = await remember(store, tenant, t["alert"], report, ips, [*prompts, DECISIONS], now)  # + 05b's prompt
+        for ip in ips:
+            saved.setdefault(ip, []).append(key)
         lines = TECHNIQUES_LINE.findall(report)
         for ip in ips:
             item = await store.aget(state_ns(tenant), ip_key(ip))
@@ -95,17 +99,23 @@ async def remember_split(store: BaseStore, tenant: str, triaged: list[dict], inc
     for inc in incidents:  # the sweep's view: kept as state (current), not as log (it has no report)
         await update_state(store, tenant, inc.ip, sweep_severity=inc.severity, sweep_summary=inc.summary[:200],
                            sweep_seen=now)
+    return saved
 
 
-async def record_outcomes(store: BaseStore, tenant: str, outcomes: list[dict], batch: str, now: str) -> None:
+async def record_outcomes(store: BaseStore, tenant: str, outcomes: list[dict], batch: str, now: str,
+                          prompts: list[str] = ()) -> None:
     """The gate's decisions into the log side: what the analyst did with each proposed block, and why if they said.
     Code writes them, as with the log: the next lookup for the IP shows them (L3, feedback from outcomes).
-    "unanswered" is kept too (what the gate saw), but memory_view never shows it: no answer isn't a decision."""
+    "unanswered" is kept too (what the gate saw), but memory_view never shows it: no answer isn't a decision.
+    Notes are scrubbed like reports: a note is the analyst's data, and prompt wording in it would be read back as a
+    decision. `sources` (from the gate): this batch's log record ids for the IP."""
     for o in outcomes:
         if IPV4.fullmatch(o["ip"]):  # gate.proposals only proposes IPv4; the namespace needs one
             # decided_at: the run's time (shown); recorded_at: wall clock to the microsecond, orders same-time records
-            await store.aput(outcomes_ns(tenant, o["ip"]), batch, {**o, "batch": batch, "decided_at": now,
-                                                                   "recorded_at": datetime.now(UTC).isoformat()})
+            note, scrubbed = scrub(o.get("note", ""), [*prompts, DECISIONS])
+            await store.aput(outcomes_ns(tenant, o["ip"]), batch, {
+                **o, "note": note, "scrubbed": scrubbed, "sources": sorted(o.get("sources", [])), "batch": batch,
+                "decided_at": now, "recorded_at": datetime.now(UTC).isoformat()})
 
 
 async def put_rule(store: BaseStore, tenant: str, text: str, sources: list[str], ips: list[str] = (),
@@ -198,12 +208,13 @@ if __name__ == "__main__":
         sweep = [Incident(ip="198.51.100.7", host="db01", summary="2 failed logins then success at 03:05Z",
                           severity="HIGH")]
         assert await memory_view(store, tenant, "198.51.100.7") == "No memory mentions 198.51.100.7."
-        await remember_split(store, tenant, triaged, sweep, [], "2026-12-01T12:00:00+00:00")
+        saved = await remember_split(store, tenant, triaged, sweep, [], "2026-12-01T12:00:00+00:00")
         await remember_split(store, tenant, triaged, [], [], "2026-12-02T12:00:00+00:00")
         s = (await store.aget(state_ns(tenant), "198-51-100-7")).value
         assert s["last_triaged"] == "2026-12-02T12:00:00+00:00", s  # the run's clock, not the wall clock
         assert s["times_triaged"] == 2 and s["sweep_severity"] == "HIGH" and s["last_techniques"].endswith("T1078"), s
         log = await store.asearch(namespace(tenant, "198.51.100.7"))
+        assert list(saved) == ["198.51.100.7"] and saved["198.51.100.7"][0] in {i.key for i in log}, saved
         assert len(log) == 2  # append-only: two batches, two records; state has one
         src = [log[0].key]
         for args, why in [(("x" * (RULE_MAX + 1), src), "characters"), (("ok", []), "cite"),
@@ -248,6 +259,13 @@ if __name__ == "__main__":
         await record_outcomes(store, tenant, [{**dec[0], "ip": "192.0.2.99", "decision": "unanswered"}], "b3",
                               "2026-12-09T12:00:00+00:00")
         assert await memory_view(store, tenant, "192.0.2.99") == "No memory mentions 192.0.2.99."  # nothing learned
+        # a note is data: prompt wording in it is cut before it's stored; the record keeps its log sources
+        leak = {**dec[0], "ip": "192.0.2.77", "sources": ["r2", "r1"],
+                "note": "reject: " + DECISIONS.split("\n")[2] + " ok"}
+        await record_outcomes(store, tenant, [leak], "b4", "2026-12-10T12:00:00+00:00", [SYSTEM])
+        (rec,) = await store.asearch(outcomes_ns(tenant, "192.0.2.77"))
+        assert rec.value["scrubbed"] == 1 and "[prompt text removed]" in rec.value["note"], rec.value
+        assert rec.value["sources"] == ["r1", "r2"], rec.value
         assert REJECTED_OUTCOME.findall(view) == ["pentest vendor's scanner"]  # agent.py's check parses this format
         assert SPLIT.system.startswith(SYSTEM) and "Analyst decision:" in SPLIT.system
         assert search_memory.name == "search_past_incidents"

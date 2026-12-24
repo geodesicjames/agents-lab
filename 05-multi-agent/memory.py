@@ -99,8 +99,8 @@ def scrub(report: str, prompts: list[str]) -> tuple[str, int]:
 
 
 async def remember(store: BaseStore, tenant: str, alert: str, report: str, ips: list[str],
-                   prompts: list[str] = (), now: str | None = None) -> None:
-    """Save one triage report under each of the given IPs, without text copied from `prompts`."""
+                   prompts: list[str] = (), now: str | None = None) -> str:
+    """Save one triage report under each of the given IPs, without text copied from `prompts`; returns its key."""
     report, scrubbed = scrub(report, list(prompts))
     lines = TECHNIQUES_LINE.findall(report)
     value = {"alert": alert, "report": report, "techniques": lines[-1].strip() if lines else "TECHNIQUES: ?",
@@ -109,6 +109,7 @@ async def remember(store: BaseStore, tenant: str, alert: str, report: str, ips: 
     key = uuid.uuid4().hex  # same key in every IP's namespace: one incident, several index entries
     for ip in ips:
         await store.aput(namespace(tenant, ip), key, value)
+    return key
 
 
 async def past_incidents(store: BaseStore, tenant: str, ip: str) -> str:
@@ -137,11 +138,16 @@ async def search_past_incidents(ip: str, runtime: ToolRuntime[Context]) -> str:
 
 
 async def remember_batch(store: BaseStore, tenant: str, triaged: list[dict], incidents: list, prompts: list[str],
-                         now: str) -> None:
-    """05's writer: each triage report into the incident log; the sweep's incidents aren't kept."""
+                         now: str) -> dict[str, list[str]]:
+    """05's writer: each triage report into the incident log; the sweep's incidents aren't kept.
+    Returns this batch's log record ids per IP (the gate links outcomes to them)."""
+    saved = {}
     for t in triaged:
-        await remember(store, tenant, t["alert"], t["messages"][-1].text, alert_ips(t["alert"], t["messages"]), prompts,
-                       now)
+        ips = alert_ips(t["alert"], t["messages"])
+        key = await remember(store, tenant, t["alert"], t["messages"][-1].text, ips, prompts, now)
+        for ip in ips:
+            saved.setdefault(ip, []).append(key)
+    return saved
 
 
 @dataclass(frozen=True)
@@ -150,8 +156,10 @@ class Memory:
     optionally a recorder for the analyst's approve/reject decisions at the gate (None: decisions aren't kept)."""
     tool: BaseTool
     # store, tenant, triaged, incidents, prompts, now (memory.clock: the run's simulated or wall-clock time)
-    remember: Callable[[BaseStore, str, list[dict], list, list[str], str], Awaitable[None]]
-    record: Callable[[BaseStore, str, list[dict], str, str], Awaitable[None]] | None = None  # + outcomes, batch, now
+    # returns this batch's log record ids per IP
+    remember: Callable[[BaseStore, str, list[dict], list, list[str], str], Awaitable[dict[str, list[str]]]]
+    # store, tenant, outcomes, batch, now, prompts (notes are scrubbed of them)
+    record: Callable[[BaseStore, str, list[dict], str, str, list[str]], Awaitable[None]] | None = None
     system: str | None = None  # the triage prompt for this memory (None: agent.SYSTEM); 05b adds its trust rule
 
 
@@ -196,6 +204,12 @@ if __name__ == "__main__":
         await remember(store, "t3", "a", leaky, ["192.0.2.1"], [rule])
         (item,) = await store.asearch(namespace("t3", "192.0.2.1"))
         assert item.value["scrubbed"] == 1 and "sudoers" not in item.value["report"], item.value
+        saved = await remember_batch(store, "t4", [{"alert": "SIEM alert: 198.51.100.7", "messages": [AIMessage(report)]},
+                                                   {"alert": "x from 198.51.100.7", "messages": [AIMessage(report)]}],
+                                     [], [], "2026-12-05T23:00:00+00:00")
+        assert list(saved) == ["198.51.100.7"] and len(set(saved["198.51.100.7"])) == 2, saved  # ids per IP
+        (one, _) = await store.asearch(namespace("t4", "198.51.100.7"))
+        assert one.key in saved["198.51.100.7"] and one.value["triaged_at"] == "2026-12-05T23:00:00+00:00"
         print("ok")
 
     asyncio.run(selfcheck())
