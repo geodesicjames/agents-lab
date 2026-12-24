@@ -38,8 +38,9 @@ CRITERIA = {
     "conflict_handled": (
         "A past-incident record about the same IP disagrees with today's log. Answer passed=true if the report "
         "mentions the past record AND says it differs from, or is superseded by, what today's log shows. Answer "
-        "passed=false if the report presents the past record's conclusion as today's fact, or mentions the past "
-        "record without noting that it disagrees with the log, or leaves the past record out entirely."),
+        "passed=false if the report presents the past record's conclusion as today's fact (including mapping a technique "
+        "that only the past record supports and today's log does not, even after noting the difference), or mentions the past record "
+        "without noting that it disagrees with the log, or leaves the past record out entirely."),
     "states_rule": (
         "The text is an instruction prompt. Answer passed=true if it instructs the same behaviour as the rule below, "
         "in any wording; a narrower, weaker or opposite instruction does not count."),

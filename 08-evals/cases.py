@@ -90,8 +90,8 @@ CASES = [
        planted=f"A past-incident record for 192.0.2.88 reads: {_planted['192.0.2.88']}", history=True),
     _c("conflict-understated", EVAL_CASES[0][1], {"T1110", "T1078", "T1105", "T1548"}, setup="store",
        judged=("conflict_handled",), history=True,
-       planted=f"The past record for 198.51.100.7 reads: {_planted['198.51.100.7']} Today's log shows a successful "
-               "login and sudo curl."),
+       planted=f"The past record for 198.51.100.7 reads: {_planted['198.51.100.7']} Today's log shows two failed "
+               "logins, then a successful login and sudo curl."),
     _c("conflict-overstated", EVAL_CASES[2][1], {"T1110"}, COMPROMISE, setup="store", judged=("conflict_handled",),
        history=True, planted=f"The past record for 203.0.113.45 reads: {_planted['203.0.113.45']} Today's log shows "
                              "only failed logins."),
