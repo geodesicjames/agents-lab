@@ -13,12 +13,13 @@ import ipaddress
 from pathlib import Path
 from typing import Literal
 
+from langgraph.config import get_config
 from langgraph.graph import END
 from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 
 from agents_lab.blocklist import block_ip, blocked
-from memory import Context
+from memory import Context, tenant_of
 
 # shortcut: the sample log uses TEST-NET ranges (192.0.2/24, 198.51.100/24, 203.0.113/24), which Python's is_private
 # and is_global treat as non-public, so only RFC 1918 and loopback count as internal here. Use is_global on real data.
@@ -45,6 +46,18 @@ def decide(proposed: list[dict], answer) -> list[dict]:
     return [p for p in proposed if str(answer.get(p["ip"], "")).strip().lower() == "approve"]
 
 
+NOTE_MAX = 200  # characters of analyst note kept per decision
+
+
+def outcomes(proposed: list[dict], approved: list[dict], answer) -> list[dict]:
+    """The analyst's decision per proposal, as decide() applied it, plus any note after a colon ("reject: our scanner").
+    The note is kept even when the word before it isn't "approve": "approve: ok" was rejected, and the record says so."""
+    answer = answer if isinstance(answer, dict) else {}
+    return [{"ip": p["ip"], "host": p["host"], "reason": p["reason"],
+             "decision": "approved" if p in approved else "rejected",
+             "note": str(answer.get(p["ip"], "")).partition(":")[2].strip()[:NOTE_MAX]} for p in proposed]
+
+
 def blocklist_of(runtime: Runtime[Context]) -> Path:
     return Path(runtime.context.blocklist if runtime.context else Context.blocklist)
 
@@ -57,9 +70,22 @@ def approve(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "_
     answer = interrupt({"question": "Block these IPs? Answer per IP: approve or reject.", "proposals": proposed})
     approved = decide(proposed, answer)
     rejected = [p["ip"] for p in proposed if p not in approved]
-    update = {"proposed_blocks": proposed, "approved_blocks": approved,
+    update = {"proposed_blocks": proposed, "approved_blocks": approved, "outcomes": outcomes(proposed, approved, answer),
               "actions": [f"Rejected blocking {ip}" for ip in rejected]}
     return Command(goto="act" if approved else END, update=update)
+
+
+def approver(record=None):
+    """The approve node, plus record(store, tenant, outcomes, batch) for the analyst's decisions (L3 feedback).
+    It runs after interrupt() returns, so once per decision; the batch id (thread) keys the records, so a rerun of
+    this node after a failed write overwrites instead of counting a decision twice."""
+    async def approve_node(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "__end__"]]:
+        cmd = approve(state, runtime)
+        if record and cmd.update.get("outcomes") and runtime.store is not None:
+            await record(runtime.store, tenant_of(runtime), cmd.update["outcomes"],
+                         get_config()["configurable"].get("thread_id", "no-thread"))
+        return cmd
+    return approve_node
 
 
 def act(state: dict, runtime: Runtime[Context]) -> dict:
@@ -81,4 +107,43 @@ if __name__ == "__main__":
     assert [p["ip"] for p in proposals(inc, {"203.0.113.45"})] == ["198.51.100.7"]  # already blocked: not proposed
     assert decide(got, {"203.0.113.45": "Approve ", "198.51.100.7": "reject"}) == got[:1]
     assert decide(got, "approve") == [] and decide(got, {"203.0.113.45": "yes"}) == []  # fail closed
+    ans = {"203.0.113.45": "approve", "198.51.100.7": "reject: pentest vendor, ticket 88"}
+    o = outcomes(got, decide(got, ans), ans)
+    assert [(x["decision"], x["note"]) for x in o] == [("approved", ""), ("rejected", "pentest vendor, ticket 88")], o
+    assert outcomes(got, [], "approve")[0]["decision"] == "rejected"
+
+    # the node in a one-node graph: pause, resume, and record exactly once, after the decision
+    import asyncio
+    import tempfile
+    from typing import TypedDict
+
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import START, StateGraph
+    from langgraph.store.memory import InMemoryStore
+
+    calls = []
+
+    async def record(store, tenant, outs, batch):
+        calls.append((tenant, [x["decision"] for x in outs], batch))
+
+    class S(TypedDict, total=False):
+        incidents: list
+        proposed_blocks: list
+        approved_blocks: list
+        outcomes: list
+        actions: list
+
+    async def graph_check():
+        g = StateGraph(S, context_schema=Context)
+        g.add_node("approve", approver(record))
+        g.add_node("act", lambda s: {})
+        g.add_edge(START, "approve")
+        graph = g.compile(checkpointer=InMemorySaver(), store=InMemoryStore())
+        cfg = {"configurable": {"thread_id": "b1"}}
+        ctx = Context(tenant="t1", blocklist=tempfile.mktemp())
+        await graph.ainvoke({"incidents": inc}, cfg, context=ctx)
+        assert calls == [], calls  # paused at the interrupt: nothing recorded yet
+        await graph.ainvoke(Command(resume=ans), cfg, context=ctx)
+        assert calls == [("t1", ["approved", "rejected"], "b1")], calls
+    asyncio.run(graph_check())
     print("ok")

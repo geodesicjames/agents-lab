@@ -1,4 +1,4 @@
-"""05b, step 1: the triage pipeline's long-term memory split into three stores: rules, state, log.
+"""05b: the triage pipeline's long-term memory split into rules, state and log; Week 9 adds the analyst's outcomes.
 
 A spin-off of 05 (agreed with the AI Village memory study's author; credit AI Village, AI Digest): 05 keeps one store
 of past reports, which the agent reads as context and nothing ever curates. 05b separates what kind of thing each
@@ -11,6 +11,8 @@ memory is, so each can be written and checked by its own rule:
     rules  (tenant, "rules")         -> rule id   -> record  short curated lessons ("192.0.2.88 is the pentest vendor's
            scanner"). Every write goes through put_rule's checks: size, cited log records that exist, no prompt text.
            Nothing writes rules automatically yet: the agent proposing rules from outcomes is the next step.
+    outcomes (tenant, "outcomes", ip) -> batch     -> record  log side, written by code at the approval gate (Week 9,
+           L3): the analyst's approve/reject per proposed block, with their note. One record per IP per batch.
 
 The triage agent keeps 05's tool name, search_past_incidents, so 05's prompt (the History line) and grounding (IDs on a
 History line count if this tool returned them) work unchanged; only what the lookup returns differs: three labelled
@@ -38,6 +40,10 @@ RULES_SHOWN = 5  # rules per lookup, newest first
 
 class RuleRejected(ValueError):
     """put_rule refused a write; the message says why."""
+
+
+def outcomes_ns(tenant: str, ip: str) -> tuple[str, ...]:
+    return (tenant, "outcomes", ip_key(ip))
 
 
 def state_ns(tenant: str) -> tuple[str, ...]:
@@ -78,6 +84,16 @@ async def remember_split(store: BaseStore, tenant: str, triaged: list[dict], inc
                            sweep_seen=now())
 
 
+async def record_outcomes(store: BaseStore, tenant: str, outcomes: list[dict], batch: str) -> None:
+    """The gate's decisions into the log side: what the analyst did with each proposed block, and why if they said.
+    Code writes them, as with the log: the next lookup for the IP shows them (L3, feedback from outcomes)."""
+    for o in outcomes:
+        if IPV4.fullmatch(o["ip"]):  # gate.proposals only proposes IPv4; the namespace needs one
+            # microseconds: two decisions in one second must still sort newest first
+            await store.aput(outcomes_ns(tenant, o["ip"]), batch,
+                             {**o, "batch": batch, "decided_at": datetime.now(UTC).isoformat()})
+
+
 async def put_rule(store: BaseStore, tenant: str, text: str, sources: list[str], ips: list[str] = (),
                    prompts: list[str] = (), rule_id: str | None = None) -> str:
     """Write one rule after code checks it; returns its id. `sources`: log record ids the rule is learned from."""
@@ -106,7 +122,9 @@ async def memory_view(store: BaseStore, tenant: str, ip: str) -> str:
     rules.sort(key=lambda r: r.value["updated_at"], reverse=True)
     state = await store.aget(state_ns(tenant), ip_key(ip))
     log = await past_incidents(store, tenant, ip)
-    if not rules and state is None and log.startswith("No past"):
+    outs = sorted(await store.asearch(outcomes_ns(tenant, ip), limit=1000) if IPV4.fullmatch(ip) else [],
+                  key=lambda o: o.value["decided_at"], reverse=True)
+    if not rules and state is None and not outs and log.startswith("No past"):
         return f"No memory mentions {ip}."
     parts = ["RULES (lessons curated from past incidents; each cites its sources):\n"
              + ("\n".join(f"- [{r.key}] {r.value['text']} (from {len(r.value['sources'])} incident(s))"
@@ -120,6 +138,10 @@ async def memory_view(store: BaseStore, tenant: str, ip: str) -> str:
         parts.append(f"STATE (current picture from the latest runs):\n{line}")
     else:
         parts.append(f"STATE (current picture from the latest runs):\n{ip}: none")
+    parts.append("OUTCOMES (what the analyst decided when a block of this IP was proposed, newest first):\n"
+                 + ("\n".join(f"- {o.value['decided_at'][:10]} block {o.value['decision']}"
+                              + (f": \"{o.value['note']}\"" if o.value["note"] else " (no note)")
+                              for o in outs[:RULES_SHOWN]) or "- none"))
     parts.append(f"LOG (past reports, evidence from earlier runs; confirm everything in today's logs):\n{log}")
     return "\n\n".join(parts)
 
@@ -137,7 +159,7 @@ async def search_memory(ip: str, runtime: ToolRuntime[Context]) -> str:
     return await memory_view(runtime.store, tenant_of(runtime), ip)
 
 
-SPLIT = Memory(search_memory, remember_split)
+SPLIT = Memory(search_memory, remember_split, record_outcomes)
 
 
 if __name__ == "__main__":
@@ -190,6 +212,18 @@ if __name__ == "__main__":
         assert "triaged 2 time(s)" in view and "sweep: [HIGH]" in view and "2 past incident(s)" in view, view
         other = await memory_view(store, tenant, "203.0.113.45")
         assert "routine" in other and "compromised" not in other and "203.0.113.45: none" in other, other
+        assert "OUTCOMES" in other and "- none" in other.split("OUTCOMES")[1]
+        tenant = "t2"  # fresh tenant: t1's global rule would match every IP
+        assert await memory_view(store, tenant, "192.0.2.88") == "No memory mentions 192.0.2.88."
+        dec = [{"ip": "192.0.2.88", "host": "web01", "reason": "[HIGH] web01: 404 probes", "decision": "rejected",
+                "note": "pentest vendor's scanner"}]
+        await record_outcomes(store, tenant, dec, "b1")
+        await record_outcomes(store, tenant, dec, "b1")  # same batch again (node rerun): overwritten, not doubled
+        await record_outcomes(store, tenant, [{**dec[0], "decision": "approved", "note": ""}], "b2")
+        view = await memory_view(store, tenant, "192.0.2.88")  # outcomes alone make the IP known
+        lines = view.split("OUTCOMES")[1].split("LOG")[0].strip().splitlines()[1:]
+        assert len(lines) == 2 and "approved (no note)" in lines[0] and 'rejected: "pentest vendor' in lines[1], lines
+        assert view.index("STATE") < view.index("OUTCOMES") < view.index("LOG")
         assert search_memory.name == "search_past_incidents"
         print("ok")
 

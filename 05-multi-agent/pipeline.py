@@ -35,7 +35,7 @@ from langgraph.types import Command, RetryPolicy, Send  # noqa: E402
 from agent import ALERTS, MCP_SERVERS, MODEL, SYSTEM, build_agent, grounding  # noqa: E402
 from attack import load_attack_store  # noqa: E402
 from correlate import SWEEP_SYSTEM, Incident, build_correlator, run_sweep, with_other_activity  # noqa: E402
-from gate import act, approve  # noqa: E402
+from gate import act, approver  # noqa: E402
 from memory import INCIDENTS, Context, Memory, postgres_store, tenant_of  # noqa: E402
 import handoffs  # noqa: E402
 import supervisor  # noqa: E402
@@ -71,6 +71,7 @@ class BatchState(TypedDict):
     reports: list[str]  # final reports, in alert order
     proposed_blocks: list[dict]  # approval gate: {ip, host, reason} per proposed block
     approved_blocks: list[dict]
+    outcomes: list[dict]  # the analyst's decision per proposal (gate.outcomes); memory.record keeps them
     actions: Annotated[list[str], operator.add]  # what the gate did: rejections from approve, blocks from act
 
 
@@ -112,7 +113,7 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
     builder.add_node("sweep", sweep, retry_policy=RetryPolicy(max_attempts=3))
     builder.add_node("merge", merge)
     builder.add_node("remember", remember_reports)
-    builder.add_node("approve", approve)  # returns Command(goto="act" | END): no outgoing edge needed
+    builder.add_node("approve", approver(memory.record))  # returns Command(goto="act" | END): no outgoing edge needed
     builder.add_node("act", act)
     builder.add_conditional_edges(START, fan_out, ["triage", "sweep"])
     # every triage branch and the sweep run in the same superstep, so merge runs once, after all of them

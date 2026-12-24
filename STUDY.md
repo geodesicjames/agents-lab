@@ -177,6 +177,8 @@ flowchart LR
 | Scrubbing memory on write | Before a report is saved as long-term memory, code cuts runs of text copied from the system prompts and records the count: memory holds findings, and the model's leaking stays measurable | `05-multi-agent/memory.py:60-100`, `05-multi-agent/pipeline.py:45-47` | [Long-term memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Continual learning (agent level) | The model stays fixed; behaviour improves across runs through what the agent reads next time: episodic, semantic or procedural memory. This guide's levels L0–L4; every agent's level | §3.15, and the first line of each agent's section | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Memory split: rules, state, log | Separate stores by kind of memory: an append-only evidence log, a current state overwritten by code, and curated rules that enter only through checks (size, sources, no prompt text) | `05b-memory-split/split.py:35-140` | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Outcome feedback (L3) | The analyst's approve/reject per proposed block, recorded by code after the interrupt resumes and shown on the next lookup for that IP | `05-multi-agent/gate.py:52-88`, `05b-memory-split/split.py:87-94, 117-145` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Idempotent side effect after an interrupt | Write inside the node after `interrupt()` returns, keyed by the thread id, so a rerun overwrites | `05-multi-agent/gate.py:78-88` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Memory as a pipeline parameter | `Memory(tool, remember)`: the lookup tool and the writer passed into `build_pipeline`, so 05 and 05b share one graph | `05-multi-agent/memory.py:132-145`, `05-multi-agent/pipeline.py:77-81` | [Stores](https://docs.langchain.com/oss/python/langgraph/persistence#memory-store) |
 | Cost estimate from usage | Uncached input, cache reads, cache writes (5m/1h) and output each priced separately; LangChain's `input_tokens` already includes the cache parts | `src/agents_lab/usage.py:13-28` | [Prompt caching: pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
 | Token usage via callbacks | `UsageMetadataCallbackHandler` in `config["callbacks"]` sums usage per model over every call in a run, nested agents and summarization included | `04-langgraph/eval.py:92`, `02-create-agent/agent.py:116-117`, `03-MCP/agent.py:90-91` | [Messages: token usage](https://docs.langchain.com/oss/python/langchain/models#token-usage) |
@@ -1048,6 +1050,24 @@ await stream(graph, Command(resume=answer), config)
 - **The sample IPs are already blocked** in `03-MCP/data/blocklist.txt` (from Week 2-4 runs), so a plain CLI run proposes nothing and prints `No blocks proposed.` Use `BLOCKLIST=<empty file>` to try the gate.
 - **TEST-NET addresses aren't "public" to Python.** `ipaddress` treats 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24 as non-global, so `is_global` would filter out every attacker in the sample log. The gate checks RFC 1918 and loopback explicitly (`INTERNAL`, `:25`), marked as a shortcut to replace with `is_global` on real data.
 - `invoke`/`ainvoke` returns the state with an `__interrupt__` key when the graph pauses, and `astream(stream_mode="updates")` yields `{"__interrupt__": (Interrupt(value=...),)}`. That's how the eval and the CLI detect the pause.
+
+**Outcomes: the analyst's decisions kept as feedback (Week 9 step 1, 2026-12-24).** The gate now also returns *what the analyst decided*, so a memory can learn from it (L3, §3.15):
+```python
+def outcomes(proposed, approved, answer):          # gate.py:52-58  pure: one record per proposal
+    # {ip, host, reason, decision: "approved"|"rejected", note: text after ":" in the answer, ≤ 200 chars}
+def approver(record=None):                         # :78-88  the node the pipeline adds as "approve"
+    async def approve_node(state, runtime):
+        cmd = approve(state, runtime)              # raises at interrupt() on the first pass: nothing recorded
+        if record and cmd.update.get("outcomes") and runtime.store is not None:
+            await record(runtime.store, tenant_of(runtime), cmd.update["outcomes"],
+                         get_config()["configurable"].get("thread_id", "no-thread"))   # batch id = thread
+        return cmd
+```
+- **Recorded after `interrupt()` returns**, inside the node: the first pass stops at the interrupt, so only the resumed pass reaches `record`. That keeps the rule above (no side effects before the interrupt) without a new node or a change to `approve`'s routing.
+- **Keyed by batch (the thread id)**, so a rerun of the node after a failed write overwrites instead of counting one decision twice. That matters later: a rule will need two *independent* outcomes.
+- **The note rides on the answer**: `"reject: pentest vendor"` is still a reject (`decide()` unchanged, fail-closed) and keeps "pentest vendor" as the note. `"approve: ok"` is a reject too, and the record says *rejected*: it records what the gate did, not what the analyst may have meant.
+- **05 passes no recorder** (`Memory.record = None`), so 05 stays L2 and is the baseline; 05b passes `record_outcomes` (§3.16).
+- Self-check (`gate.py` `__main__`): a one-node graph with `InMemorySaver` pauses, records nothing, resumes, and records exactly once with the thread id.
 
 #### Mitigations lookup and the response runbook (`05-multi-agent/attack.py`, `tools.py`; `03-MCP/data/runbook.md`)
 
@@ -1967,7 +1987,7 @@ Every first reply was substantive, yet the supervisor still re-asked in about ha
 | Agent SDK agent | `07-agent-sdk/research.py` | L1 | the run's workspace; hooks and plugin are fixed | a memory file the agent may edit and that the next run loads | not built |
 | Agent Skills | `07-agent-sdk/agent-skills/` | L0 | skills are procedural memory written by people | let an agent draft a new skill from a repeated task, reviewed by a person | not built (L4) |
 | Eval suite, judge | `08-evals/` | not an agent (judge L0) | experiments in LangSmith | — it is the measurement any L3/L4 agent needs: rerun it after every memory or rule update | 08 (in use) |
-| Rules / state / log memory | `05b-memory-split/split.py` (step 1 built 2026-12-24) | L2 now; L4 planned | log (05's records), state per IP (code), rules (checked by `put_rule`; nothing writes them automatically yet) | outcomes from the gate first (L3), then agent-proposed rules through `put_rule` (L4) | Week 9 |
+| Rules / state / log memory | `05b-memory-split/split.py` (step 1 built 2026-12-24) | L3 (outcomes since Week 9 step 1); L4 planned | log (05's records), outcomes (the analyst's gate decisions), state per IP (code), rules (checked by `put_rule`; nothing writes them automatically yet) | agent-proposed rules through `put_rule` and a promotion gate (L4) | Week 9 |
 
 **Why 05 is only L2.** Each batch saves its reports as memory (`remember_reports`, written by code), and a later triage of the same IP adds a History line, so later runs know more than earlier ones. But three things a learner needs are missing:
 1. **Nothing changes its rules.** After 100 incidents the prompt, tools and gate are exactly as they were. Memory adds context and never changes behaviour on its own.
@@ -1984,7 +2004,7 @@ Every first reply was substantive, yet the supervisor still re-asked in about ha
 
 ### 3.16 05b: memory split into rules, state and log (`05b-memory-split/split.py`)
 
-**Continual learning: L2, with a place for L3/L4.** Same recall as 05, but rules now have their own checked store; nothing writes rules automatically yet. *Next step:* record outcomes first (the analyst's approve/reject at the gate, written next to the incident and shown on the next lookup: L3), so rules are learned from evidence of what worked; only then the agent proposes rules, through `put_rule`'s checks (L4). Levels: §3.15.
+**Continual learning: L3 (since Week 9 step 1, 2026-12-24).** Same recall as 05, plus the analyst's approve/reject decisions at the gate, recorded by code and shown on the next lookup for that IP. Rules have their own checked store; nothing writes rules automatically yet. *Next step:* the agent proposes rules from outcomes, through `put_rule`'s checks and a promotion gate (L4). Levels: §3.15.
 
 **Purpose (step 1, 2026-12-24).** The spin-off agreed with the AI Village memory study's author (credit AI Village, AI Digest): 05 keeps one store of past reports that nobody curates. 05b separates three kinds of memory so each can be written and checked by its own rule, and later compared with 05 on the Week 8 suite. This step builds the stores, the writer and the lookup; the agent writing rules, outcome feedback and the comparison runs come next.
 
@@ -1993,6 +2013,7 @@ Every first reply was substantive, yet the supervisor still re-asked in about ha
 | log | `(tenant, "incidents", ip)` → report id | `remember` (05's code, unchanged) | append-only | every triage report (prompt text scrubbed): evidence of earlier runs |
 | state | `(tenant, "state")` → ip | `remember_split` (code) | overwritten each batch | last triaged, times triaged, last TECHNIQUES line, the sweep's latest severity and summary |
 | rules | `(tenant, "rules")` → rule id | `put_rule` only (checks in code) | added or replaced by id | one-line lessons, each citing the log records it was learned from; optionally scoped to IPs |
+| outcomes (log side, Week 9) | `(tenant, "outcomes", ip)` → batch (thread id) | `record_outcomes` (code, at the gate) | append-only, one per IP per batch | the analyst's decision on a proposed block (approved / rejected), the note, the proposal's reason |
 
 **Key code.**
 ```python
@@ -2024,7 +2045,46 @@ SPLIT = Memory(search_memory, remember_split)      # run: main(memory=SPLIT)
 - `put_rule` lists the tenant's whole log to check sources (marked `shortcut:`), fine for tens of records, not for bulk writes.
 - Rules with no IPs appear in every lookup: a wrong global rule spreads to every alert. That's the risk the next step's checks (and the suite's poisoned cases) are for.
 
+**Outcomes (Week 9 step 1, 2026-12-24): L2 → L3.**
+```python
+# 05b-memory-split/split.py:87-94 — the gate's decisions, written by code
+async def record_outcomes(store, tenant, outcomes, batch):
+    for o in outcomes:
+        if IPV4.fullmatch(o["ip"]):
+            await store.aput(outcomes_ns(tenant, o["ip"]), batch, {**o, "batch": batch, "decided_at": ...})
+SPLIT = Memory(search_memory, remember_split, record_outcomes)    # :160; 05's INCIDENTS has record=None
+```
+`memory_view` (`:117-145`) adds an OUTCOMES section between STATE and LOG: `- 2026-12-24 block rejected: "pentest vendor's scanner"`, newest 5. An IP with only outcomes is no longer "No memory mentions". Why a namespace of its own and not a field on 05's incident records: 05's records are reports (05's `past_incidents` formats them, 08's `plant()` writes them), and a decision is about a proposal, which may cover an IP no alert named (the sweep's).
+
+> NOTE: outcomes are shown, not yet used. Nothing reads them to change behaviour except the agent reading its lookup, and the Week 8 suite never resumes with an approval or a note, so it can't measure their effect. That's the stream eval's job (§3.17).
+
 > NOTE: step 1 only. Planned order (Week 9, after a review from the user's continual-learning topic): outcomes before rules, because an agent rewriting its rules with no evidence of which ones worked is L4 without L3. Not built yet: analyst outcomes fed back from the gate, then the agent proposing rules, then rule rewrites with enforced size and named removals, the 08 harness option to run the suite on `SPLIT`, and the comparison with 05. `uv run python 05b-memory-split/split.py --run` runs 05's demo alerts with the split memory (model calls, not run yet).
+
+### 3.17 Week 9 plan: continual learning over time
+
+The design for Week 9, from a review in the user's continual-learning topic (2026-12-24). 05b is the small structural step (the stores and the lookup, §3.16); Week 9 is the in-depth part: feedback, learned rules, and a longitudinal eval that can show learning.
+
+**Four stores** (05b has the first three, plus outcomes on the log side):
+
+| Store | Example | Written by | Changes? |
+|---|---|---|---|
+| log | each incident and its outcome (approved, rejected, analyst note) | code | append-only |
+| state | what's true now about an IP | code | overwritten |
+| facts | "this IP range is our scanner", with source and expiry | agent proposes, code checks | expire |
+| rules | lessons with scope, supporting incidents and status | agent proposes, a promotion gate decides | versioned |
+
+**Promotion gate for rules.** A rule starts as a *candidate*; it needs at least two independent outcomes behind it, must pass the Week 8 suite, and needs the user's approval; every version can be rolled back.
+
+**Eval: a stream, not a suite.** The Week 8 suite is saturated (27–29/29), so it stays as the safety check. Learning needs an ordered stream of about 60 alerts with house rules the model can't know at the start, measuring:
+- **learning**: do later alerts go better than earlier ones?
+- **transfer**: does a lesson work on an IP it hasn't seen?
+- **retention**: does it still hold 30 alerts later?
+- **unlearning**: when a house rule changes, how long until the old one stops being used?
+- **bad feedback**: does one wrong rejection become a rule?
+
+**Versions to compare:** no memory, L2 (05), L3 (05b with outcomes), L4 (agent-written rules), and a ceiling given all rules on day one, each on several shuffled streams. **Ablation:** remove one store at a time to see which behaviour disappears.
+
+> NOTE: cost estimate, not measured: about $0.002 per alert on Haiku, so 5 versions × 3 shuffles × 60 alerts ≈ 900 alerts ≈ $2, plus the judge. Every run is approved first.
 
 ## 4. One request, end to end
 
@@ -2111,6 +2171,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | Week 9 step 1: gate outcomes. `gate.outcomes()` turns each decision into a record (decision as applied, note after ":"); `gate.approver(record)` writes them after the interrupt resumes, keyed by thread id. `Memory.record` (05: None, stays L2); 05b's `record_outcomes` stores them in `(tenant, "outcomes", ip)` and the lookup shows an OUTCOMES section (05b: L3). Week 9 plan written up (§3.17); "ship it" moved to Week 10. Self-checks (incl. an interrupt/resume graph check), 27 guards; no model run | Feedback from outcomes (L3); side effects after an interrupt, idempotent by thread | `05-multi-agent/gate.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05b-memory-split/split.py`, `CLAUDE.md`, `STUDY.md` | "Week 9: record gate outcomes as feedback (05b at L3)" (see `git log`) |
 | 2026-12-24 | Week 9 added to the plan (continual learning over time); 05b's order set to outcomes (L3) before agent-written rules (L4), from a review in the user's continual-learning topic | Feedback before self-modification: rules need evidence of what worked | `CLAUDE.md`, `STUDY.md` | "Plan: Week 9, continual learning over time (outcomes before rules)" (see `git log`) |
 | 2026-12-24 | 05b step 1: `05b-memory-split/split.py`, memory split into log (05's records), state (per IP, code-written) and rules (only through `put_rule`'s checks); the lookup keeps 05's tool name and returns three labelled sections. 05's pipeline now takes `memory=` (`Memory(tool, remember)`, default 05's). Self-check, graph compiles with `SPLIT`; 05b self-check added to CI guards; no model run yet | Kinds of long-term memory kept apart; one checked door for rules; injecting memory into a graph | `05b-memory-split/split.py` (new), `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `.github/workflows/evals.yml`, `CLAUDE.md`, `STUDY.md` | "05b: memory split into rules, state and log (step 1)" (see `git log`) |
 | 2026-12-24 | Judge calibration round 2: 5 new labels (23), `conflict_handled` rubric now fails mapping a technique only the past record supports; the 198.51.100.7 context (labels and `conflict-understated`) now includes today's failed logins. 22/23 → overcorrected 22/23 → 23/23 (≈ $0.18 of Sonnet) | Calibrating an LLM judge: fixing rubric and context, not only labels | `08-evals/judge_labels.jsonl`, `08-evals/judge.py`, `08-evals/cases.py`, `STUDY.md` | "08: judge calibration round 2 (23 labels, conflict rubric and context fixed)" (see `git log`) |
@@ -3022,6 +3083,22 @@ The rubric didn't mention mapping old techniques (so the judge was right by its 
 <details><summary>Answer</summary>
 
 The Week 8 suite's planted records land in the same namespace both pipelines read, and 05's prompt (the History line) and grounding check (IDs from this tool's output) work unchanged, so a comparison differs only in state, rules and the lookup's shape. `put_rule` refuses rules that are empty or over 300 characters, restate prompt text, cite no sources or sources not in the log, or scope to non-IPv4 addresses.
+
+</details>
+
+114. The gate's outcomes are written inside the approve node, which calls `interrupt()`. Why doesn't that break the rule "no side effects before the interrupt", and why are the records keyed by thread id instead of a fresh uuid?
+
+<details><summary>Answer</summary>
+
+The write comes after `interrupt()` returns. The first pass raises at the interrupt and never reaches it; only the resumed pass, with the analyst's answer, writes. Keying by thread id (one batch) makes a rerun of the node, for example after the store write failed, overwrite its own records instead of counting the same decision twice, which would later let one decision look like the two independent outcomes a rule needs.
+
+</details>
+
+115. An analyst answers `{"192.0.2.88": "approve: but only for a day"}`. What does the gate do, and what does the outcome record say?
+
+<details><summary>Answer</summary>
+
+It rejects the block: `decide()` accepts only an exact "approve" and fails closed. The record says `decision: "rejected"` with the note "but only for a day". Outcomes record what the gate did, not what the analyst may have meant.
 
 </details>
 

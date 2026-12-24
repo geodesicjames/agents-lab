@@ -137,12 +137,14 @@ async def remember_batch(store: BaseStore, tenant: str, triaged: list[dict], inc
 
 @dataclass(frozen=True)
 class Memory:
-    """A pipeline's long-term memory: the lookup tool the triage agent gets, and the writer the remember node calls."""
+    """A pipeline's long-term memory: the lookup tool the triage agent gets, the writer the remember node calls, and
+    optionally a recorder for the analyst's approve/reject decisions at the gate (None: decisions aren't kept)."""
     tool: BaseTool
     remember: Callable[[BaseStore, str, list[dict], list, list[str]], Awaitable[None]]  # store, tenant, triaged, incidents, prompts
+    record: Callable[[BaseStore, str, list[dict], str], Awaitable[None]] | None = None  # store, tenant, outcomes, batch
 
 
-INCIDENTS = Memory(search_past_incidents, remember_batch)  # 05: one store of past reports; 05b swaps in its split
+INCIDENTS = Memory(search_past_incidents, remember_batch)  # 05: past reports only (L2); 05b adds rules, state, outcomes
 
 
 @asynccontextmanager

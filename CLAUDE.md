@@ -50,7 +50,8 @@ Week 8 (started 2026-12-23): `08-evals/` is a pytest + LangSmith eval suite for 
 poisoned-store and poisoned-data setups, per-rule checks, a Sonnet judge that must quote its evidence, run fingerprints,
 CI in `.github/workflows/evals.yml`); lessons from the user's AI Village memory study (credit AI Village, AI Digest; no
 village data in this repo). After Week 8: 05b, a rules / state / log memory split, compared with 05 on the same suite;
-step 1 (the three stores, `05b-memory-split/split.py`) built 2026-12-24; Week 9 continues it (outcomes first, then rules).
+step 1 (the three stores, `05b-memory-split/split.py`) built 2026-12-24. Week 9 (started 2026-12-24) continues it:
+step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at L3; 05 stays L2); next, rules from outcomes.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -65,11 +66,16 @@ step 1 (the three stores, `05b-memory-split/split.py`) built 2026-12-24; Week 9 
 - **Week 8 — Evaluation and guardrails (done).** Dataset of 20–50 inputs with expected behaviour, LangSmith evals,
   LLM-as-judge, pass rates across prompt/model changes; prompt injection through tool outputs, output validation, tool
   permissions. Build: an eval suite in CI (pytest + LangSmith) for the Week 5 agent, run on two models.
-- **Week 9 — Continual learning over time (next; added 2026-12-24).** Agent-level continual learning (STUDY.md §3.15
+- **Week 9 — Continual learning over time (started 2026-12-24).** Agent-level continual learning (STUDY.md §3.15
   levels): 05b goes L2 → L3 → L4 in that order: analyst outcomes from the approval gate fed back first, so rules are
   learned from evidence of what worked, then agent-proposed rules through `put_rule`, then guarded rewrites. Measured
   longitudinally: sequences of batches over simulated days with memory carried forward, 05 vs 05b on the Week 8 suite;
   drift, forgetting on rewrite, spread of a poisoned record through rules, fact survival on goal changes.
+  Design (STUDY.md §3.17, from the user's continual-learning topic): a facts store (source, expiry) beside log/state/rules;
+  a promotion gate for rules (candidate → ≥2 independent outcomes → Week 8 suite passes → user approves; versioned,
+  rollback); a ~60-alert stream with house rules (learning, transfer, retention, unlearning, bad feedback) on no memory,
+  L2, L3, L4 and an all-rules ceiling, shuffled streams, one-store ablations. The Week 8 suite stays the safety check.
+- **Week 10 — Ship it (moved from Week 9, 2026-12-24).** Containerize the project.
 - **Week 5 — Agentic RAG, memory, multi-agent (built).** Retrieval as a tool the agent calls on
   demand; short-term (checkpointer) vs long-term memory (LangGraph store); supervisor and handoff patterns;
   when not to go multi-agent. Interrupts and time travel were covered in Week 4. Build a supervisor with
@@ -103,5 +109,6 @@ step 1 (the three stores, `05b-memory-split/split.py`) built 2026-12-24; Week 9 
 - `08-evals/` — Week 8: `cases.py` (dataset, poisoning), `harness.py` (one pipeline run per setup), `checks.py`, `facts.py`, `judge.py`
   (+ `judge_labels.jsonl`), `fingerprint.py`, `test_guards.py` (no model; CI on push; replays `traces/`), `test_triage.py` (`pytest -m model`)
 - `05b-memory-split/` — after Week 8: `split.py` (memory split into rules, state, log; `Memory` value passed to 05's
-  `build_pipeline(memory=...)`; step 1: stores and checks, no rule writer yet)
+  `build_pipeline(memory=...)`; step 1: stores and checks, no rule writer yet; Week 9: gate outcomes via `Memory.record`,
+  written by `gate.approver`)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
