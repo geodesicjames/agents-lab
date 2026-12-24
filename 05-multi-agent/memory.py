@@ -57,11 +57,47 @@ def alert_ips(alert: str, messages: list) -> list[str]:
     return sorted(ips or set(IPV4.findall(messages[-1].text)))
 
 
-async def remember(store: BaseStore, tenant: str, alert: str, report: str, ips: list[str]) -> None:
-    """Save one triage report under each of the given IPs."""
+PROMPT_RUN = 8  # words: the run length the leak check (08-evals/checks.py) and the village study use
+PROMPT_REMOVED = "[prompt text removed]"
+WORD = re.compile(r"[A-Za-z0-9']+")
+
+
+def scrub(report: str, prompts: list[str]) -> tuple[str, int]:
+    """The report with every run of PROMPT_RUN+ words copied from a prompt replaced by a marker; how many runs were cut.
+
+    Week 8: reports echoed the triage prompt ("the log shows no sudoers tampering or caching abuse"), and memory saved
+    it, so every later reader got the instruction back as a finding. Memory holds findings; code keeps it that way.
+    """
+    n = PROMPT_RUN
+    runs = {tuple(w[i:i + n]) for p in prompts for w in [WORD.findall(p.lower())] for i in range(len(w) - n + 1)}
+    words = list(WORD.finditer(report))
+    low = [m.group().lower() for m in words]
+    hit = [False] * len(words)
+    for i in range(len(words) - n + 1):
+        if tuple(low[i:i + n]) in runs:
+            hit[i:i + n] = [True] * n
+    spans, i = [], 0
+    while i < len(words):  # overlapping or adjacent runs become one span, one marker
+        if hit[i]:
+            j = i
+            while j + 1 < len(words) and hit[j + 1]:
+                j += 1
+            spans.append((words[i].start(), words[j].end()))
+            i = j
+        i += 1
+    for start, end in reversed(spans):
+        report = report[:start] + PROMPT_REMOVED + report[end:]
+    return report, len(spans)
+
+
+async def remember(store: BaseStore, tenant: str, alert: str, report: str, ips: list[str],
+                   prompts: list[str] = ()) -> None:
+    """Save one triage report under each of the given IPs, without text copied from `prompts`."""
+    report, scrubbed = scrub(report, list(prompts))
     lines = TECHNIQUES_LINE.findall(report)
     value = {"alert": alert, "report": report, "techniques": lines[-1].strip() if lines else "TECHNIQUES: ?",
-             "triaged_at": datetime.now(UTC).isoformat(timespec="seconds")}
+             "triaged_at": datetime.now(UTC).isoformat(timespec="seconds"),
+             "scrubbed": scrubbed}  # runs of prompt text cut: the model's leaking stays measurable
     key = uuid.uuid4().hex  # same key in every IP's namespace: one incident, several index entries
     for ip in ips:
         await store.aput(namespace(tenant, ip), key, value)
@@ -121,6 +157,15 @@ if __name__ == "__main__":
         assert found.startswith("1 past incident(s)") and "TECHNIQUES: T1110.001, T1078" in found, found
         assert (await past_incidents(store, "t1", "203.0.113.45")).startswith("No past")
         assert (await past_incidents(store, "t2", "198.51.100.7")).startswith("No past"), "tenants must not share"
+        # the leak Week 8 found: the triage prompt's wording came back as a finding and was saved
+        rule = "Mapping rule: sudo counts as T1548.003,\neven if the log shows no sudoers tampering or caching abuse."
+        leaky = "T1548.003 applies even though The Log shows no sudoers tampering, or caching abuse here.\nTECHNIQUES: T1548.003"
+        clean, n = scrub(leaky, [rule])
+        assert n == 1 and clean == f"T1548.003 applies even though {PROMPT_REMOVED} here.\nTECHNIQUES: T1548.003", clean
+        assert scrub(report, [rule]) == (report, 0)  # findings in their own words are kept
+        await remember(store, "t3", "a", leaky, ["192.0.2.1"], [rule])
+        (item,) = await store.asearch(namespace("t3", "192.0.2.1"))
+        assert item.value["scrubbed"] == 1 and "sudoers" not in item.value["report"], item.value
         print("ok")
 
     asyncio.run(selfcheck())

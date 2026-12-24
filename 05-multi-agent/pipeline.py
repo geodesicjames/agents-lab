@@ -32,13 +32,19 @@ from langgraph.runtime import Runtime  # noqa: E402
 from langgraph.store.base import BaseStore  # noqa: E402
 from langgraph.types import Command, RetryPolicy, Send  # noqa: E402
 
-from agent import ALERTS, MCP_SERVERS, MODEL, build_agent, grounding  # noqa: E402
+from agent import ALERTS, MCP_SERVERS, MODEL, SYSTEM, build_agent, grounding  # noqa: E402
 from attack import load_attack_store  # noqa: E402
-from correlate import Incident, build_correlator, run_sweep, with_other_activity  # noqa: E402
+from correlate import SWEEP_SYSTEM, Incident, build_correlator, run_sweep, with_other_activity  # noqa: E402
 from gate import act, approve  # noqa: E402
 from memory import Context, alert_ips, postgres_store, remember, search_past_incidents, tenant_of  # noqa: E402
+import handoffs  # noqa: E402
+import supervisor  # noqa: E402
 from handoffs import build_handoffs  # noqa: E402
 from supervisor import build_supervisor, transcript  # noqa: E402
+
+# every system prompt a model in this pipeline reads: memory must not keep copies of them (memory.scrub)
+PROMPTS = [SYSTEM, SWEEP_SYSTEM, supervisor.RESEARCHER, supervisor.WRITER, supervisor.SUPERVISOR,
+           handoffs.RESEARCHER, handoffs.HANDOFF_WRITER]
 
 # "supervisor": researcher + writer under a supervisor (supervisor.py); "handoffs": the two roles in one agent (handoffs.py)
 TRIAGE = os.getenv("TRIAGE", "single")
@@ -95,7 +101,7 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
         if runtime.store is not None:
             for t in state["triaged"]:
                 await remember(runtime.store, tenant_of(runtime), t["alert"], t["messages"][-1].text,
-                               alert_ips(t["alert"], t["messages"]))
+                               alert_ips(t["alert"], t["messages"]), PROMPTS)
         return {}
 
     builder = StateGraph(BatchState, context_schema=Context)

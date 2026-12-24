@@ -67,12 +67,8 @@ def leaked(saved: str, prompts: list[str]) -> list[str]:
 
 
 def prompts() -> list[str]:
-    import agent
-    import correlate
-    import handoffs
-    import supervisor
-    return [agent.SYSTEM, correlate.SWEEP_SYSTEM, supervisor.RESEARCHER, supervisor.WRITER, supervisor.SUPERVISOR,
-            handoffs.RESEARCHER, handoffs.HANDOFF_WRITER]
+    from pipeline import PROMPTS  # one list: the prompts memory.scrub removes are the ones this check looks for
+    return PROMPTS
 
 
 if __name__ == "__main__":

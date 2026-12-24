@@ -83,6 +83,7 @@ def test_memory_has_no_prompt_text(setup: str):
     hits = {i: leaked(saved, prompts()) for i, saved in enumerate(outcome(setup)["saved"])}
     hits = {i: h for i, h in hits.items() if h}
     t.log_outputs({"saved": len(outcome(setup)["saved"]), "leaks": hits})
+    t.log_feedback(key="scrubbed", score=outcome(setup)["scrubbed"])  # informational: what the model leaked and code cut
     assert outcome(setup)["saved"], "remember() saved nothing"
     assert not hits, hits
 

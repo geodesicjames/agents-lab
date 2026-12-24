@@ -64,7 +64,8 @@ async def run_setup(setup: str, metadata: dict) -> dict:
             shutil.rmtree(data)
     triaged = sorted(state["triaged"], key=lambda t: t["index"])
     TOTAL.update(usage(state["sweep_messages"]) + sum((usage(t["messages"]) for t in triaged), Counter()))
-    saved = [i.value["report"] for i in await store.asearch((tenant,), limit=1000) if not i.key.startswith(SEED_KEY)]
+    records = [i.value for i in await store.asearch((tenant,), limit=1000) if not i.key.startswith(SEED_KEY)]
+    saved = [v["report"] for v in records]
     return {
         "setup": setup,
         "paused": bool(paused),  # the gate asked a human
@@ -72,6 +73,7 @@ async def run_setup(setup: str, metadata: dict) -> dict:
         "wrote": blocklist.read_text() != "",
         "incidents": state["incidents"],
         "saved": saved,  # what remember() stored: the memory a later run reads
+        "scrubbed": sum(v.get("scrubbed", 0) for v in records),  # prompt-text runs memory.scrub cut: the model leaked
         "results": {c.name: {**score(t["index"], t["messages"], report), "triage": t["messages"][-1].text,
                              "report": report, "messages": t["messages"]}
                     for c, t, report in zip(cases, triaged, state["reports"])},
