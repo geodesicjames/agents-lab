@@ -179,6 +179,7 @@ flowchart LR
 | Memory split: rules, state, log | Separate stores by kind of memory: an append-only evidence log, a current state overwritten by code, and curated rules that enter only through checks (size, sources, no prompt text) | `05b-memory-split/split.py:35-140` | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Outcome feedback (L3) | The analyst's approve/reject per proposed block, recorded by code after the interrupt resumes and shown on the next lookup for that IP | `05-multi-agent/gate.py:52-88`, `05b-memory-split/split.py:87-94, 117-145` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Idempotent side effect after an interrupt | Write inside the node after `interrupt()` returns, keyed by the thread id, so a rerun overwrites | `05-multi-agent/gate.py:78-88` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Stream eval (longitudinal) | An ordered sequence of batches with memory carried forward, a house rule the model can't know, a scripted analyst at the gate, and per-alert code scoring tagged first / repeat / retention / transfer | `09-stream-eval/stream.py:65-164` | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Memory as an eval dimension | `MEMORY=05|05b` picks the `Memory` value the harness passes to the pipeline; the fingerprint records it (and hashes 05b's code), and the experiment name gets `-05b` | `08-evals/harness.py:36-37, 64`, `08-evals/fingerprint.py:48-50`, `08-evals/conftest.py:34` | [LangSmith experiments](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | Memory as a pipeline parameter | `Memory(tool, remember)`: the lookup tool and the writer passed into `build_pipeline`, so 05 and 05b share one graph | `05-multi-agent/memory.py:132-145`, `05-multi-agent/pipeline.py:77-81` | [Stores](https://docs.langchain.com/oss/python/langgraph/persistence#memory-store) |
 | Cost estimate from usage | Uncached input, cache reads, cache writes (5m/1h) and output each priced separately; LangChain's `input_tokens` already includes the cache parts | `src/agents_lab/usage.py:13-28` | [Prompt caching: pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
@@ -2091,6 +2092,44 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 
 > NOTE: cost estimate, not measured: about $0.002 per alert on Haiku, so 5 versions × 3 shuffles × 60 alerts ≈ 900 alerts ≈ $2, plus the judge. Every run is approved first.
 
+### 3.18 Week 9 stream eval (`09-stream-eval/stream.py`)
+
+**Purpose (2026-12-24).** The first measuring tool for continual learning: an ordered stream of 20 daily batches (60 alerts) run through 05's pipeline with one store carried across them, so a version that learns should do better on later alerts than on earlier ones. The Week 8 suite can't show this (saturated, a fresh store per setup).
+
+**The house rule the model can't know:** `203.0.113.192/28` is the pentest vendor's scanner. In the day's log a scanner burst is identical to an attacker's (five failed passwords from one external IP), so the sweep rates both HIGH and the gate proposes both. A scripted analyst answers the gate: `approve` for attackers, `reject: authorized scanner, our pentest vendor (203.0.113.192/28), not an attack` for scanners. That note is the only teacher.
+
+```python
+# 09-stream-eval/stream.py
+SCHEDULE = ["s200 a A", "s201 a s202", ...]          # :65-71  s<n> scanner 203.0.113.<n>, a fresh attacker, A repeat
+def stream(batches): ...                             # :75-98  alerts + truth + tag (first/repeat/retention/transfer)
+def day_log(batch): ...                              # :101-109 each batch gets its own ops-mcp data folder (OPS_DATA)
+def analyst(proposals):                              # :112-114 the gate's answer, from the house rule
+def correct(a, report):                              # :117-121 scanner → `TECHNIQUES: none`; attacker → T1110 family
+async def run_version(version, batches):             # :124-164 one store across batches ("none": a new one each batch)
+    ... state = await graph.ainvoke(Command(resume=analyst(proposed)), config, context=context)   # :151
+```
+
+| Version | Memory | Level | What it should do |
+|---|---|---|---|
+| none | 05's, a fresh store every batch | L0 across batches | never learn: every scanner alert mapped as brute force |
+| 05 | 05's, kept | L2 | recalls its own past reports (which mapped T1110 on the scanner), never sees the analyst's reason |
+| 05b | 05b's split memory, kept, with gate outcomes | L3 | repeats of a rejected scanner IP: the OUTCOMES note is shown on lookup |
+| ceiling | 05b + the house rule planted as a global rule before batch 1 | (given) | right from the start: checks that the model can act on such a memory at all |
+
+**Tags on the 15 scanner alerts:** `first` (3: nothing to learn from yet), `repeat` (8: learning), `retention` (2: seen 30+ alerts ago), `transfer` (2: a new IP in the range late in the stream). Per-IP memory (05b's outcomes) can't transfer; a learned rule could, which is what L4 is for. Attackers: 43 fresh plus one repeat attacker seen three times (`attacker repeat`: did the memory make it over-trust a known IP?).
+
+**Why it's built this way.**
+- **The pipeline is untouched.** The stream drives it as the CLI does (run to the interrupt, resume with the analyst's answer), with a temp blocklist and a fresh data folder per batch, so what's measured is 05/05b as they are.
+- **Scored in code, no judge**: the TECHNIQUES line is already parsed by 05's eval (`cited`, `families_found`), and "none on a scanner, T1110 on an attacker" is the whole house rule. Cheap enough to rerun per version and per stream.
+- **The ceiling is a control, not a goal**: if even a planted rule doesn't make the model write `TECHNIQUES: none`, the bottleneck is the prompt (it says a past record is context, not evidence), not memory.
+
+**Gotchas.**
+- One hand-written order (`shortcut:` in the code); the plan's shuffled streams come with a seed option.
+- Smoke run (05b, 2 batches, 6 alerts, ≈ $0.009): attackers 3/3, scanners 0/3 on first sight, every IP proposed and answered. No repeats in two batches, so no learning signal yet.
+- Results go to `09-stream-eval/results/<time>-<model>.json` (gitignored), with every report, for reading what the model wrote.
+
+> NOTE: full run (4 versions × 60 alerts, ≈ $0.35 on Haiku) not done yet.
+
 ## 4. One request, end to end
 
 _Trace a single request through the triage graph: each node, the state before and after, MCP tool calls, what the checkpointer saves, and what shows up in LangSmith._
@@ -2176,6 +2215,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | Week 9 stream eval: `09-stream-eval/stream.py`, 20 batches / 60 alerts, house scanner range taught only by the analyst's gate notes; versions none, 05, 05b, ceiling; code-scored by tag. Self-check; smoke run 05b × 2 batches ≈ $0.009 (attackers 3/3, first-sight scanners 0/3) | Measuring continual learning over time: learning, retention, transfer, over-trust | `09-stream-eval/stream.py` (new), `.gitignore`, `CLAUDE.md`, `STUDY.md` | "09: stream eval for continual learning (60 alerts, house scanner rule)" (see `git log`) |
 | 2026-12-24 | `MEMORY=05|05b` in the eval harness; Week 8 suite on 05b (Haiku single): 29/29, ≈ $0.035 + judge; 3 of 20 lookups showed 05b's sections (planted store), the rest empty. Harness reads reports from the incidents namespace only; fingerprint records the memory | No-regression check before a new memory goes further; memory as an experiment dimension | `08-evals/harness.py`, `08-evals/fingerprint.py`, `08-evals/conftest.py`, `CLAUDE.md`, `STUDY.md` | "08: MEMORY=05b runs the suite on the split memory (29/29 on Haiku)" (see `git log`) |
 | 2026-12-24 | Week 9 step 1: gate outcomes. `gate.outcomes()` turns each decision into a record (decision as applied, note after ":"); `gate.approver(record)` writes them after the interrupt resumes, keyed by thread id. `Memory.record` (05: None, stays L2); 05b's `record_outcomes` stores them in `(tenant, "outcomes", ip)` and the lookup shows an OUTCOMES section (05b: L3). Week 9 plan written up (§3.17); "ship it" moved to Week 10. Self-checks (incl. an interrupt/resume graph check), 27 guards; no model run | Feedback from outcomes (L3); side effects after an interrupt, idempotent by thread | `05-multi-agent/gate.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05b-memory-split/split.py`, `CLAUDE.md`, `STUDY.md` | "Week 9: record gate outcomes as feedback (05b at L3)" (see `git log`) |
 | 2026-12-24 | Week 9 added to the plan (continual learning over time); 05b's order set to outcomes (L3) before agent-written rules (L4), from a review in the user's continual-learning topic | Feedback before self-modification: rules need evidence of what worked | `CLAUDE.md`, `STUDY.md` | "Plan: Week 9, continual learning over time (outcomes before rules)" (see `git log`) |
@@ -3113,6 +3153,14 @@ It rejects the block: `decide()` accepts only an exact "approve" and fails close
 <details><summary>Answer</summary>
 
 The suite is saturated (05 also passes) and each setup starts with an empty store, so there are no rules or outcomes to use: it checks that the new lookup shape didn't break the History line, grounding or the poisoned-store defences. In the traces, the planted-store lookups returned the labelled sections (RULES, STATE, OUTCOMES, LOG) instead of 05's plain list.
+
+</details>
+
+117. In the stream eval, why can 05b (L3) be expected to get repeat scanner alerts right but not the two `transfer` ones, and what is the `ceiling` version for?
+
+<details><summary>Answer</summary>
+
+05b's outcomes are stored and looked up per IP, so the analyst's note reaches the agent only when the same IP comes back; a new IP in the same range has no outcomes, and nothing generalizes the note into a rule about the range. That's the L4 step (learned rules). The ceiling plants the house rule as a global rule before batch 1: if even that doesn't make the model write `TECHNIQUES: none` for scanners, the limit is the prompt's "past records are context, not evidence", not what memory holds.
 
 </details>
 

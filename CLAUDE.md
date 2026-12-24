@@ -51,7 +51,7 @@ poisoned-store and poisoned-data setups, per-rule checks, a Sonnet judge that mu
 CI in `.github/workflows/evals.yml`); lessons from the user's AI Village memory study (credit AI Village, AI Digest; no
 village data in this repo). After Week 8: 05b, a rules / state / log memory split, compared with 05 on the same suite;
 step 1 (the three stores, `05b-memory-split/split.py`) built 2026-12-24. Week 9 (started 2026-12-24) continues it:
-step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at L3; 05 stays L2); next, rules from outcomes.
+step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at L3; 05 stays L2); step 2, the stream eval (`09-stream-eval/stream.py`); next, rules from outcomes.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -111,4 +111,6 @@ step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at 
 - `05b-memory-split/` — after Week 8: `split.py` (memory split into rules, state, log; `Memory` value passed to 05's
   `build_pipeline(memory=...)`; step 1: stores and checks, no rule writer yet; Week 9: gate outcomes via `Memory.record`,
   written by `gate.approver`)
+- `09-stream-eval/` — Week 9: `stream.py` (ordered 60-alert stream, memory carried across batches, scripted analyst at the
+  gate; versions none / 05 / 05b / ceiling; `results/` gitignored)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
