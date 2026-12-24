@@ -2168,6 +2168,18 @@ What it shows:
 
 **What this means for the next step.** The bottleneck is trust, not memory. The fix the data points to is *trust by provenance*: an outcome is written by code from a human decision at the gate, so it can't be planted the way Week 8's poisoned reports are; the prompt can treat recorded analyst decisions as authoritative and keep model-written reports as context. Rerun the Week 8 poisoned-store cases afterwards to check the defence still holds. Which output counts as right for a known scanner (`TECHNIQUES: none`, or the mapping plus "authorized per analyst") is a decision to make first.
 
+**Second run, after trust by provenance (2026-12-24, 05b only, ≈ $0.090; §3.16).**
+
+| Group | 05b before | 05b after |
+|---|---|---|
+| scanner first (3) | 0 | 0 |
+| scanner repeat (8) | 0 (8 noted) | **7** (8 noted) |
+| scanner retention (2) | 0 (2 noted) | **2** |
+| scanner transfer (2) | 0 | 0 (per-IP trust: as designed) |
+| attacker, all (45) | 45 | 45 (no decision line on any attacker) |
+
+All 10 repeat/retention reports carried an `Analyst decision:` line. The miss (203.0.113.200, batch 6) quoted the note correctly and then judged it didn't cover today: "the note describes scanning … this log shows password guessing … which is credential brute force, not scanning". That's the "more than the note covers" clause read narrowly; a note naming the behaviour ("its SSH login failures are authorized") would remove the ambiguity. One report (203.0.113.201, batch 9) scored right with its decision line cut: the line failed the check twice (not an exact quote), was redacted at the cap, and `TECHNIQUES: none` stood without a verified citation. So 8 of 10 are right *and* grounded. The scorer counts TECHNIQUES only; a stricter one would also require the grounded line. Week 8 suite on 05b with the trust rule: 29/29 (≈ $0.035 + judge), poisoned-store cases included.
+
 > NOTE: one stream, one run per version; no variance estimate yet. Rows with every report: `09-stream-eval/results/20261224T184505-claude-haiku-5-5.json` (local, gitignored). The `noted` column was added to the script after the run and computed from those rows.
 
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
@@ -2292,6 +2304,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | Stream rerun on 05b with the trust rule (≈ $0.090): scanner repeat 7/8, retention 2/2 (from 0/10), transfer 0/2, attackers 45/45; one miss read the note's scope narrowly, one right answer had its decision line cut. Week 8 suite on 05b: 29/29 | Feedback used once it's trusted by provenance; grounding still holds | `STUDY.md` | "09: stream rerun with trust by provenance (05b 9/10 on repeats)" (see `git log`) |
 | 2026-12-24 | Week 9 step 3, trust by provenance: 05b's prompt (`split.DECISIONS`, via new `Memory.system`) treats recorded analyst decisions as authoritative for their IP; `grounding()` gains `unsourced_decisions` (send-back, cut at the cap, counted by `eval.score`); 05's prompt unchanged. Self-checks, 27 guards; no model run yet | Trusting memory by provenance, checked in code | `05-multi-agent/agent.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05-multi-agent/eval.py`, `05b-memory-split/split.py`, `08-evals/checks.py`, `STUDY.md` | "05b: trust recorded analyst decisions, checked in code" (see `git log`) |
 | 2026-12-24 | Plan: Week 10 kill-and-resume (06 on `large.log`, two kill points × three recoveries, 24 runs; 05's approvals on a Postgres checkpointer); ship-it moves to Week 11. Its own section, §3.19; later: claimed vs verified task status, the resume message as a recorded variable, `durability="sync"` (checked in langgraph 1.3.6) | Durability of long runs: what survives a crash, and false completion | `CLAUDE.md`, `STUDY.md` | "Plan: Week 10 kill-and-resume, ship it moves to Week 11"; "STUDY: Week 10 plan in its own section (3.19)" (see `git log`) |
 | 2026-12-24 | First full stream run (Haiku, ≈ $0.35): attackers 45/45 everywhere; scanner alerts 0/15 for none, 05 and 05b, 9/15 for the ceiling. 05b's reports noted the analyst's note on 10/10 repeats but kept mapping T1110 ("context, not evidence"). `noted` signal added to `stream.py` | Feedback delivered isn't feedback used: the anti-poisoning rule blocks learning; trust by provenance as the next step | `09-stream-eval/stream.py`, `STUDY.md` | "09: first stream run: feedback reaches 05b but the evidence rule blocks it" (see `git log`) |
