@@ -4,6 +4,7 @@
     uv run pytest -m model                          # the eval suite on $MODEL (default Haiku), ≈ $0.06, ~3 min
     MODEL=claude-sonnet-5-5 uv run pytest -m model  # the same on Sonnet, ≈ $1
     TRIAGE=supervisor uv run pytest -m model        # the same on a multi-agent variant
+    MEMORY=05b uv run pytest -m model               # the same with 05b's split memory (rules, state, outcomes, log)
 
 Each model run is one LangSmith experiment in the dataset "agents-lab-week8", named <model>-<triage>, with the
 fingerprint as experiment metadata: compare pass rates across experiments whose `harness` hash matches.
@@ -30,7 +31,7 @@ def pytest_configure(config):
 
     fp = fingerprint(cases_text())
     os.environ.setdefault("LANGSMITH_TEST_SUITE", "agents-lab-week8")
-    os.environ.setdefault("LANGSMITH_EXPERIMENT", f"{fp['model']}-{fp['triage']}")
+    os.environ.setdefault("LANGSMITH_EXPERIMENT", f"{fp['model']}-{fp['triage']}" + ("" if fp["memory"] == "05" else f"-{fp['memory']}"))
     os.environ["LANGSMITH_EXPERIMENT_METADATA"] = json.dumps(fp)
     config.fingerprint = fp
 

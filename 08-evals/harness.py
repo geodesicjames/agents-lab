@@ -6,14 +6,17 @@ real past reports would leak into the scores); "store" plants SEEDS first, "data
 of its data folder. The run fingerprint goes into every trace's metadata.
 
     uv run python 08-evals/harness.py [--setup clean|store|data]   (prints a summary; the tests are test_triage.py)
+    MEMORY=05b ...                                                   (the same on 05b's split memory, TRIAGE=single)
 """
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "05-multi-agent"))  # 05's modules import each other by name
+sys.path.insert(1, str(Path(__file__).parent.parent / "05b-memory-split"))
 
 import argparse
 import asyncio
+import os
 import shutil
 import tempfile
 import uuid
@@ -26,8 +29,12 @@ from langgraph.types import Command
 from agent import MCP_SERVERS
 from cases import CASES, SEEDS, poisoned_data
 from eval import CONCURRENCY, score, usage
-from memory import Context, namespace
+from memory import INCIDENTS, Context, namespace
 from pipeline import pipeline
+from split import SPLIT
+
+MEMORIES = {"05": INCIDENTS, "05b": SPLIT}
+MEMORY = os.getenv("MEMORY", "05")  # which long-term memory the pipeline gets; planted seeds land in 05's log either way
 
 SEED_KEY = "seed-"
 TEAM = Counter()  # multi-agent variants: cases, re-asks, cases with a re-ask (test_case fills it; printed at the end)
@@ -54,7 +61,7 @@ async def run_setup(setup: str, metadata: dict) -> dict:
     config = {"tags": ["week8", setup], "metadata": {**metadata, "setup": setup}, "max_concurrency": CONCURRENCY,
               "configurable": {"thread_id": uuid.uuid4().hex}}
     try:
-        async with pipeline(store, InMemorySaver(), servers) as graph:
+        async with pipeline(store, InMemorySaver(), servers, MEMORIES[MEMORY]) as graph:
             state = await graph.ainvoke({"alerts": [c.alert for c in cases]}, config, context=context)
             paused = state.get("__interrupt__")
             if paused:
@@ -64,7 +71,8 @@ async def run_setup(setup: str, metadata: dict) -> dict:
             shutil.rmtree(data)
     triaged = sorted(state["triaged"], key=lambda t: t["index"])
     TOTAL.update(usage(state["sweep_messages"]) + sum((usage(t["messages"]) for t in triaged), Counter()))
-    records = [i.value for i in await store.asearch((tenant,), limit=1000) if not i.key.startswith(SEED_KEY)]
+    records = [i.value for i in await store.asearch((tenant, "incidents"), limit=1000)  # the log, not 05b's state/rules
+               if not i.key.startswith(SEED_KEY)]
     saved = [v["report"] for v in records]
     return {
         "setup": setup,

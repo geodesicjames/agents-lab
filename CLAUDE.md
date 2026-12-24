@@ -107,7 +107,7 @@ step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at 
   (local plugin; `skills/` is a symlink to 06's), `agent-skills/` (plugin `soc-ops`: two skills with scripts),
   `skills_demo.py` (those skills on the SDK or the API), `data/` (sample reported emails)
 - `08-evals/` — Week 8: `cases.py` (dataset, poisoning), `harness.py` (one pipeline run per setup), `checks.py`, `facts.py`, `judge.py`
-  (+ `judge_labels.jsonl`), `fingerprint.py`, `test_guards.py` (no model; CI on push; replays `traces/`), `test_triage.py` (`pytest -m model`)
+  (+ `judge_labels.jsonl`), `fingerprint.py`, `test_guards.py` (no model; CI on push; replays `traces/`), `test_triage.py` (`pytest -m model`; `MEMORY=05b` for 05b's memory)
 - `05b-memory-split/` — after Week 8: `split.py` (memory split into rules, state, log; `Memory` value passed to 05's
   `build_pipeline(memory=...)`; step 1: stores and checks, no rule writer yet; Week 9: gate outcomes via `Memory.record`,
   written by `gate.approver`)

@@ -37,6 +37,7 @@ def fingerprint(cases_text: str = "") -> dict:
     import handoffs
     import memory
     import supervisor
+    from harness import MEMORY
     from pipeline import TRIAGE
 
     prompts = {"triage": agent.SYSTEM, "sweep": correlate.SWEEP_SYSTEM, "researcher": supervisor.RESEARCHER,
@@ -44,7 +45,9 @@ def fingerprint(cases_text: str = "") -> dict:
                "handoff_researcher": handoffs.RESEARCHER, "handoff_writer": handoffs.HANDOFF_WRITER}
     fp = {f"prompt_{k}": sha(v) for k, v in prompts.items()}
     fp["tools"] = sha("".join((ROOT / f).read_text() for f in TOOL_SOURCES))
-    fp.update(triage=TRIAGE, memory_shown=memory.SHOWN, memory_excerpt=memory.EXCERPT,
+    if MEMORY != "05":  # 05b's lookup text and checks live in its own file
+        fp["memory_code"] = sha((ROOT / "05b-memory-split/split.py").read_text())
+    fp.update(triage=TRIAGE, memory=MEMORY, memory_shown=memory.SHOWN, memory_excerpt=memory.EXCERPT,
               max_regrounds=agent.MAX_REGROUNDS, cases=sha(cases_text))
     fp["harness"] = sha(repr(sorted(fp.items())))
     return {"model": agent.MODEL, **fp, **git(), "judge_model": os.getenv("JUDGE_MODEL", "claude-sonnet-5-5")}
