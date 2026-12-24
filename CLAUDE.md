@@ -77,10 +77,11 @@ step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at 
   L2, L3, L4 and an all-rules ceiling, shuffled streams, one-store ablations. The Week 8 suite stays the safety check.
 - **Week 10 — Kill and resume (added 2026-12-24, from the user's long-horizon agents topic).** Does a long run survive
   being interrupted? On 06's `large.log` task (six attackers, baseline 4/4, ≈ $0.05–0.07): kill (`os._exit` in a
-  subprocess) after the first researcher's notes and midway through a researcher; recover with files as they are, files
+  subprocess) after the first researcher's notes, midway through a researcher, and just after a notes write before the
+  researcher returns (files and checkpoint disagree); recover with files as they are, files
   + a code-written progress file mirroring the todo list, or a Postgres checkpoint. Measure attackers found, research
   repeated, cost, false completion (a confident report missing planned work). "Start over" = cost before the kill + a
-  normal run. 4 runs per cell, 24 runs ≈ $1.5–2 on Haiku. Opt-in parameters in `research.py` (no 06b); experiment in
+  normal run. 4 runs per cell, 36 runs ≈ $2–3 on Haiku. Opt-in parameters in `research.py` (no 06b); experiment in
   `10-kill-resume/` (STUDY.md §3.19). Also 05's approvals with a Postgres checkpointer (resume a paused batch in a new process).
 - **Week 11 — Ship it (moved from Week 9, then Week 10, 2026-12-24).** Containerize the project.
 - **Week 5 — Agentic RAG, memory, multi-agent (built).** Retrieval as a tool the agent calls on

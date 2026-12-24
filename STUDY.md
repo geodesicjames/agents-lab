@@ -2188,11 +2188,13 @@ Researchers write notes only when they finish (`research.py:64`), so a kill midw
 
 | Kill point | Recovery | What the new run gets |
 |---|---|---|
-| after the first researcher's notes; midway through a researcher | files as they are | the existing workspace, no record of the plan |
+| after the first researcher's notes; midway through a researcher; just after a researcher writes its notes, before it returns | files as they are | the existing workspace, no record of the plan |
 | (both) | files + progress file | the same, plus planned tasks and their status, mirrored by code from `write_todos` |
 | (both) | checkpoint | full graph state from a Postgres checkpointer, same thread id |
 
-"Start over" needs no runs of its own: its cost is what was spent before the kill plus one normal run. 2 kill points × 3 recoveries × 4 runs = 24 runs, ≈ $1.5–2 on Haiku. Measured: attackers found, research repeated (researchers run again), total cost, and **false completion** (the report reads as complete while planned research is missing).
+"Start over" needs no runs of its own: its cost is what was spent before the kill plus one normal run. 3 kill points × 3 recoveries × 4 runs = 36 runs, ≈ $2–3 on Haiku.
+
+**The third kill point: checkpoint and files disagree** (added from the user's long-horizon topic). A checkpoint and the workspace are two records of the same run, paired by thread id and workspace path. Killed just after a researcher's notes write and before it returns, the files say the research is done while the checkpoint (even with `durability="sync"`) says the `task` call is still open, so a resume reruns the researcher. In the installed deepagents (0.7.55), `FilesystemBackend.write` overwrites an existing file, so the rerun either silently replaces its notes or, with a different file name, leaves two versions of the same research for the lead to reconcile. With the progress file it shows as claimed in progress, notes present, not verified: a state the other kill points don't produce. How the agent handles the disagreement may be the most interesting result. Measured: attackers found, research repeated (researchers run again), total cost, and **false completion** (the report reads as complete while planned research is missing).
 
 **Design choices.**
 - **No 06b.** Resuming changes how the agent is run, not what it is: `research.py` gets opt-in parameters (checkpointer, thread id, reuse a workspace, progress mirror); defaults stay as now. The experiment imports 06's agent, as `09-stream-eval/` imports 05's pipeline.
