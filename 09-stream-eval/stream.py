@@ -131,7 +131,7 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
     store, rows, total = InMemoryStore(), [], Counter()
     if version == "ceiling":
         await store.aput(rules_ns(tenant), "house-scanner", {"text": HOUSE_RULE, "sources": ["house"], "ips": [],
-                                                            "updated_at": datetime.now(UTC).isoformat()})
+                                                            "updated_at": "2026-11-30T23:00:00+00:00"})
     for batch in batches:
         if version == "none":
             store = InMemoryStore()
@@ -143,7 +143,8 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
         config = {"tags": ["week9", "stream", version], "max_concurrency": CONCURRENCY,
                   "metadata": {"version": version, "batch": batch[0]["batch"], "model": MODEL},
                   "configurable": {"thread_id": f"{tenant}-b{batch[0]['batch']}"}}
-        context = Context(tenant=tenant, blocklist=str(blocklist))
+        # the batch's day as the run's clock: memory records (and what the lookup shows) carry stream time
+        context = Context(tenant=tenant, blocklist=str(blocklist), now=f"{batch[0]['day']}T23:00:00+00:00")
         from pipeline import pipeline  # imported late: pipeline reads TRIAGE at import
         try:
             async with pipeline(store, InMemorySaver(), servers, memory) as graph:

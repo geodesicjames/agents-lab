@@ -19,7 +19,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 
 from agents_lab.blocklist import block_ip, blocked
-from memory import Context, tenant_of
+from memory import Context, clock, tenant_of
 
 # shortcut: the sample log uses TEST-NET ranges (192.0.2/24, 198.51.100/24, 203.0.113/24), which Python's is_private
 # and is_global treat as non-public, so only RFC 1918 and loopback count as internal here. Use is_global on real data.
@@ -51,10 +51,16 @@ NOTE_MAX = 200  # characters of analyst note kept per decision
 
 def outcomes(proposed: list[dict], approved: list[dict], answer) -> list[dict]:
     """The analyst's decision per proposal, as decide() applied it, plus any note after a colon ("reject: our scanner").
-    The note is kept even when the word before it isn't "approve": "approve: ok" was rejected, and the record says so."""
+    The note is kept even when the word before it isn't "approve": "approve: ok" was rejected, and the record says so.
+    No answer for an IP (a missing key, an empty value, a resume value that isn't a dict) is "unanswered": the gate
+    still rejects it (fail closed), but it isn't an analyst decision, and memory must never learn from it."""
     answer = answer if isinstance(answer, dict) else {}
-    return [{"ip": p["ip"], "host": p["host"], "reason": p["reason"],
-             "decision": "approved" if p in approved else "rejected",
+
+    def decision(p):
+        if p in approved:
+            return "approved"
+        return "rejected" if str(answer.get(p["ip"], "")).strip() else "unanswered"
+    return [{"ip": p["ip"], "host": p["host"], "reason": p["reason"], "decision": decision(p),
              "note": str(answer.get(p["ip"], "")).partition(":")[2].strip()[:NOTE_MAX]} for p in proposed]
 
 
@@ -76,14 +82,14 @@ def approve(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "_
 
 
 def approver(record=None):
-    """The approve node, plus record(store, tenant, outcomes, batch) for the analyst's decisions (L3 feedback).
+    """The approve node, plus record(store, tenant, outcomes, batch, now) for the analyst's decisions (L3 feedback).
     It runs after interrupt() returns, so once per decision; the batch id (thread) keys the records, so a rerun of
     this node after a failed write overwrites instead of counting a decision twice."""
     async def approve_node(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "__end__"]]:
         cmd = approve(state, runtime)
         if record and cmd.update.get("outcomes") and runtime.store is not None:
             await record(runtime.store, tenant_of(runtime), cmd.update["outcomes"],
-                         get_config()["configurable"].get("thread_id", "no-thread"))
+                         get_config()["configurable"].get("thread_id", "no-thread"), clock(runtime))
         return cmd
     return approve_node
 
@@ -110,7 +116,9 @@ if __name__ == "__main__":
     ans = {"203.0.113.45": "approve", "198.51.100.7": "reject: pentest vendor, ticket 88"}
     o = outcomes(got, decide(got, ans), ans)
     assert [(x["decision"], x["note"]) for x in o] == [("approved", ""), ("rejected", "pentest vendor, ticket 88")], o
-    assert outcomes(got, [], "approve")[0]["decision"] == "rejected"
+    assert [x["decision"] for x in outcomes(got, [], "approve")] == ["unanswered"] * 2  # not a dict: no answers
+    assert [x["decision"] for x in outcomes(got, [], {"203.0.113.45": " ", "198.51.100.7": "no"})] == \
+        ["unanswered", "rejected"]  # blank is no answer; anything else not "approve" is a rejection
 
     # the node in a one-node graph: pause, resume, and record exactly once, after the decision
     import asyncio
@@ -123,8 +131,8 @@ if __name__ == "__main__":
 
     calls = []
 
-    async def record(store, tenant, outs, batch):
-        calls.append((tenant, [x["decision"] for x in outs], batch))
+    async def record(store, tenant, outs, batch, now):
+        calls.append((tenant, [x["decision"] for x in outs], batch, now))
 
     class S(TypedDict, total=False):
         incidents: list
@@ -140,10 +148,10 @@ if __name__ == "__main__":
         g.add_edge(START, "approve")
         graph = g.compile(checkpointer=InMemorySaver(), store=InMemoryStore())
         cfg = {"configurable": {"thread_id": "b1"}}
-        ctx = Context(tenant="t1", blocklist=tempfile.mktemp())
+        ctx = Context(tenant="t1", blocklist=tempfile.mktemp(), now="2026-12-05T12:00:00+00:00")
         await graph.ainvoke({"incidents": inc}, cfg, context=ctx)
         assert calls == [], calls  # paused at the interrupt: nothing recorded yet
         await graph.ainvoke(Command(resume=ans), cfg, context=ctx)
-        assert calls == [("t1", ["approved", "rejected"], "b1")], calls
+        assert calls == [("t1", ["approved", "rejected"], "b1", "2026-12-05T12:00:00+00:00")], calls
     asyncio.run(graph_check())
     print("ok")

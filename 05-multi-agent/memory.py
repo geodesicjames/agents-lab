@@ -34,6 +34,13 @@ class Context:
     """Run-scoped settings, passed as `graph.ainvoke(..., context=Context(...))`; nested agents inherit it."""
     tenant: str = "default"  # memory namespace (this file)
     blocklist: str = str(BLOCKLIST)  # the approval gate's firewall list (gate.py); the eval uses a temp file
+    now: str | None = None  # simulated time for memory records (ISO 8601), e.g. a stream's day; None: the wall clock
+
+
+def clock(runtime) -> str:
+    """The time memory records carry: the run's simulated time if it has one, else now (UTC, to the second)."""
+    ctx = runtime.context if runtime is not None else None
+    return (ctx.now if ctx is not None and ctx.now else None) or datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def tenant_of(runtime) -> str:
@@ -92,12 +99,12 @@ def scrub(report: str, prompts: list[str]) -> tuple[str, int]:
 
 
 async def remember(store: BaseStore, tenant: str, alert: str, report: str, ips: list[str],
-                   prompts: list[str] = ()) -> None:
+                   prompts: list[str] = (), now: str | None = None) -> None:
     """Save one triage report under each of the given IPs, without text copied from `prompts`."""
     report, scrubbed = scrub(report, list(prompts))
     lines = TECHNIQUES_LINE.findall(report)
     value = {"alert": alert, "report": report, "techniques": lines[-1].strip() if lines else "TECHNIQUES: ?",
-             "triaged_at": datetime.now(UTC).isoformat(timespec="seconds"),
+             "triaged_at": now or datetime.now(UTC).isoformat(timespec="seconds"),
              "scrubbed": scrubbed}  # runs of prompt text cut: the model's leaking stays measurable
     key = uuid.uuid4().hex  # same key in every IP's namespace: one incident, several index entries
     for ip in ips:
@@ -129,10 +136,12 @@ async def search_past_incidents(ip: str, runtime: ToolRuntime[Context]) -> str:
     return await past_incidents(runtime.store, tenant_of(runtime), ip)
 
 
-async def remember_batch(store: BaseStore, tenant: str, triaged: list[dict], incidents: list, prompts: list[str]) -> None:
+async def remember_batch(store: BaseStore, tenant: str, triaged: list[dict], incidents: list, prompts: list[str],
+                         now: str) -> None:
     """05's writer: each triage report into the incident log; the sweep's incidents aren't kept."""
     for t in triaged:
-        await remember(store, tenant, t["alert"], t["messages"][-1].text, alert_ips(t["alert"], t["messages"]), prompts)
+        await remember(store, tenant, t["alert"], t["messages"][-1].text, alert_ips(t["alert"], t["messages"]), prompts,
+                       now)
 
 
 @dataclass(frozen=True)
@@ -140,8 +149,9 @@ class Memory:
     """A pipeline's long-term memory: the lookup tool the triage agent gets, the writer the remember node calls, and
     optionally a recorder for the analyst's approve/reject decisions at the gate (None: decisions aren't kept)."""
     tool: BaseTool
-    remember: Callable[[BaseStore, str, list[dict], list, list[str]], Awaitable[None]]  # store, tenant, triaged, incidents, prompts
-    record: Callable[[BaseStore, str, list[dict], str], Awaitable[None]] | None = None  # store, tenant, outcomes, batch
+    # store, tenant, triaged, incidents, prompts, now (memory.clock: the run's simulated or wall-clock time)
+    remember: Callable[[BaseStore, str, list[dict], list, list[str], str], Awaitable[None]]
+    record: Callable[[BaseStore, str, list[dict], str, str], Awaitable[None]] | None = None  # + outcomes, batch, now
     system: str | None = None  # the triage prompt for this memory (None: agent.SYSTEM); 05b adds its trust rule
 
 

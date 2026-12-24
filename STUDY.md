@@ -180,6 +180,8 @@ flowchart LR
 | Outcome feedback (L3) | The analyst's approve/reject per proposed block, recorded by code after the interrupt resumes and shown on the next lookup for that IP | `05-multi-agent/gate.py:52-88`, `05b-memory-split/split.py:87-94, 117-145` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Idempotent side effect after an interrupt | Write inside the node after `interrupt()` returns, keyed by the thread id, so a rerun overwrites | `05-multi-agent/gate.py:78-88` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Stream eval (longitudinal) | An ordered sequence of batches with memory carried forward, a house rule the model can't know, a scripted analyst at the gate, and per-alert code scoring tagged first / repeat / retention / transfer | `09-stream-eval/stream.py:65-164` | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Unanswered is not a decision | The gate fails closed on a missing answer, but records it as `unanswered`, which memory keeps and never shows or learns from | `05-multi-agent/gate.py:52-64`, `05b-memory-split/split.py:100-109, 138-141` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Simulated clock | The run's time travels in the context (`Context.now`, `memory.clock`) and is passed to every memory writer, so a simulated stream's records carry stream days | `05-multi-agent/memory.py:37-43`, `05-multi-agent/pipeline.py:107`, `09-stream-eval/stream.py:147` | [Runtime context](https://docs.langchain.com/oss/python/langgraph/graph-api#runtime-context) |
 | Trust by provenance | Memory is trusted by where it came from: analyst decisions recorded by code at the gate are authoritative for their IP; model-written reports stay context. A code check requires a quoted, returned, rejected outcome for the alert's IP | `05b-memory-split/split.py:40-47, 174`, `05-multi-agent/agent.py:66-90, 110, 181` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Memory as an eval dimension | `MEMORY=05|05b` picks the `Memory` value the harness passes to the pipeline; the fingerprint records it (and hashes 05b's code), and the experiment name gets `-05b` | `08-evals/harness.py:36-37, 64`, `08-evals/fingerprint.py:48-50`, `08-evals/conftest.py:34` | [LangSmith experiments](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | Memory as a pipeline parameter | `Memory(tool, remember)`: the lookup tool and the writer passed into `build_pipeline`, so 05 and 05b share one graph | `05-multi-agent/memory.py:132-145`, `05-multi-agent/pipeline.py:77-81` | [Stores](https://docs.langchain.com/oss/python/langgraph/persistence#memory-store) |
@@ -1069,6 +1071,7 @@ def approver(record=None):                         # :78-88  the node the pipeli
 - **Recorded after `interrupt()` returns**, inside the node: the first pass stops at the interrupt, so only the resumed pass reaches `record`. That keeps the rule above (no side effects before the interrupt) without a new node or a change to `approve`'s routing.
 - **Keyed by batch (the thread id)**, so a rerun of the node after a failed write overwrites instead of counting one decision twice. That matters later: a rule will need two *independent* outcomes.
 - **The note rides on the answer**: `"reject: pentest vendor"` is still a reject (`decide()` unchanged, fail-closed) and keeps "pentest vendor" as the note. `"approve: ok"` is a reject too, and the record says *rejected*: it records what the gate did, not what the analyst may have meant.
+- **Three decisions, not two** (2026-12-24, from the user's Week 9 build brief): `approved`, `rejected`, and `unanswered` for an IP with no answer (a missing key, a blank value, a resume value that isn't a dict; `gate.py:52-64`). The gate still rejects all of them, fail-closed, but only an answer is a decision. The bug it fixes: the Week 8 harness resumes with `{}` ("reject all", for safety), so on 05b every proposal was recorded as an analyst rejection, a lesson nobody taught. 05b records `unanswered` (what the gate saw) and its lookup never shows it.
 - **05 passes no recorder** (`Memory.record = None`), so 05 stays L2 and is the baseline; 05b passes `record_outcomes` (§3.16).
 - Self-check (`gate.py` `__main__`): a one-node graph with `InMemorySaver` pauses, records nothing, resumes, and records exactly once with the thread id.
 
@@ -2083,6 +2086,16 @@ def unsourced_decisions(messages):
 - **Scrubbed and leak-checked.** `remember_split` scrubs `DECISIONS` from saved reports too (`split.py:86`), and `08-evals/checks.prompts()` includes it.
 - **Scope: the IP only.** A rejection silences only that IP; the range is a rule (L4), so `transfer` should stay 0. Known risk: one wrong rejection silences an attacker on that IP (the stream's planned bad-feedback test).
 
+**Simulated time** (2026-12-24, from the build brief). Records used the wall clock, so in the stream every outcome, report and state line said 2026-12-24 whichever day it came from, and the agent noticed ("dated 2026-12-01 in their text, though both are stamped 2026-12-24"). Now the run's context carries the time:
+```python
+# 05-multi-agent/memory.py:37-43
+class Context: ...; now: str | None = None        # simulated time (ISO 8601); None: the wall clock
+def clock(runtime) -> str: ...                    # what memory records carry
+# the writers take it explicitly: Memory.remember(..., prompts, now), Memory.record(..., batch, now)
+# 05-multi-agent/pipeline.py:107, gate.py:92 pass clock(runtime); 09-stream-eval/stream.py:147 sets each batch's day
+```
+Explicit parameters rather than a global or a patched `datetime`: every writer's signature says it stamps a time, and 05's log gets the same clock as 05b's stores. Outcomes keep a wall-clock `recorded_at` too (to the microsecond, never shown), so two decisions at the same simulated time still sort in the order they were made (`split.py:100-109, 138-141`).
+
 > NOTE: outcomes are shown, not yet used. Nothing reads them to change behaviour except the agent reading its lookup, and the Week 8 suite never resumes with an approval or a note, so it can't measure their effect. That's the stream eval's job (§3.17).
 
 > NOTE: step 1 only. Planned order (Week 9, after a review from the user's continual-learning topic): outcomes before rules, because an agent rewriting its rules with no evidence of which ones worked is L4 without L3. Not built yet: analyst outcomes fed back from the gate, then the agent proposing rules, then rule rewrites with enforced size and named removals, and the longitudinal comparison with 05 (§3.17). `uv run python 05b-memory-split/split.py --run` runs 05's demo alerts with the split memory (model calls, not run yet).
@@ -2304,6 +2317,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | From the user's Week 9 build brief: gate outcomes have three values (`unanswered` for no answer: still rejected, never shown or learned; fixes the Week 8 harness recording "reject all" as analyst rejections on 05b), and a simulated clock (`Context.now`, `memory.clock`, passed to every memory writer; the stream sets each batch's day). Self-checks, 27 guards; no model run | Feedback only from real decisions; time as a run parameter | `05-multi-agent/gate.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "05b: unanswered outcomes and a simulated clock" (see `git log`) |
 | 2026-12-24 | Stream rerun on 05b with the trust rule (≈ $0.090): scanner repeat 7/8, retention 2/2 (from 0/10), transfer 0/2, attackers 45/45; one miss read the note's scope narrowly, one right answer had its decision line cut. Week 8 suite on 05b: 29/29 | Feedback used once it's trusted by provenance; grounding still holds | `STUDY.md` | "09: stream rerun with trust by provenance (05b 9/10 on repeats)" (see `git log`) |
 | 2026-12-24 | Week 9 step 3, trust by provenance: 05b's prompt (`split.DECISIONS`, via new `Memory.system`) treats recorded analyst decisions as authoritative for their IP; `grounding()` gains `unsourced_decisions` (send-back, cut at the cap, counted by `eval.score`); 05's prompt unchanged. Self-checks, 27 guards; no model run yet | Trusting memory by provenance, checked in code | `05-multi-agent/agent.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05-multi-agent/eval.py`, `05b-memory-split/split.py`, `08-evals/checks.py`, `STUDY.md` | "05b: trust recorded analyst decisions, checked in code" (see `git log`) |
 | 2026-12-24 | Plan: Week 10 kill-and-resume (06 on `large.log`, two kill points × three recoveries, 24 runs; 05's approvals on a Postgres checkpointer); ship-it moves to Week 11. Its own section, §3.19; later: claimed vs verified task status, the resume message as a recorded variable, `durability="sync"` (checked in langgraph 1.3.6) | Durability of long runs: what survives a crash, and false completion | `CLAUDE.md`, `STUDY.md` | "Plan: Week 10 kill-and-resume, ship it moves to Week 11"; "STUDY: Week 10 plan in its own section (3.19)" (see `git log`) |
@@ -3270,6 +3284,14 @@ The triage prompt says a past record is context, not evidence, and the agent app
 <details><summary>Answer</summary>
 
 The rule trusts only OUTCOMES, which are written by code from an analyst's answer at the gate; planted reports live in the incidents namespace and stay "context, not evidence". In code, `unsourced_decisions` accepts an `Analyst decision:` line only if it quotes the note of a rejected outcome that `search_past_incidents` returned in this investigation for an IP named in the alert, so a neighbour's decision (or an invented one) is sent back and, at the cap, cut.
+
+</details>
+
+120. The Week 8 harness resumes the gate with `{}`. Before this change, what did 05b learn from that, and how do the three outcome values fix it without weakening the gate?
+
+<details><summary>Answer</summary>
+
+`decide()` rejects every IP with no "approve", so each proposal was recorded as an analyst rejection, with no note: a lesson nobody gave. Now an IP with no answer is `unanswered`. The gate still rejects it (fail closed, nothing is blocked), but memory_view never shows unanswered records, so nothing is learned from them, and an IP with only unanswered outcomes is still "No memory mentions".
 
 </details>
 

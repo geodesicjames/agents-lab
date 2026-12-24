@@ -36,7 +36,7 @@ from agent import ALERTS, MCP_SERVERS, MODEL, SYSTEM, build_agent, grounding  # 
 from attack import load_attack_store  # noqa: E402
 from correlate import SWEEP_SYSTEM, Incident, build_correlator, run_sweep, with_other_activity  # noqa: E402
 from gate import act, approver  # noqa: E402
-from memory import INCIDENTS, Context, Memory, postgres_store, tenant_of  # noqa: E402
+from memory import INCIDENTS, Context, Memory, clock, postgres_store, tenant_of  # noqa: E402
 import handoffs  # noqa: E402
 import supervisor  # noqa: E402
 from handoffs import build_handoffs  # noqa: E402
@@ -104,7 +104,8 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
         # code saves every report, not the agent: memory can't depend on the model remembering to call a tool.
         # The triage report only: the "Other activity" appendix would add the db01 compromise to every alert's record
         if runtime.store is not None:
-            await memory.remember(runtime.store, tenant_of(runtime), state["triaged"], state["incidents"], PROMPTS)
+            await memory.remember(runtime.store, tenant_of(runtime), state["triaged"], state["incidents"], PROMPTS,
+                                  clock(runtime))
         return {}
 
     builder = StateGraph(BatchState, context_schema=Context)

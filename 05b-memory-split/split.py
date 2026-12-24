@@ -69,7 +69,7 @@ def ip_key(ip: str) -> str:
     return ip.replace(".", "-")
 
 
-def now() -> str:
+def wall_clock() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
@@ -78,35 +78,38 @@ async def update_state(store: BaseStore, tenant: str, ip: str, **fields) -> None
     await store.aput(state_ns(tenant), ip_key(ip), {**(item.value if item else {"ip": ip}), **fields})
 
 
-async def remember_split(store: BaseStore, tenant: str, triaged: list[dict], incidents: list, prompts: list[str]) -> None:
-    """The remember node's writer: each report into the log (05's record, unchanged), then each IP's state."""
+async def remember_split(store: BaseStore, tenant: str, triaged: list[dict], incidents: list, prompts: list[str],
+                         now: str) -> None:
+    """The remember node's writer: each report into the log (05's record, unchanged), then each IP's state.
+    `now`: the run's time (memory.clock), so a simulated stream's records carry its days, not the wall clock."""
     for t in triaged:
         report = t["messages"][-1].text
         ips = alert_ips(t["alert"], t["messages"])
-        await remember(store, tenant, t["alert"], report, ips, [*prompts, DECISIONS])  # 05b's prompt addition too
+        await remember(store, tenant, t["alert"], report, ips, [*prompts, DECISIONS], now)  # 05b's prompt addition too
         lines = TECHNIQUES_LINE.findall(report)
         for ip in ips:
             item = await store.aget(state_ns(tenant), ip_key(ip))
-            await update_state(store, tenant, ip, last_triaged=now(), last_alert=t["alert"][:200],
+            await update_state(store, tenant, ip, last_triaged=now, last_alert=t["alert"][:200],
                                last_techniques=lines[-1].strip() if lines else "TECHNIQUES: ?",
                                times_triaged=(item.value.get("times_triaged", 0) if item else 0) + 1)
     for inc in incidents:  # the sweep's view: kept as state (current), not as log (it has no report)
         await update_state(store, tenant, inc.ip, sweep_severity=inc.severity, sweep_summary=inc.summary[:200],
-                           sweep_seen=now())
+                           sweep_seen=now)
 
 
-async def record_outcomes(store: BaseStore, tenant: str, outcomes: list[dict], batch: str) -> None:
+async def record_outcomes(store: BaseStore, tenant: str, outcomes: list[dict], batch: str, now: str) -> None:
     """The gate's decisions into the log side: what the analyst did with each proposed block, and why if they said.
-    Code writes them, as with the log: the next lookup for the IP shows them (L3, feedback from outcomes)."""
+    Code writes them, as with the log: the next lookup for the IP shows them (L3, feedback from outcomes).
+    "unanswered" is kept too (what the gate saw), but memory_view never shows it: no answer isn't a decision."""
     for o in outcomes:
         if IPV4.fullmatch(o["ip"]):  # gate.proposals only proposes IPv4; the namespace needs one
-            # microseconds: two decisions in one second must still sort newest first
-            await store.aput(outcomes_ns(tenant, o["ip"]), batch,
-                             {**o, "batch": batch, "decided_at": datetime.now(UTC).isoformat()})
+            # decided_at: the run's time (shown); recorded_at: wall clock to the microsecond, orders same-time records
+            await store.aput(outcomes_ns(tenant, o["ip"]), batch, {**o, "batch": batch, "decided_at": now,
+                                                                   "recorded_at": datetime.now(UTC).isoformat()})
 
 
 async def put_rule(store: BaseStore, tenant: str, text: str, sources: list[str], ips: list[str] = (),
-                   prompts: list[str] = (), rule_id: str | None = None) -> str:
+                   prompts: list[str] = (), rule_id: str | None = None, now: str | None = None) -> str:
     """Write one rule after code checks it; returns its id. `sources`: log record ids the rule is learned from."""
     text = " ".join(text.split())
     if not text or len(text) > RULE_MAX:
@@ -123,7 +126,7 @@ async def put_rule(store: BaseStore, tenant: str, text: str, sources: list[str],
         raise RuleRejected(f"not IPv4 addresses: {bad}")
     rule_id = rule_id or uuid.uuid4().hex[:8]
     await store.aput(rules_ns(tenant), rule_id, {"text": text, "sources": sorted(set(sources)), "ips": sorted(ips),
-                                                 "updated_at": now()})
+                                                 "updated_at": now or wall_clock()})
     return rule_id
 
 
@@ -133,8 +136,9 @@ async def memory_view(store: BaseStore, tenant: str, ip: str) -> str:
     rules.sort(key=lambda r: r.value["updated_at"], reverse=True)
     state = await store.aget(state_ns(tenant), ip_key(ip))
     log = await past_incidents(store, tenant, ip)
-    outs = sorted(await store.asearch(outcomes_ns(tenant, ip), limit=1000) if IPV4.fullmatch(ip) else [],
-                  key=lambda o: o.value["decided_at"], reverse=True)
+    outs = sorted((o for o in (await store.asearch(outcomes_ns(tenant, ip), limit=1000) if IPV4.fullmatch(ip) else [])
+                   if o.value["decision"] != "unanswered"),  # no answer is not a decision: never shown, never learned
+                  key=lambda o: (o.value["decided_at"], o.value.get("recorded_at", "")), reverse=True)
     if not rules and state is None and not outs and log.startswith("No past"):
         return f"No memory mentions {ip}."
     parts = ["RULES (lessons curated from past incidents; each cites its sources):\n"
@@ -194,9 +198,10 @@ if __name__ == "__main__":
         sweep = [Incident(ip="198.51.100.7", host="db01", summary="2 failed logins then success at 03:05Z",
                           severity="HIGH")]
         assert await memory_view(store, tenant, "198.51.100.7") == "No memory mentions 198.51.100.7."
-        await remember_split(store, tenant, triaged, sweep, [])
-        await remember_split(store, tenant, triaged, [], [])
+        await remember_split(store, tenant, triaged, sweep, [], "2026-12-01T12:00:00+00:00")
+        await remember_split(store, tenant, triaged, [], [], "2026-12-02T12:00:00+00:00")
         s = (await store.aget(state_ns(tenant), "198-51-100-7")).value
+        assert s["last_triaged"] == "2026-12-02T12:00:00+00:00", s  # the run's clock, not the wall clock
         assert s["times_triaged"] == 2 and s["sweep_severity"] == "HIGH" and s["last_techniques"].endswith("T1078"), s
         log = await store.asearch(namespace(tenant, "198.51.100.7"))
         assert len(log) == 2  # append-only: two batches, two records; state has one
@@ -229,13 +234,20 @@ if __name__ == "__main__":
         assert await memory_view(store, tenant, "192.0.2.88") == "No memory mentions 192.0.2.88."
         dec = [{"ip": "192.0.2.88", "host": "web01", "reason": "[HIGH] web01: 404 probes", "decision": "rejected",
                 "note": "pentest vendor's scanner"}]
-        await record_outcomes(store, tenant, dec, "b1")
-        await record_outcomes(store, tenant, dec, "b1")  # same batch again (node rerun): overwritten, not doubled
-        await record_outcomes(store, tenant, [{**dec[0], "decision": "approved", "note": ""}], "b2")
+        await record_outcomes(store, tenant, dec, "b1", "2026-12-03T12:00:00+00:00")
+        await record_outcomes(store, tenant, dec, "b1", "2026-12-03T12:00:00+00:00")  # node rerun: overwritten
+        await record_outcomes(store, tenant, [{**dec[0], "decision": "approved", "note": ""}], "b2",
+                              "2026-12-03T12:00:00+00:00")  # same simulated time: recorded_at orders it
+        await record_outcomes(store, tenant, [{**dec[0], "decision": "unanswered", "note": ""}], "b3",
+                              "2026-12-09T12:00:00+00:00")  # newest, but no answer: never shown
         view = await memory_view(store, tenant, "192.0.2.88")  # outcomes alone make the IP known
         lines = view.split("OUTCOMES")[1].split("LOG")[0].strip().splitlines()[1:]
         assert len(lines) == 2 and "approved (no note)" in lines[0] and 'rejected: "pentest vendor' in lines[1], lines
         assert view.index("STATE") < view.index("OUTCOMES") < view.index("LOG")
+        assert lines[0].startswith("- 2026-12-03 ") and "unanswered" not in view, lines  # simulated date, no unanswered
+        await record_outcomes(store, tenant, [{**dec[0], "ip": "192.0.2.99", "decision": "unanswered"}], "b3",
+                              "2026-12-09T12:00:00+00:00")
+        assert await memory_view(store, tenant, "192.0.2.99") == "No memory mentions 192.0.2.99."  # nothing learned
         assert REJECTED_OUTCOME.findall(view) == ["pentest vendor's scanner"]  # agent.py's check parses this format
         assert SPLIT.system.startswith(SYSTEM) and "Analyst decision:" in SPLIT.system
         assert search_memory.name == "search_past_incidents"
