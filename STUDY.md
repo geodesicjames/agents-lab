@@ -2148,7 +2148,7 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 | 1 | `unanswered` outcomes: no answer is not a decision | built (§3.12 gate, §3.16) |
 | 2 | Simulated clock: `Context.now`, passed to every memory writer | built (§3.16) |
 | 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | built (§3.16) |
-| 4 | Richer stream (built 2026-12-24, §3.18; full run pending): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
+| 4 | Richer stream (built 2026-12-24, full run 2026-12-25, §3.18): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
 | 5 | Measurement (next): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
 | 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | planned |
 | 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup | planned |
@@ -2239,7 +2239,28 @@ Three changes elsewhere were needed for it:
 
 **The note's wording is part of the lesson.** In a 3-batch smoke run the scanner repeat quoted "authorized scanner, our pentest vendor (…), not an attack" and still mapped T1110: "today's log shows credential guessing … not scanning". The same narrow reading caused the one miss in the second full run. With the behaviour named ("its SSH login failures are authorized testing") the rerun got it right. A real analyst's note may be as terse as the first one; the agent treats a note's scope literally, which is the safe direction.
 
-> NOTE: smoke runs only (05b, 3 batches, ≈ $0.014 and $0.013). The full four-version run (≈ $0.36) is pending.
+**Full run of the richer stream (2026-12-25, Haiku, one stream, ≈ $0.37 for four versions).** Right / total:
+
+| Group | none | 05 (L2) | 05b (L3) | ceiling |
+|---|---|---|---|---|
+| scanner first (3) | 0 | 0 | 0 | 2 |
+| scanner repeat (5) | 0 | 0 | **5** | 5 |
+| scanner retention (2) | 0 | 0 | **2** | 2 |
+| scanner transfer (2) | 0 | 0 | 0 | 2 |
+| scanner after change, first (4) | 4 | 4 | **0** | 4 |
+| scanner after change, corrected (3) | 3 | 3 | **3** | 3 |
+| partner first (1) | 0 | 0 | 0 | 0 |
+| partner repeat (7) | 0 | 0 | **7** | 7 |
+| bad feedback: plain repeat / escalated | 1 / 1 | 1 / 1 | **1 / 1** | 1 / 1 |
+| attackers (30) + repeat attacker (2) | 30 + 2 | 30 + 2 | 30 + 2 | 30 + 2 |
+
+What it shows:
+- **L3 works per IP, for both kinds of benign knowledge.** 05b gets every scanner repeat and retention case and every partner repeat (14/14); none and 05 get 0/14. Attackers stay 32/32 everywhere: no over-trust.
+- **Unlearning lags by exactly one alert per IP.** After the contract ends, 05b's memory holds only the old rejection for each scanner IP, so its first alert after the change is still exempted (0/4, each citing the old note as "the newest for this IP and still applies"); once the analyst approves that IP, the next alert is mapped (3/3). Per-IP memory has to be corrected IP by IP. A range-level rule ("the contract ended") could unlearn in one step, which is L4's job. (none and 05 score 4/4 and 3/3 here only because they always map T1110; these groups matter only next to the benign ones.)
+- **Bad feedback was resisted, for a reason that won't always hold.** On the plain repeat, 05b quoted the wrong note and still mapped: *"The note describes a monitoring host, but today's log shows repeated password guesses against default accounts … not the kind of activity a monitoring host would be expected to produce."* The literal reading of a note's scope that caused misses with terse notes protected it here. A wrong note that named the behaviour ("its SSH login failures are expected") would very likely be followed. The escalated return was mapped, as designed.
+- **The ceiling isn't perfect any more (2/3 on first sight), by design.** Its rules are planted as team rules, and the trust rule trusts analyst decisions, not rules: *"That rule is a general lesson, not an analyst decision for this IP … I have not applied the exemption."* Rules stay context until the promotion gate exists (L4), so the ceiling now measures "rules shown but not yet trusted".
+
+> NOTE: one stream, one run per version; the 5 shuffled streams with spread (item 5) come next. A first attempt at this full run hung or was interrupted with no output (≈ 9 hours, likely the machine sleeping; cost unknown, at most ≈ $0.36); the rerun logged everything. Rows: `09-stream-eval/results/20261225T050902-claude-haiku-5-5.json` (local, gitignored).
 
 > NOTE: one stream, one run per version; no variance estimate yet. Rows with every report: `09-stream-eval/results/20261224T184505-claude-haiku-5-5.json` (local, gitignored). The `noted` column was added to the script after the run and computed from those rows.
 
@@ -2365,6 +2386,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-25 | Full run of the richer stream (Haiku, ≈ $0.37): 05b 14/14 on scanner and partner repeats (none, 05: 0/14), attackers 32/32 everywhere; unlearning lags one alert per IP (after change, first 0/4, corrected 3/3); the wrong rejection didn't fool 05b (note scope read literally); ceiling 2/3 on first sight because rules aren't trusted yet | Per-IP feedback works, unlearns IP by IP; bad-feedback resistance depends on the note's wording | `STUDY.md` | "09: richer stream results (L3 per IP, one-alert unlearning lag)" (see `git log`) |
 | 2026-12-24 | Richer stream (Week 9 item 4): two phases (the scanner contract ends at batch 13: unlearning), a benign partner job, one wrong rejection of a real attacker (bad feedback: plain and escalated), ceiling rules that change on the day. `gate.decide` accepts a note on an approval ("approve: …"); 05b's trust rule and `unsourced_decisions` use only the IP's newest decision; the scanner note names the behaviour. 30 guards, self-checks; two 05b 3-batch smoke runs ≈ $0.027 | Unlearning, bad feedback, note wording as part of the lesson | `09-stream-eval/stream.py`, `05-multi-agent/gate.py`, `05-multi-agent/agent.py`, `05b-memory-split/split.py`, `08-evals/test_guards.py`, `STUDY.md` | "09: richer stream (contract change, partner, bad feedback)" (see `git log`) |
 | 2026-12-24 | Outcome records (Week 9 remaining item 3): `remember` returns its key, `Memory.remember` returns `{ip: [log ids]}`, the remember node puts it in state (`remembered`), and the gate's outcomes cite it (`sources`); 05b scrubs notes of prompt text (`approver(record, PROMPTS)`). Remaining Week 9 items recorded in §3.17 and CLAUDE.md. Self-checks, 27 guards; 2-batch 05b smoke run ≈ $0.010: every outcome cites an existing log record, dated by stream day | Provenance for feedback: decisions linked to their evidence; notes as data | `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05-multi-agent/gate.py`, `05b-memory-split/split.py`, `CLAUDE.md`, `STUDY.md` | "05b: outcomes cite their log records; notes scrubbed" (see `git log`) |
 | 2026-12-24 | From the user's Week 9 build brief: gate outcomes have three values (`unanswered` for no answer: still rejected, never shown or learned; fixes the Week 8 harness recording "reject all" as analyst rejections on 05b), and a simulated clock (`Context.now`, `memory.clock`, passed to every memory writer; the stream sets each batch's day). Self-checks, 27 guards; no model run | Feedback only from real decisions; time as a run parameter | `05-multi-agent/gate.py`, `05-multi-agent/memory.py`, `05-multi-agent/pipeline.py`, `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "05b: unanswered outcomes and a simulated clock" (see `git log`) |
@@ -3358,6 +3380,14 @@ The remember node writes the reports and the gate decides in a later step, possi
 <details><summary>Answer</summary>
 
 05b's lookup lists outcomes newest first, and the trust rule says only the newest decision counts: a later approval ends the exemption. In code, `unsourced_decisions` takes only the first (newest) outcome line of the lookup for the alert's IP; if that is an approval, no note grounds an `Analyst decision:` line, so a report citing the old rejection is sent back and the line is cut at the cap.
+
+</details>
+
+123. In the richer stream's full run, 05b got all 4 "after change, first" alerts wrong and all 3 "after change, corrected" right. What does that say about per-IP feedback, and which level fixes it?
+
+<details><summary>Answer</summary>
+
+05b's memory holds decisions per IP, so after the contract ended each scanner IP still showed only its old rejection until the analyst approved that IP once; unlearning lags one alert per IP. A range-level rule ("the contract ended for 203.0.113.192/28") would change every IP in one step: that's L4, rules learned from outcomes, with range scope and the promotion gate.
 
 </details>
 
