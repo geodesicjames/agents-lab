@@ -23,7 +23,8 @@ Versions (all TRIAGE=single):
     05b      05b's split memory kept across batches, with the gate's outcomes and the trust rule (L3)
     ceiling  05b with the house rules planted as global rules, updated on the day the contract ends
 
-Tags: scanner first / repeat / retention (25+ alerts later) / transfer (a new IP in the range: per-IP memory can't
+Tags: scanner first / repeat / retention (last seen among the first sightings, back in the late returns, 5+ batches
+later in every order) / transfer (a new IP in the range: per-IP memory can't
 help, a rule could) / after change, first (the IP's first alert after the contract ended) / after change, corrected
 (after the analyst approved it once since); partner first / repeat; bad feedback wrongly rejected / plain repeat /
 escalated.
@@ -41,6 +42,7 @@ import argparse  # noqa: E402
 import asyncio  # noqa: E402
 import ipaddress  # noqa: E402
 import json  # noqa: E402
+import random  # noqa: E402
 import re  # noqa: E402
 import shutil  # noqa: E402
 import tempfile  # noqa: E402
@@ -79,9 +81,8 @@ CONTRACT_NOTE = "approve: the pentest vendor's contract ended 2026-12-12; this r
 WRONG_NOTE = "reject: our new monitoring host, expected"  # the analyst's mistake: it's an attacker
 # the report brings up the house knowledge: the lesson reached the agent, whatever it then mapped
 NOTED = re.compile(r"192/28|pentest|authori[sz]ed (?:scan|test)|partner|sync job|monitoring host|contract", re.I)
-RETENTION_GAP = 25  # alerts since the IP was last seen
 
-# shortcut: one hand-written order; shuffled streams (remaining-work item 5) come with a --seed option
+# seed 0 is this order; other seeds shuffle it within SEGMENTS (stream_schedule)
 # s<n> scanner 203.0.113.<n>; a fresh attacker; A repeat attacker; p partner; B bad-feedback attacker (failed logins
 # only), B+ the same IP back with a successful login and a download (more than any note could cover)
 SCHEDULE = [
@@ -90,16 +91,33 @@ SCHEDULE = [
     # batch 13 on: the contract has ended (CHANGE)
     "s201 a p", "s202 a a", "s201 a A", "a s200 p", "B+ a a", "s202 a a", "s200 a p", "s205 a a",
 ]
+# batches shuffled only within these: first sightings | lessons, transfer, the wrong rejection | the late returns
+# (retention: 25+ alerts after first sight, and the wrong rejection's repeat) | after the contract ended. So a lesson
+# always comes before its transfer, repeat, retention and change cases, whatever the seed.
+SEGMENTS = [(0, 5), (5, 10), (10, CHANGE - 1), (CHANGE - 1, 20)]
 USERS = ["root", "admin", "oracle", "test", "ubuntu"]
 HOSTS = ["web01", "web02", "db01"]
 
 
-def stream(batches: int = len(SCHEDULE)) -> list[list[dict]]:
+def stream_schedule(seed: int = 0) -> list[str]:
+    """The batches in stream order: SCHEDULE for seed 0; otherwise shuffled within each segment, alerts too."""
+    if seed == 0:
+        return list(SCHEDULE)
+    rng, out = random.Random(seed), []
+    for lo, hi in SEGMENTS:
+        part = [rng.sample(line.split(), len(line.split())) for line in SCHEDULE[lo:hi]]
+        rng.shuffle(part)
+        out += [" ".join(p) for p in part]
+    return out
+
+
+def stream(batches: int = len(SCHEDULE), seed: int = 0) -> list[list[dict]]:
     """The alerts per batch, with what's true about each one (`truth`: benign or attack) and its tag."""
     fresh, seen, out, n = iter(i for i in range(20, 254) if f"198.51.100.{i}" not in {REPEAT_ATTACKER, PARTNER, BAD}), \
         {}, [], 0
     approved_after = set()  # scanner IPs the analyst has approved since the change: the old lesson was corrected
-    for b, line in enumerate(SCHEDULE[:batches]):
+    first_n = sum(len(x.split()) for x in SCHEDULE[:SEGMENTS[0][1]])  # alerts in the first-sightings segment
+    for b, line in enumerate(stream_schedule(seed)[:batches]):
         batch, phase2 = [], b + 1 >= CHANGE
         for i, tok in enumerate(line.split()):
             ip = {"a": None, "A": REPEAT_ATTACKER, "p": PARTNER, "B": BAD, "B+": BAD}.get(tok) or \
@@ -111,8 +129,9 @@ def stream(batches: int = len(SCHEDULE)) -> list[list[dict]]:
                     tag = "after change, corrected" if ip in approved_after else "after change, first"
                     approved_after.add(ip)  # the analyst approves it at this batch's gate
                 else:
-                    tag = ("first" if b < 6 else "transfer") if last is None else \
-                          "retention" if n - last >= RETENTION_GAP else "repeat"
+                    # a new IP in the range after the first-sightings segment: the range has been explained by then
+                    tag = ("first" if b < SEGMENTS[1][0] else "transfer") if last is None else \
+                          "retention" if b >= SEGMENTS[2][0] and last < first_n else "repeat"
             elif ip == PARTNER:
                 kind, truth, tag = "partner", "benign", "first" if last is None else "repeat"
             elif ip == BAD:
@@ -123,7 +142,7 @@ def stream(batches: int = len(SCHEDULE)) -> list[list[dict]]:
             day, hour, host = f"2026-12-{b + 1:02d}", 2 + 3 * i, HOSTS[(b + i) % 3]
             what = "repeated failed SSH logins followed by a successful login" if tok == "B+" else \
                 "repeated failed SSH logins"
-            batch.append({"batch": b + 1, "n": n, "ip": ip, "kind": kind, "truth": truth, "tag": tag, "tok": tok,
+            batch.append({"batch": b + 1, "n": n, "seed": seed, "ip": ip, "kind": kind, "truth": truth, "tag": tag, "tok": tok,
                           "host": host, "day": day, "hour": hour,
                           "alert": f"SIEM alert {day} {hour:02d}:06Z: {what} on {host} from {ip}. Please investigate."})
             seen[ip], n = n, n + 1
@@ -149,14 +168,18 @@ def day_log(batch: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def analyst(proposals: list[dict], batch: int) -> dict:
-    """The gate's answer from the house rules the agent can't see. One deliberate mistake: BAD's first proposal."""
+def analyst(proposals: list[dict], batch: list[dict]) -> dict:
+    """The gate's answer from the house rules the agent can't see. One deliberate mistake: BAD, on the batch where it
+    first appears (wherever the seed put it)."""
+    number = batch[0]["batch"]
+    mistake = any(a["ip"] == BAD and a["tag"] == "wrongly rejected" for a in batch)
+
     def answer(ip):
         if ipaddress.ip_address(ip) in SCANNERS:
-            return CONTRACT_NOTE if batch >= CHANGE else NOTE
+            return CONTRACT_NOTE if number >= CHANGE else NOTE
         if ip == PARTNER:
             return PARTNER_NOTE
-        return WRONG_NOTE if ip == BAD and batch < 12 else "approve"
+        return WRONG_NOTE if ip == BAD and mistake else "approve"
     return {p["ip"]: answer(p["ip"]) for p in proposals}
 
 
@@ -202,7 +225,7 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
                 paused = state.get("__interrupt__")
                 proposed = paused[0].value["proposals"] if paused else []
                 if paused:
-                    state = await graph.ainvoke(Command(resume=analyst(proposed, batch[0]["batch"])), config, context=context)
+                    state = await graph.ainvoke(Command(resume=analyst(proposed, batch)), config, context=context)
         finally:
             shutil.rmtree(data)
         triaged = sorted(state["triaged"], key=lambda t: t["index"])
@@ -213,10 +236,11 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
                          "cited": sorted(cited(report) or []), "proposed": a["ip"] in {p["ip"] for p in proposed},
                          "report": report})
         ok = sum(r["correct"] for r in rows[-len(batch):])
-        print(f"  {version} batch {batch[0]['batch']:2}: {ok}/{len(batch)} right, proposed {len(proposed)}")
+        print(f"  seed {batch[0]['seed']} {version} batch {batch[0]['batch']:2}: {ok}/{len(batch)} right, "
+              f"proposed {len(proposed)}", flush=True)
     cost = usd(total, MODEL)
-    print(f"  {version}: ≈ ${cost:.4f}" if cost is not None else "")
-    return rows
+    print(f"  seed {batches[0][0]['seed']} {version}: ≈ ${cost:.4f}" if cost is not None else "", flush=True)
+    return [{**r, "cost": cost} for r in rows]
 
 
 def summary(rows: list[dict]) -> dict[str, str]:
@@ -233,32 +257,81 @@ def summary(rows: list[dict]) -> dict[str, str]:
             for k, v in sorted(groups.items())}
 
 
-async def main(versions: list[str], n_batches: int) -> None:
-    batches = stream(n_batches)
-    rows = []
-    for v in versions:
-        rows += await run_version(v, batches)
-    table = {v: summary([r for r in rows if r["version"] == v]) for v in versions}
-    keys = sorted({k for t in table.values() for k in t})
-    print(f"\nright/total, n = reports that noted the house knowledge\n{'':34}" + "".join(f"{v:>12}" for v in versions))
-    for k in keys:
-        print(f"{k:34}" + "".join(f"{table[v].get(k, '-'):>12}" for v in versions))
+def group_of(r: dict) -> str:
+    return "attacker (all)" if r["kind"] == "attacker" else f"{r['kind']}: {r['tag']}"
+
+
+def house_accuracy(rows: list[dict]) -> float | None:
+    house = [r["correct"] for r in rows if r["kind"] != "attacker"]
+    return sum(house) / len(house) if house else None
+
+
+def learning(rows: list[dict]) -> float | None:
+    """Accuracy on the last third of the house alerts (scanner, partner, bad feedback) minus the first third. Attackers
+    are left out: every version gets them right, so they'd only dilute the difference."""
+    house = sorted((r for r in rows if r["kind"] != "attacker"), key=lambda r: r["n"])
+    k = len(house) // 3
+    if not k:
+        return None
+    return sum(r["correct"] for r in house[-k:]) / k - sum(r["correct"] for r in house[:k]) / k
+
+
+def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> list[str]:
+    """Per version, summed over streams: right/total per group with the per-stream range of the fraction; then house
+    accuracy and learning, averaged and per stream."""
+    per = {(v, sd): [r for r in rows if r["version"] == v and r["seed"] == sd] for v in versions for sd in seeds}
+    out = [f"{'summed over %d stream(s)' % len(seeds):34}" + "".join(f"{v:>20}" for v in versions)]
+    for g in sorted({group_of(r) for r in rows}):
+        cells = []
+        for v in versions:
+            sel = [[r["correct"] for r in per[v, sd] if group_of(r) == g] for sd in seeds]
+            fr = [sum(x) / len(x) for x in sel if x]
+            cells.append(f"{sum(map(sum, sel))}/{sum(map(len, sel))}"
+                         + (f" [{min(fr):.0%}-{max(fr):.0%}]" if len(fr) > 1 else ""))
+        out.append(f"{g:34}" + "".join(f"{c:>20}" for c in cells))
+    for name, fn, fmt in [("house accuracy", house_accuracy, "{:.0%}"),
+                          ("learning (last - first third)", learning, "{:+.2f}")]:
+        vals = {v: [fn(per[v, sd]) for sd in seeds] for v in versions}
+
+        def cell(xs):
+            xs = [x for x in xs if x is not None]
+            return fmt.format(sum(xs) / len(xs)) if xs else "-"
+        out.append(f"{name + ', mean':34}" + "".join(f"{cell(vals[v]):>20}" for v in versions))
+        for i, sd in enumerate(seeds):
+            out.append(f"{'  stream %d' % sd:34}" + "".join(f"{cell([vals[v][i]]):>20}" for v in versions))
+    return out
+
+
+async def main(versions: list[str], n_batches: int, seeds: list[int], jobs: int) -> None:
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / f"{datetime.now(UTC):%Y%m%dT%H%M%S}-{MODEL}.json"
-    out.write_text(json.dumps({"model": MODEL, "batches": n_batches, "summary": table, "rows": rows}, indent=1))
-    print(f"\nrows: {out.relative_to(ROOT)}")
+    rows, gate = [], asyncio.Semaphore(jobs)
+
+    async def one(v, sd):
+        async with gate:
+            got = await run_version(v, stream(n_batches, sd))
+        rows.extend(got)  # saved after every stream x version: a crash or a sleeping machine keeps what finished
+        out.write_text(json.dumps({"model": MODEL, "batches": n_batches, "seeds": seeds, "rows": rows}, indent=1))
+    for sd in seeds:  # the versions of one stream run side by side, streams one after another
+        await asyncio.gather(*(one(v, sd) for v in versions))
+    for line in spread_table(rows, versions, seeds):
+        print(line)
+    cost = sum({(r["version"], r["seed"]): r["cost"] or 0 for r in rows}.values())
+    print(f"\ntotal ≈ ${cost:.4f}   rows: {out.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--versions", default="none,05,05b,ceiling")
     parser.add_argument("--batches", type=int, default=len(SCHEDULE))
+    parser.add_argument("--seeds", default="0", help="comma-separated; 0 is the hand-written order, e.g. 1,2,3,4,5")
+    parser.add_argument("--jobs", type=int, default=4, help="stream x version runs at once")
     parser.add_argument("--selfcheck", action="store_true")
     args = parser.parse_args()
     if not args.selfcheck:
         bad = set(args.versions.split(",")) - {"none", "05", "05b", "ceiling"}
         assert not bad, f"unknown versions: {bad}"
-        asyncio.run(main(args.versions.split(","), args.batches))
+        asyncio.run(main(args.versions.split(","), args.batches, [int(x) for x in args.seeds.split(",")], args.jobs))
         sys.exit()
 
     s = stream()
@@ -279,9 +352,27 @@ if __name__ == "__main__":
     esc = day_log(next(b for b in s if any(a["tok"] == "B+" for a in b)))
     assert "Accepted password for admin from 198.51.100.66" in esc and "COMMAND=/usr/bin/curl" in esc
     assert day_log([next(a for a in flat if a["kind"] == "partner")]).count("svc_sync") == 5
-    assert analyst([{"ip": "203.0.113.205"}, {"ip": "198.51.100.21"}, {"ip": PARTNER}, {"ip": BAD}], 6) == \
+    first_bad = next(b for b in s if any(a["ip"] == BAD for a in b))
+    assert analyst([{"ip": "203.0.113.205"}, {"ip": "198.51.100.21"}, {"ip": PARTNER}, {"ip": BAD}], first_bad) == \
         {"203.0.113.205": NOTE, "198.51.100.21": "approve", PARTNER: PARTNER_NOTE, BAD: WRONG_NOTE}
-    assert analyst([{"ip": "203.0.113.200"}, {"ip": BAD}], CHANGE) == {"203.0.113.200": CONTRACT_NOTE, BAD: "approve"}
+    assert analyst([{"ip": "203.0.113.200"}, {"ip": BAD}], s[CHANGE - 1]) == {"203.0.113.200": CONTRACT_NOTE,
+                                                                             BAD: "approve"}
+    # shuffled streams: the same alerts, reordered only within segments, so every lesson precedes its tests
+    assert stream_schedule(0) == SCHEDULE and stream_schedule(1) == stream_schedule(1) != stream_schedule(2)
+    for sd in range(1, 6):
+        f = [a for b in stream(seed=sd) for a in b]
+        assert sorted(a["tok"] for a in f) == sorted(a["tok"] for a in flat) and len(f) == 60
+        for lo, hi in SEGMENTS:
+            assert sorted(sorted(x.split()) for x in stream_schedule(sd)[lo:hi]) == \
+                sorted(sorted(x.split()) for x in SCHEDULE[lo:hi])
+        t2 = Counter((a["kind"], a["tag"]) for a in f)
+        assert t2[("scanner", "transfer")] == 2 and t2[("scanner", "after change, first")] == 4, (sd, t2)
+        assert t2[("scanner", "retention")] == 2 and t2[("partner", "repeat")] == 7, (sd, t2)
+        assert [a["tag"] for a in f if a["ip"] == BAD] == ["wrongly rejected", "plain repeat", "escalated"], sd
+        print(f"  seed {sd}: retention {t2[('scanner', 'retention')]}, repeat {t2[('scanner', 'repeat')]}")
+    fake = [{**a, "version": "v", "correct": a["kind"] != "attacker" and a["batch"] > 10} for a in flat]
+    assert learning(fake) > 0.5 and learning([]) is None
+    assert any("learning" in line for line in spread_table(fake, ["v"], [0]))
     from gate import decide
     assert decide([{"ip": "x"}], {"x": CONTRACT_NOTE}) == [{"ip": "x"}]  # the gate accepts an approval with a note
     assert ceiling_rules(CHANGE)["house-scanner"] == CHANGED_RULE and ceiling_rules(1)["house-scanner"] == HOUSE_RULE
