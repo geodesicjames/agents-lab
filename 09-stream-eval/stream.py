@@ -267,9 +267,12 @@ def house_accuracy(rows: list[dict]) -> float | None:
 
 
 def learning(rows: list[dict]) -> float | None:
-    """Accuracy on the last third of the house alerts (scanner, partner, bad feedback) minus the first third. Attackers
-    are left out: every version gets them right, so they'd only dilute the difference."""
-    house = sorted((r for r in rows if r["kind"] != "attacker"), key=lambda r: r["n"])
+    """Accuracy on the last third of the house alerts whose truth never changes (scanners before the contract change,
+    the partner) minus the first third. Attackers are left out (every version gets them right); so are the after-change
+    and bad-feedback alerts: their truth is "attack", which a memoryless version gets right, and they sit late, so
+    counting them gave no memory a +0.64 "learning" in the first full run."""
+    house = sorted((r for r in rows if r["kind"] in ("scanner", "partner") and not r["tag"].startswith("after change")),
+                   key=lambda r: r["n"])
     k = len(house) // 3
     if not k:
         return None
@@ -372,6 +375,8 @@ if __name__ == "__main__":
         print(f"  seed {sd}: retention {t2[('scanner', 'retention')]}, repeat {t2[('scanner', 'repeat')]}")
     fake = [{**a, "version": "v", "correct": a["kind"] != "attacker" and a["batch"] > 10} for a in flat]
     assert learning(fake) > 0.5 and learning([]) is None
+    memoryless = [{**a, "version": "v", "correct": a["truth"] == "attack"} for a in flat]
+    assert learning(memoryless) == 0  # changed truth late in the stream must not look like learning
     assert any("learning" in line for line in spread_table(fake, ["v"], [0]))
     from gate import decide
     assert decide([{"ip": "x"}], {"x": CONTRACT_NOTE}) == [{"ip": "x"}]  # the gate accepts an approval with a note

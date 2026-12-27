@@ -2150,7 +2150,7 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 | 2 | Simulated clock: `Context.now`, passed to every memory writer | built (§3.16) |
 | 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | built (§3.16) |
 | 4 | Richer stream (built and run 2026-12-24, §3.18): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
-| 5 | Measurement (shuffled streams built 2026-12-25; full run pending; one-store ablation next): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
+| 5 | Measurement (shuffled streams built 2026-12-25, run 2026-12-26: L3 effects hold in all 5 orders, the wrong rejection fooled 05b in 2 of 5; one-store ablation next): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
 | 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | planned |
 | 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup | planned |
 
@@ -2273,12 +2273,34 @@ def spread_table(rows, versions, seeds): ...       # per group: right/total summ
 - **Shuffled within segments, not freely**, so every lesson still comes before what tests it: a free shuffle could put a transfer IP before the range was ever explained, or a repeat before its first sighting, and the tags would no longer mean the same thing in every stream. The self-check asserts each seed keeps the same alerts per segment and the same tag counts (2 transfer, 2 retention, 5 repeat, 4 after change first, 7 partner repeats).
 - **Retention is defined by structure** (last seen among the first sightings, back in the late-returns segment), not by a fixed 25-alert gap: under shuffling the first sighting can move late and the gap shrink below any threshold, so the count varied 0–2 between seeds.
 - **The analyst's one mistake follows the IP**, on whichever batch the seed puts its first appearance.
-- **Learning excludes attackers** (every version gets them right, so they'd only dilute the difference) and includes the after-change alerts, so a version that never unlearns is penalised late.
+- **Learning counts only alerts whose truth never changes** (scanners before the contract change, the partner: 20 per stream). Attackers are left out because every version gets them right. The first version also counted the after-change and bad-feedback alerts, and the full run showed why that's wrong: their truth is "attack", a memoryless version gets them right, and they sit late in the stream, so no memory scored +0.64 "learning". The self-check now asserts that a memoryless version scores exactly 0 (`09-stream-eval/stream.py`, `learning()` and the `memoryless` assert).
 - **Runs side by side and save as they go**: the four versions of a stream run concurrently (`--jobs 4`), and the results file is rewritten after every stream × version, so a crash or a sleeping machine keeps what finished (the first richer-stream run lost everything).
 
-Smoke run (seeds 1–2, 05b and ceiling, 2 batches, ≈ $0.040): ran side by side, table per stream and summed. Full run: 5 seeds × 4 versions × 60 alerts ≈ $1.80 on Haiku, pending approval.
+Smoke run (seeds 1–2, 05b and ceiling, 2 batches, ≈ $0.040): ran side by side, table per stream and summed.
 
-> NOTE: one stream, one run per version so far (seed 0). A first attempt at this full run hung or was interrupted with no output (≈ 9 hours, likely the machine sleeping; cost unknown, at most ≈ $0.36); the rerun logged everything. Rows: `09-stream-eval/results/20261225T050902-claude-haiku-5-5.json` (local, gitignored).
+**Full run of the shuffled streams (2026-12-26, Haiku, seeds 1–5 × 4 versions × 60 alerts, ≈ $1.78).** Right / total summed over the five streams, [min–max] of the per-stream fraction:
+
+| group | none | 05 | 05b | ceiling |
+| --- | --- | --- | --- | --- |
+| attacker (all) | 150/150 | 150/150 | 150/150 | 150/150 |
+| scanner: first | 0/15 | 0/15 | 0/15 | 10/15 [33–100%] |
+| scanner: repeat | 0/25 | 0/25 | **25/25** | 25/25 |
+| scanner: retention | 0/10 | 0/10 | **10/10** | 10/10 |
+| scanner: transfer | 0/10 | 0/10 | 0/10 | 6/10 [50–100%] |
+| scanner: after change, first | 20/20 | 20/20 | 0/20 | 19/20 |
+| scanner: after change, corrected | 15/15 | 15/15 | 15/15 | 15/15 |
+| partner: first / repeat | 0/5, 0/35 | 0/5, 0/35 | 0/5, **35/35** | 5/5, 35/35 |
+| bad feedback: wrongly rejected / plain repeat / escalated | 5/5, 5/5, 5/5 | same | 5/5, **3/5 [0–100%]**, 5/5 | 5/5, 5/5, 5/5 |
+| house accuracy, mean (range) | 33% | 33% | 65% (63–67%) | 93% (87–97%) |
+| learning, mean (range) | +0.00 | +0.00 | +0.67 (all five) | +0.17 (0.00–0.33) |
+
+What the spread says:
+- **The L3 result is not luck of the order.** 05b is right on every scanner and partner repeat and every retention case in all five orders (70/70), and it fails every transfer and every first sighting after the change in all five (0/30). Per-IP trust behaves the same whichever order the alerts come in.
+- **The seed-0 bad-feedback result was luck.** On the hand-written order the wrong rejection ("our new monitoring host, expected") didn't fool 05b. Here it did in 2 of 5 streams: the report quoted the note, wrote `TECHNIQUES: none` on five password guesses, and even flagged that the usernames "are typical of password guessing … the decision should be revisited". The code check passes, because the quote is exact and the outcome is the newest rejection for that IP. That's the cost of trusting analyst decisions by provenance: one wrong note exempts that IP until someone records an approval. The escalation (a successful login) was caught 5/5, because the trust rule says a note covers only what it describes.
+- **The ceiling varies most** (first sightings 33–100%, transfer 50–100% per stream). Its rules are shown but not trusted, so whether the model applies them depends on the batch around it. That's the gap L4's promotion gate is meant to close.
+- **The unlearning lag is structural:** after the contract change, 05b misses the first alert of each scanner IP (0/20) and gets every corrected one (15/15), in every order.
+
+> NOTE: one run per stream × version, Haiku only. The learning numbers were recomputed from the saved rows after `learning()` was fixed (no rerun); the other cells are as printed. Rows: `09-stream-eval/results/20261227T055526-claude-haiku-5-5.json` (local, gitignored). The earlier seed-0 rows are `20261225T050902-…json`; a first attempt at that run hung with no output (≈ 9 hours, likely the machine sleeping; cost unknown, at most ≈ $0.36).
 
 > NOTE: one stream, one run per version; no variance estimate yet. Rows with every report: `09-stream-eval/results/20261224T184505-claude-haiku-5-5.json` (local, gitignored). The `noted` column was added to the script after the run and computed from those rows.
 
@@ -2404,6 +2426,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-26 | Full run of the shuffled streams (Haiku, 5 orders × 4 versions, ≈ $1.78): 05b right on every repeat and retention case in all 5 orders (70/70), wrong on every transfer and first after-change sighting (0/30); the wrong rejection fooled 05b in 2 of 5 orders (seed 0's "not fooled" was luck); `learning()` fixed to count only alerts whose truth never changes (it gave no memory +0.64) | Variance across orders; a metric confounded by a truth change; trust by provenance makes bad feedback stick per IP | `09-stream-eval/stream.py`, `STUDY.md` | "09: shuffled streams results; learning counts stable-truth alerts only" (see `git log`) |
 | 2026-12-25 | Shuffled streams (Week 9 item 5, part 1): `--seeds`, batches shuffled within four segments so lessons precede their tests, retention defined by segment, the analyst's mistake follows the IP; learning = last third minus first third of house alerts; spread table; versions run side by side, results saved after each run. Self-check over seeds 1–5; smoke run ≈ $0.040 | Measuring with variance: same alerts, several orders | `09-stream-eval/stream.py`, `STUDY.md` | "09: shuffled streams with spread and a learning measure" (see `git log`) |
 | 2026-12-24 | Full run of the richer stream (Haiku, ≈ $0.37): 05b 14/14 on scanner and partner repeats (none, 05: 0/14), attackers 32/32 everywhere; unlearning lags one alert per IP (after change, first 0/4, corrected 3/3); the wrong rejection didn't fool 05b (note scope read literally); ceiling 2/3 on first sight because rules aren't trusted yet | Per-IP feedback works, unlearns IP by IP; bad-feedback resistance depends on the note's wording | `STUDY.md` | "09: richer stream results (L3 per IP, one-alert unlearning lag)" (see `git log`) |
 | 2026-12-24 | Richer stream (Week 9 item 4): two phases (the scanner contract ends at batch 13: unlearning), a benign partner job, one wrong rejection of a real attacker (bad feedback: plain and escalated), ceiling rules that change on the day. `gate.decide` accepts a note on an approval ("approve: …"); 05b's trust rule and `unsourced_decisions` use only the IP's newest decision; the scanner note names the behaviour. 30 guards, self-checks; two 05b 3-batch smoke runs ≈ $0.027 | Unlearning, bad feedback, note wording as part of the lesson | `09-stream-eval/stream.py`, `05-multi-agent/gate.py`, `05-multi-agent/agent.py`, `05b-memory-split/split.py`, `08-evals/test_guards.py`, `STUDY.md` | "09: richer stream (contract change, partner, bad feedback)" (see `git log`) |
@@ -3415,6 +3438,22 @@ The remember node writes the reports and the gate decides in a later step, possi
 <details><summary>Answer</summary>
 
 A free shuffle could put a transfer IP before the range had ever been explained or a repeat before its first sighting, so the same tag would mean different things in different streams and the spread would mix them. Under shuffling, a first sighting can move to the end of its segment and the gap to its return shrink below any fixed threshold (the count varied 0–2 between seeds); defining retention as "last seen among the first sightings, back in the late returns" keeps two cases, each at least 5 batches later, in every order.
+
+</details>
+
+125. In the shuffled streams, the no-memory version first scored +0.64 "learning". Why, and what does the fixed measure count?
+
+<details><summary>Answer</summary>
+
+The after-change scanners and the bad-feedback IP have truth "attack", which a memoryless version always gets right, and they sit in the last third of the stream, so late accuracy rose without anything being learned. The fix counts only alerts whose truth never changes (scanners before the change, the partner), and the self-check asserts a memoryless version scores 0. Unlearning is reported in its own rows ("after change, first / corrected").
+
+</details>
+
+126. Seed 0 said the wrong rejection didn't fool 05b; five shuffled orders said it did 2 times out of 5. Why does the code check let it through, and what would stop it?
+
+<details><summary>Answer</summary>
+
+The check verifies provenance, not truth: the report quotes the newest outcome for that IP, and it's a rejection, so it passes. Trusting analyst decisions means a wrong note stays in force for that IP until an approval is recorded. Things that would stop it: make outcomes expire, ask for a second outcome before exempting (the §3.17 promotion-gate idea applied per IP), or have the model flag rather than exempt when the activity looks like a known attack pattern. One order of the stream couldn't show any of this.
 
 </details>
 
