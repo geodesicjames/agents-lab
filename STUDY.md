@@ -2397,7 +2397,7 @@ except Exception as e: if not capped(e): raise; ... rows marked "failed", contin
 ```
 - **`NoRepeatCalls` targets the loop's shape.** Both loops repeated one call with the same arguments and got the same answer each time. The middleware reads the run's own messages (stateless, so one instance is safe across concurrent runs) and answers a repeat without running the tool. The cap stays as the backstop. The self-check's looping fake model now runs the tool once, and still stops at the cap. Rejected: `ToolCallLimitMiddleware` (built in, but it limits calls per tool name, not repeats, so a long legitimate log sweep would hit it), and a prompt rule ("don't repeat calls"), which is only as reliable as the model.
 - **A failed batch is scored, not dropped.** As in production: no reports, no gate, nothing remembered, so every alert in it scores wrong, and an attack counts as not offered at the gate. The spread table says how many alerts were in failed batches. Its cost isn't counted (the state is lost); the cap bounds it.
-- **Only the supervisor-style sweep got `NoRepeatCalls`.** Triage hasn't looped in hundreds of runs.
+- **Only the sweep got `NoRepeatCalls`.** Triage hasn't looped in hundreds of runs.
 
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
