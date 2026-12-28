@@ -3588,7 +3588,7 @@ Code checks that the quote matches the IP's newest decision in the store, that t
 
 <details><summary>Answer</summary>
 
-`create_agent`'s tool node doesn't turn it into a tool-error message, so the supervisor never sees "research failed" and retries the research itself. The `ModelCallLimitExceededError` propagates up through the supervisor's run to the pipeline's triage node, which re-raises it as a `RuntimeError`, and LangGraph's RetryPolicy doesn't retry that. So a looping researcher costs at most its own cap once. If the error had become a tool message, the supervisor could ask for research again, up to its own cap of 15, and each request could run another 40-call researcher.
+`create_agent`'s tool node doesn't turn it into a tool-error message, so the supervisor never gets a "research failed" result it could react to by asking again. The `ModelCallLimitExceededError` propagates up through the supervisor's run to the pipeline's triage node, which re-raises it as a `RuntimeError`, and LangGraph's RetryPolicy doesn't retry that. So a looping researcher costs at most its own cap once. If the error had become a tool message, the supervisor could ask for research again, up to its own cap of 15, and each request could run another 40-call researcher.
 
 </details>
 
