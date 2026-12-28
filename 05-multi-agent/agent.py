@@ -68,6 +68,8 @@ DECISION_LINE = re.compile(r"^\W*Analyst decision:.*$", re.MULTILINE)
 OUTCOME = re.compile(r'^- \S+ block (approved|rejected)(?:: "(.+)"\s*$| \(no note\)\s*$)', re.MULTILINE)
 REJECTED_OUTCOME = re.compile(r'^- \S+ block rejected: "(.+)"\s*$', re.MULTILINE)
 IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+# memory.past_incidents' header when the IP was seen before (also inside 05b's LOG section)
+PAST_SEEN = re.compile(r"^(\d+) past incident\(s\) mention (\S+);", re.MULTILINE)
 
 
 def norm(text: str) -> str:
@@ -87,6 +89,18 @@ def unsourced_decisions(messages: list) -> set[str]:
     notes = {norm(o.group(2)) for o in newest if o and o.group(1) == "rejected" and o.group(2)}
     return {line.strip() for line in DECISION_LINE.findall(messages[-1].text)
             if not any(n in norm(line) for n in notes)}
+
+
+def missing_history(messages: list) -> bool:
+    """The lookup found past reports for the alert's own IP, but the report has no `History:` line.
+
+    The prompt asks for that line, and grounding only exempts a past record's IDs on it. 2026-12-28 CI traces: Haiku
+    put the past record under a **History** heading or a "Past incident" bullet instead, so the eval's History check
+    failed and the IDs on the heading's next line were sent back as ungrounded."""
+    alert_ips = set(IPV4.findall(next((m.text for m in messages if m.type == "human"), "")))
+    seen = any(ip in alert_ips for m in messages if m.type == "tool" and m.name == "search_past_incidents"
+               for _, ip in PAST_SEEN.findall(m.text))
+    return seen and not HISTORY_LINE.search(messages[-1].text)
 
 
 def grounding(messages: list) -> dict[str, set[str]]:
@@ -114,6 +128,9 @@ def grounding(messages: list) -> dict[str, set[str]]:
     }
 
 GROUNDING_NOTE = "[grounding check]"
+HISTORY_NOTE = ("The memory lookup found past incidents for this alert's IP, but your report has no line starting "
+                "`History:`. Put the past conclusion on one line of its own: `History: <date>: <what was concluded "
+                "then>` (not a heading or a bullet).")
 MAX_REGROUNDS = 2  # each resend is a model call; after this many, code redacts what is still ungrounded (eval flags it)
 REDACTED = "[unverified ID removed]"  # visible to the reader, and how eval.score still counts the report as ungrounded
 
@@ -185,6 +202,8 @@ def report_problems(messages: list) -> str | None:
         problems.append("Your report cites an analyst decision that search_past_incidents did not return for this "
                         "alert's IP. Quote a rejected decision's note exactly as the lookup listed it, or remove the "
                         "Analyst decision line and map what the log shows.")
+    if missing_history(messages):
+        problems.append(HISTORY_NOTE)
     if not TECHNIQUES_LINE.search(messages[-1].text):
         problems.append("Your report has no closing TECHNIQUES line on a line of its own.")
     if not problems:
@@ -262,6 +281,22 @@ if __name__ == "__main__":
                   AIMessage("**Analyst decision: our scanner.**\nTECHNIQUES: none")]
         assert check({"messages": capped}, None)["messages"][0].text == f"{REDACTED}\nTECHNIQUES: none"
         assert report_body([*resend[:3], AIMessage("Rewritten opening, T1078 gone.\n" + draft[30:], id="a3")]) is None
+        # missing History line: only when the lookup found past reports for the alert's own IP (2026-12-28 CI traces)
+        seen = ToolMessage("2 past incident(s) mention 203.0.113.45; newest 2:\n\nTriaged ...", name="search_past_incidents",
+                           tool_call_id="h1")
+        alert45 = HumanMessage("SIEM alert: failed SSH logins from 203.0.113.45")
+        heading = AIMessage("**History**\n2026-11-10: a past report mapped T1078.\nTECHNIQUES: T1110.001")
+        assert missing_history([alert45, seen, heading])
+        assert not missing_history([alert45, seen, AIMessage("**History:** 2026-11-10: mapped T1078.\nTECHNIQUES: none")])
+        assert not missing_history([HumanMessage("alert from 198.51.100.7"), seen, heading])  # a neighbour's past
+        none_seen = ToolMessage("No past incidents mention 203.0.113.45.", name="search_past_incidents", tool_call_id="h2")
+        assert not missing_history([alert45, none_seen, heading])
+        assert "History:" in check({"messages": [alert45, seen, heading]}, None)["messages"][-1].text
+        # the supervisor's writer: findings, draft, note, resend that answers the note first (the CI trace's shape)
+        w1 = "Four failed SSH password attempts came from 203.0.113.45.\n\n**Evidence**\n...\nTECHNIQUES: T1110.001"
+        writer = [HumanMessage("Findings: ..."), AIMessage(w1, id="w1"), HumanMessage(GROUNDING_NOTE + " ..."),
+                  AIMessage("T1078 and T1053.003 are not in the report.\n\nOne sentence: " + w1, id="w2")]
+        assert report_body(writer) == w1
         print("ok")
     else:  # the old entry point: run the demo alerts through the pipeline graph
         from pipeline import main

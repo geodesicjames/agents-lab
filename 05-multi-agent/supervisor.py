@@ -22,7 +22,8 @@ from langchain.tools import ToolRuntime, tool
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langgraph.types import Command
 
-from agent import GROUNDING_NOTE, MAX_REGROUNDS, MODEL, SYSTEM, TECHNIQUES_LINE, GroundingCheck, grounding, redact
+from agent import (GROUNDING_NOTE, HISTORY_NOTE, MAX_REGROUNDS, MODEL, SYSTEM, TECHNIQUES_LINE, GroundingCheck,
+                   grounding, missing_history, redact, report_body)
 from memory import Context, search_past_incidents
 
 # The researcher gets the single agent's rules unchanged, except that it reports to the writer, not to a person.
@@ -88,15 +89,21 @@ def build_supervisor(tools):
         for _ in range(MAX_REGROUNDS + 1):
             result = await writer.ainvoke({"messages": messages})
             messages = result["messages"]
+            # a resend's reply to the note goes, as in GroundingCheck (2026-12-28 CI trace: it named the IDs again)
+            if (body := report_body(messages)) is not None:
+                messages = [*messages[:-1], messages[-1].model_copy(update={"content": body})]
             # the writer can't search, so any ID the researcher didn't retrieve was added or garbled in writing
-            g = grounding([*runtime.state["subagent_messages"], messages[-1]])
+            checked = [*runtime.state["subagent_messages"], messages[-1]]
+            g = grounding(checked)
             bad = sorted(g["unretrieved_ids"] | g["unsourced_links"])
             no_line = not TECHNIQUES_LINE.search(messages[-1].text)
-            if not bad and not no_line:
+            no_history = missing_history(checked)
+            if not bad and not no_line and not no_history:
                 break
             messages = [*messages, HumanMessage(GROUNDING_NOTE + (
                 f" Your report names {', '.join(bad)}, which are not in the findings. Remove them "
                 "(describe the behaviour in words if needed)." if bad else "") + (
+                f" {HISTORY_NOTE}" if no_history else "") + (
                 " Your report has no closing TECHNIQUES line on a line of its own." if no_line else "")
                 + " Send the whole report again, ending with the TECHNIQUES line.")]
         else:
