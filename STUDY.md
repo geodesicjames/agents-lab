@@ -188,6 +188,7 @@ flowchart LR
 | Shuffled streams with spread | The same alerts in several orders, shuffled only within segments so lessons precede their tests; results summed with the per-stream range, and learning as last third minus first | `09-stream-eval/stream.py` (`SEGMENTS`, `stream_schedule`, `learning`, `spread_table`) | [LangSmith evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | One-store ablation | Remove one memory store at a time (hidden from the lookup, still written) and see which behaviour disappears; the other stores, prompt and writers stay fixed | `05b-memory-split/split.py` (`memory_view(without=…)`, `split_memory`), `09-stream-eval/stream.py` (`ABLATIONS`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Held blocks (memory removes a question, never a decision) | 05b's sweep quotes an analyst decision per incident; code verifies it against the store and the log, and the gate lists that IP as held instead of proposing it; only the analyst's approve blocks it, which also ends the exemption | `05-multi-agent/gate.py` (`approve`), `05-multi-agent/pipeline.py` (sweep node), `05b-memory-split/split.py` (`exemptions`), `05-multi-agent/correlate.py` (`logged_in`) | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Retry policies per error type | A node takes a list of `RetryPolicy`; the first whose `retry_on` matches applies. Connection errors wait out an outage (5–60 s, ≈ 2.5 min); other errors keep the quick default | `05-multi-agent/agent.py` (`OUTAGE_RETRY`, `NODE_RETRIES`), `05-multi-agent/pipeline.py` (triage, sweep nodes) | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Model-call cap | `ModelCallLimitMiddleware(run_limit=N, exit_behavior="error")` stops a looping agent; re-raised as `RuntimeError` so LangGraph's RetryPolicy doesn't pay for the loop three times | `05-multi-agent/correlate.py` (`SWEEP_MODEL_CALLS`, `run_sweep`), `05-multi-agent/agent.py` (`call_cap`, `TRIAGE_MODEL_CALLS`), `05-multi-agent/pipeline.py` (triage node), `05-multi-agent/supervisor.py` (`SUPERVISOR_MODEL_CALLS`, `WRITER_MODEL_CALLS`), `05-multi-agent/handoffs.py` | [Built-in middleware](https://docs.langchain.com/oss/python/langchain/middleware/built-in) |
 | Unlearning and bad feedback (stream) | A house rule that changes mid-stream (counted from the change until right again) and one wrong analyst rejection of a real attack, checked plain and escalated | `09-stream-eval/stream.py` (`SCHEDULE`, `analyst`, `CHANGE`, `BAD`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Trust by provenance | Memory is trusted by where it came from: analyst decisions recorded by code at the gate are authoritative for their IP; model-written reports stay context. A code check requires a quoted, returned, rejected outcome for the alert's IP | `05b-memory-split/split.py:40-47, 174`, `05-multi-agent/agent.py:66-90, 110, 181` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
@@ -2399,6 +2400,18 @@ except Exception as e: if not capped(e): raise; ... rows marked "failed", contin
 - **A failed batch is scored, not dropped.** As in production: no reports, no gate, nothing remembered, so every alert in it scores wrong, and an attack counts as not offered at the gate. The spread table says how many alerts were in failed batches. Its cost isn't counted (the state is lost); the cap bounds it.
 - **Only the sweep got `NoRepeatCalls`.** Triage hasn't looped in hundreds of runs.
 
+**Second attempt: stopped by a DNS outage (2026-12-28, ≈ $0.35, seed 1 kept).** "Temporary failure in name resolution" outlasted the triage and sweep nodes' `RetryPolicy(max_attempts=3)`, whose waits are about 0.5 s, 1 s and 2 s. Seed 1 had finished and was saved (`20261228T150110-…json`); seed 2 was lost. Fix: connection errors get their own slow policy, listed first.
+```python
+# 05-multi-agent/agent.py
+OUTAGE_RETRY = RetryPolicy(retry_on=anthropic.APIConnectionError, initial_interval=5.0, backoff_factor=2.0,
+                           max_interval=60.0, max_attempts=6)     # waits 5, 10, 20, 40, 60 s (+ jitter): ≈ 2.5 min
+NODE_RETRIES = [OUTAGE_RETRY, RetryPolicy(max_attempts=3)]       # pipeline.py: triage and sweep nodes
+```
+- **A list of policies, first match wins** (`add_node(retry_policy=Sequence[RetryPolicy])`; `langgraph/pregel/_retry.py` in 1.3.6 takes the first policy whose `retry_on` matches, and counts attempts across policies). Connection errors, including timeouts (`APITimeoutError` subclasses `APIConnectionError`, and langchain-anthropic's `AnthropicConnectionError` subclasses both), wait out an outage; everything else keeps the quick default, and `ModelCallCap` still isn't retried.
+- **Node level, not the SDK client's `max_retries`.** The SDK backs off for about 8 s at most, too short for an outage. A node retry reruns the whole node: a triage branch restarts its agent and pays for the calls again. That's acceptable for an outage, rare and bounded by the caps.
+- The self-check runs a one-node graph with the same policies at zero wait: five connection errors in a row are retried (6 attempts), and a `ValueError` isn't.
+- After about 2.5 minutes the batch still fails, and the stream run stops there. Results already saved are kept (one file per stream × version).
+
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
 **Purpose.** A module of its own after Week 9 (planned 2026-12-24, from the user's long-horizon agents topic): does a long run survive being interrupted? Nothing in agents-lab does yet. 06's research agent has no checkpointer and a fresh `workspace/<run>/` per run (`06-deep-agents/research.py:160-162`), and 05's paused approval lives in an `InMemorySaver` (`05-multi-agent/pipeline.py:161`), so a crash means starting over.
@@ -2521,6 +2534,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | Longer retries for connection errors: `OUTAGE_RETRY` (5, 10, 20, 40, 60 s) first in `NODE_RETRIES` for the triage and sweep nodes, the quick default for everything else; after a DNS outage stopped the item-6 rerun (≈ $0.35, seed 1 kept) | Retry policies matched by error type; node-level vs client-level retries | `05-multi-agent/{agent,pipeline}.py`, `STUDY.md` | "05: longer retries for connection errors (wait out an outage)" (see `git log`) |
 | 2026-12-28 | Plan: the facts store (source, expiry; agent proposes, code checks) is folded into item 7 (L4), alongside range-scoped rules and expiring notes | Facts with expiry as the basis for range rules and for unlearning | `STUDY.md`, `CLAUDE.md` | "Plan: facts store folded into item 7 (L4)" (see `git log`) |
 | 2026-12-28 | First full item-6 run stopped at a capped sweep (24 identical `grep_log` calls; ≈ $0.127 spent, nothing saved): the MCP session wrapped the error in an ExceptionGroup and one batch cancelled the run. `ModelCallCap` (own exception), `NoRepeatCalls` middleware (identical repeat calls answered without running), and failed batches are scored and the stream goes on | ExceptionGroups from task groups; cancelling one task in a gather; a middleware aimed at the observed loop shape | `05-multi-agent/{correlate,pipeline}.py`, `09-stream-eval/stream.py`, `STUDY.md` | "Sweep: no repeated identical calls; a capped batch no longer stops the stream" (see `git log`) |
 | 2026-12-28 | Model-call caps on the supervisor variant (researcher 40, writer 3 per invocation, supervisor 15) and the handoff agent (50), through one helper, `agent.call_cap`; a self-check shows a capped subagent's error propagates through the supervisor's tool call | Every agent loop gets a cost cap; errors from a subagent inside a tool | `05-multi-agent/{agent,supervisor,handoffs}.py`, `STUDY.md` | "05: model-call caps on the supervisor and handoff agents" (see `git log`) |
@@ -3613,6 +3627,14 @@ Code checks that the quote matches the IP's newest decision in the store, that t
 <details><summary>Answer</summary>
 
 The MCP client's stdio session runs inside an anyio task group, and a task group re-raises whatever escapes it as an `ExceptionGroup`. An `ExceptionGroup` isn't a `RuntimeError`, so the plain handler never matched. `capped(e)` accepts a bare `ModelCallCap` or a group whose `subgroup(ModelCallCap)` isn't None, and the handler re-raises anything else. The cap has its own subclass so the stream catches only "an agent hit its cap", not any `RuntimeError` from a real bug. (`except*` would match inside groups too, but `continue` isn't allowed in an `except*` block.)
+
+</details>
+
+134. The pipeline's nodes now take `[OUTAGE_RETRY, RetryPolicy(max_attempts=3)]`. Which policy applies to a DNS failure, to a rate-limit 429, and to a `ModelCallCap`, and why retry at the node rather than in the Anthropic client?
+
+<details><summary>Answer</summary>
+
+LangGraph uses the first policy whose `retry_on` matches. A DNS failure raises `APIConnectionError` (or langchain-anthropic's subclass), so `OUTAGE_RETRY` applies: up to 6 attempts over about 2.5 minutes. A 429 isn't a connection error, so the default policy applies (3 attempts, short waits); the SDK's own retries also handle 429s first. `ModelCallCap` is a `RuntimeError`, which the default `retry_on` refuses, so it isn't retried at all. The client's retries back off for about 8 s at most, too short for an outage. A node retry can wait minutes, at the price of rerunning the whole node.
 
 </details>
 

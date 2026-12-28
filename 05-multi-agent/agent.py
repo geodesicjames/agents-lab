@@ -5,12 +5,14 @@ import sys
 from pathlib import Path
 import re
 
+import anthropic
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, hook_config
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.messages import HumanMessage
+from langgraph.types import RetryPolicy
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 MODEL = os.getenv("MODEL", "claude-haiku-5-5")
@@ -128,6 +130,14 @@ def grounding(messages: list) -> dict[str, set[str]]:
     }
 
 TRIAGE_MODEL_CALLS = 40  # a runaway loop's cost cap (see correlate.SWEEP_MODEL_CALLS); resends count as calls
+
+
+# Node retries. A connection error (DNS, network down) gets its own slow policy: 2026-12-28, a DNS outage outlasted
+# the default 0.5 s / 1 s / 2 s retries and stopped a stream run. 5, 10, 20, 40, 60 s (+ jitter): ≈ 2.5 min in all.
+# Listed first: LangGraph applies the first policy whose retry_on matches; other errors keep the quick default.
+OUTAGE_RETRY = RetryPolicy(retry_on=anthropic.APIConnectionError, initial_interval=5.0, backoff_factor=2.0,
+                           max_interval=60.0, max_attempts=6)
+NODE_RETRIES = [OUTAGE_RETRY, RetryPolicy(max_attempts=3)]
 
 
 def call_cap(limit: int) -> ModelCallLimitMiddleware:
@@ -305,6 +315,41 @@ if __name__ == "__main__":
         writer = [HumanMessage("Findings: ..."), AIMessage(w1, id="w1"), HumanMessage(GROUNDING_NOTE + " ..."),
                   AIMessage("T1078 and T1053.003 are not in the report.\n\nOne sentence: " + w1, id="w2")]
         assert report_body(writer) == w1
+        # node retries: a connection error is retried under OUTAGE_RETRY's attempts, anything else under the default
+        from langgraph.graph import START, StateGraph
+        from typing_extensions import TypedDict
+
+        class St(TypedDict, total=False):
+            n: int
+
+        def flaky(errors):
+            tries = []
+
+            def node(state):
+                tries.append(1)
+                if len(tries) <= len(errors):
+                    raise errors[len(tries) - 1]
+                return {"n": len(tries)}
+            return node, tries
+        fast = [p._replace(initial_interval=0, jitter=False) for p in NODE_RETRIES]  # same policies, no waiting
+        down = anthropic.APIConnectionError(request=__import__("httpx").Request("POST", "https://api.anthropic.com"))
+        node, tries = flaky([down] * 5)  # five failures in a row: still inside the outage policy's 6 attempts
+        g = StateGraph(St)
+        g.add_node("n", node, retry_policy=fast)
+        g.add_edge(START, "n")
+        assert g.compile().invoke({})["n"] == 6 and len(tries) == 6
+        node, tries = flaky([ValueError("bad")])
+        g = StateGraph(St)
+        g.add_node("n", node, retry_policy=fast)
+        g.add_edge(START, "n")
+        try:
+            g.compile().invoke({})
+            raise AssertionError("ValueError must not be retried")
+        except ValueError:
+            assert len(tries) == 1
+        waits = [min(OUTAGE_RETRY.max_interval, OUTAGE_RETRY.initial_interval * OUTAGE_RETRY.backoff_factor ** k)
+                 for k in range(OUTAGE_RETRY.max_attempts - 1)]
+        assert waits == [5, 10, 20, 40, 60] and NODE_RETRIES[0] is OUTAGE_RETRY
         print("ok")
     else:  # the old entry point: run the demo alerts through the pipeline graph
         from pipeline import main

@@ -31,9 +31,9 @@ from langgraph.graph import END, START, StateGraph  # noqa: E402
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError  # noqa: E402
 from langgraph.runtime import Runtime  # noqa: E402
 from langgraph.store.base import BaseStore  # noqa: E402
-from langgraph.types import Command, RetryPolicy, Send  # noqa: E402
+from langgraph.types import Command, Send  # noqa: E402
 
-from agent import ALERTS, MCP_SERVERS, MODEL, SYSTEM, build_agent, grounding  # noqa: E402
+from agent import ALERTS, MCP_SERVERS, MODEL, NODE_RETRIES, SYSTEM, build_agent, grounding  # noqa: E402
 from attack import load_attack_store  # noqa: E402
 from correlate import (SWEEP_SYSTEM, Incident, ModelCallCap, build_correlator, logged_in, run_sweep,  # noqa: E402
                        with_other_activity)
@@ -126,8 +126,8 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
 
     builder = StateGraph(BatchState, context_schema=Context)
     # one branch failing (e.g. a rate limit) would fail the whole batch, so model-calling nodes retry first
-    builder.add_node("triage", triage, retry_policy=RetryPolicy(max_attempts=3))
-    builder.add_node("sweep", sweep, retry_policy=RetryPolicy(max_attempts=3))
+    builder.add_node("triage", triage, retry_policy=NODE_RETRIES)
+    builder.add_node("sweep", sweep, retry_policy=NODE_RETRIES)
     builder.add_node("merge", merge)
     builder.add_node("remember", remember_reports)
     builder.add_node("approve", approver(memory.record, PROMPTS))  # returns Command(goto="act" | END): no outgoing edge needed
