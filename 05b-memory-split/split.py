@@ -142,8 +142,13 @@ async def put_rule(store: BaseStore, tenant: str, text: str, sources: list[str],
     return rule_id
 
 
-async def memory_view(store: BaseStore, tenant: str, ip: str) -> str:
-    """What a lookup returns: rules for this IP or for every IP, the IP's state, then 05's log excerpts."""
+STORES = ("rules", "state", "outcomes", "log")
+
+
+async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset[str] = frozenset()) -> str:
+    """What a lookup returns: rules for this IP or for every IP, the IP's state, outcomes, then 05's log excerpts.
+
+    `without` hides stores from the lookup (Week 9's one-store ablation): they're still written, but read as empty."""
     rules = [r for r in await store.asearch(rules_ns(tenant), limit=1000) if not r.value["ips"] or ip in r.value["ips"]]
     rules.sort(key=lambda r: r.value["updated_at"], reverse=True)
     state = await store.aget(state_ns(tenant), ip_key(ip))
@@ -151,6 +156,10 @@ async def memory_view(store: BaseStore, tenant: str, ip: str) -> str:
     outs = sorted((o for o in (await store.asearch(outcomes_ns(tenant, ip), limit=1000) if IPV4.fullmatch(ip) else [])
                    if o.value["decision"] != "unanswered"),  # no answer is not a decision: never shown, never learned
                   key=lambda o: (o.value["decided_at"], o.value.get("recorded_at", "")), reverse=True)
+    rules = [] if "rules" in without else rules
+    state = None if "state" in without else state
+    outs = [] if "outcomes" in without else outs
+    log = f"No past incidents mention {ip}." if "log" in without else log
     if not rules and state is None and not outs and log.startswith("No past"):
         return f"No memory mentions {ip}."
     parts = ["RULES (lessons curated from past incidents; each cites its sources):\n"
@@ -174,20 +183,27 @@ async def memory_view(store: BaseStore, tenant: str, ip: str) -> str:
     return "\n\n".join(parts)
 
 
-@tool("search_past_incidents")  # 05's name: the triage prompt and the grounding check refer to it
-async def search_memory(ip: str, runtime: ToolRuntime[Context]) -> str:
-    """Look up what memory holds about an IP address: team rules, its current state, and past incident reports.
+def split_memory(without: frozenset[str] = frozenset()) -> Memory:
+    """05b's memory; `without` hides stores from the lookup only (the ablation), so the prompt and writers stay 05b's."""
+    assert without <= set(STORES), without
 
-    Call it once you know the alert's source IP. Rules are lessons from earlier incidents; state and past reports
-    are context, not evidence: confirm everything in today's logs, and search ATT&CK yourself before naming a
-    technique, even one a past report mapped.
-    """
-    if runtime.store is None:
-        return "Incident memory is not configured for this run."
-    return await memory_view(runtime.store, tenant_of(runtime), ip)
+    @tool("search_past_incidents")  # 05's name: the triage prompt and the grounding check refer to it
+    async def search_memory(ip: str, runtime: ToolRuntime[Context]) -> str:
+        """Look up what memory holds about an IP address: team rules, its current state, and past incident reports.
+
+        Call it once you know the alert's source IP. Rules are lessons from earlier incidents; state and past reports
+        are context, not evidence: confirm everything in today's logs, and search ATT&CK yourself before naming a
+        technique, even one a past report mapped.
+        """
+        if runtime.store is None:
+            return "Incident memory is not configured for this run."
+        return await memory_view(runtime.store, tenant_of(runtime), ip, without)
+
+    return Memory(search_memory, remember_split, record_outcomes, f"{SYSTEM}\n{DECISIONS}")
 
 
-SPLIT = Memory(search_memory, remember_split, record_outcomes, f"{SYSTEM}\n{DECISIONS}")
+SPLIT = split_memory()
+search_memory = SPLIT.tool
 
 
 if __name__ == "__main__":
@@ -240,6 +256,8 @@ if __name__ == "__main__":
         assert view.index("RULES") < view.index("STATE") < view.index("LOG"), view
         assert f"[{rid}] 198.51.100.7 compromised db01 before" in view and "routine" in view  # whitespace folded
         assert "triaged 2 time(s)" in view and "sweep: [HIGH]" in view and "2 past incident(s)" in view, view
+        no_log = await memory_view(store, tenant, "198.51.100.7", frozenset({"log"}))  # ablation: only LOG empties
+        assert "No past incidents mention" in no_log and "triaged 2 time(s)" in no_log and f"[{rid}]" in no_log
         other = await memory_view(store, tenant, "203.0.113.45")
         assert "routine" in other and "compromised" not in other and "203.0.113.45: none" in other, other
         assert "OUTCOMES" in other and "- none" in other.split("OUTCOMES")[1]
@@ -269,6 +287,10 @@ if __name__ == "__main__":
         assert rec.value["scrubbed"] == 1 and "[prompt text removed]" in rec.value["note"], rec.value
         assert rec.value["sources"] == ["r1", "r2"], rec.value
         assert REJECTED_OUTCOME.findall(view) == ["pentest vendor's scanner"]  # agent.py's check parses this format
+        # ablation: a hidden store reads as empty, the others are untouched; hiding the only one makes the IP unknown
+        no_out = await memory_view(store, tenant, "192.0.2.88", frozenset({"outcomes"}))
+        assert no_out == "No memory mentions 192.0.2.88.", no_out  # it had only outcomes
+        assert await memory_view(store, tenant, "192.0.2.88", frozenset({"log", "state"})) == view
         assert SPLIT.system.startswith(SYSTEM) and "Analyst decision:" in SPLIT.system
         assert search_memory.name == "search_past_incidents"
         print("ok")

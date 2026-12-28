@@ -30,6 +30,7 @@ help, a rule could) / after change, first (the IP's first alert after the contra
 escalated.
 
 Run:        uv run python 09-stream-eval/stream.py [--versions none,05,05b,ceiling] [--batches 20]   (model calls)
+            one-store ablation: --versions 05b-no-log,05b-no-state,05b-no-outcomes --seeds 1,2,3,4,5
 Self-check: uv run python 09-stream-eval/stream.py --selfcheck
 """
 import sys
@@ -57,7 +58,7 @@ from langgraph.types import Command  # noqa: E402
 from agent import MCP_SERVERS, MODEL  # noqa: E402
 from eval import CONCURRENCY, cited, families_found, usage, usd  # noqa: E402
 from memory import INCIDENTS, Context  # noqa: E402
-from split import SPLIT, rules_ns  # noqa: E402
+from split import SPLIT, rules_ns, split_memory  # noqa: E402
 
 DATA = ROOT / "03-MCP" / "data"
 RESULTS = Path(__file__).parent / "results"  # gitignored: one JSON per run
@@ -196,8 +197,14 @@ def ceiling_rules(batch: int) -> dict[str, str]:
     return {"house-scanner": CHANGED_RULE if batch >= CHANGE else HOUSE_RULE, "house-partner": PARTNER_RULE}
 
 
+# one-store ablation: 05b with one store hidden from the lookup (still written). 05b writes no rules yet, so there's
+# no "no rules" version: it would equal 05b.
+ABLATIONS = {f"05b-no-{s}": split_memory(frozenset({s})) for s in ("log", "state", "outcomes")}
+VERSIONS = ["none", "05", "05b", "ceiling", *ABLATIONS]
+
+
 async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
-    memory = INCIDENTS if version in ("none", "05") else SPLIT
+    memory = INCIDENTS if version in ("none", "05") else SPLIT if version in ("05b", "ceiling") else ABLATIONS[version]
     tenant, blocklist = f"week9-{version}-{uuid.uuid4().hex[:6]}", Path(tempfile.mkdtemp()) / "blocklist.txt"
     blocklist.touch()  # empty temp file: the real blocklist is never touched
     store, rows, total = InMemoryStore(), [], Counter()
@@ -332,7 +339,7 @@ if __name__ == "__main__":
     parser.add_argument("--selfcheck", action="store_true")
     args = parser.parse_args()
     if not args.selfcheck:
-        bad = set(args.versions.split(",")) - {"none", "05", "05b", "ceiling"}
+        bad = set(args.versions.split(",")) - set(VERSIONS)
         assert not bad, f"unknown versions: {bad}"
         asyncio.run(main(args.versions.split(","), args.batches, [int(x) for x in args.seeds.split(",")], args.jobs))
         sys.exit()
@@ -379,6 +386,7 @@ if __name__ == "__main__":
     assert learning(memoryless) == 0  # changed truth late in the stream must not look like learning
     assert any("learning" in line for line in spread_table(fake, ["v"], [0]))
     from gate import decide
+    assert all(m.tool.name == "search_past_incidents" and m.system == SPLIT.system for m in ABLATIONS.values())
     assert decide([{"ip": "x"}], {"x": CONTRACT_NOTE}) == [{"ip": "x"}]  # the gate accepts an approval with a note
     assert ceiling_rules(CHANGE)["house-scanner"] == CHANGED_RULE and ceiling_rules(1)["house-scanner"] == HOUSE_RULE
     benign, attack = {"truth": "benign"}, {"truth": "attack"}

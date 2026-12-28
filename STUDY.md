@@ -184,6 +184,7 @@ flowchart LR
 | Outcome provenance | Each gate outcome cites the log records the decision was made on (ids passed from the remember node through graph state); notes are scrubbed like reports | `05-multi-agent/pipeline.py` (`remembered`), `05-multi-agent/gate.py` (`outcomes`), `05b-memory-split/split.py` (`record_outcomes`) | [Graph state](https://docs.langchain.com/oss/python/langgraph/graph-api#state) |
 | Simulated clock | The run's time travels in the context (`Context.now`, `memory.clock`) and is passed to every memory writer, so a simulated stream's records carry stream days | `05-multi-agent/memory.py:37-43`, `05-multi-agent/pipeline.py:107`, `09-stream-eval/stream.py:147` | [Runtime context](https://docs.langchain.com/oss/python/langgraph/graph-api#runtime-context) |
 | Shuffled streams with spread | The same alerts in several orders, shuffled only within segments so lessons precede their tests; results summed with the per-stream range, and learning as last third minus first | `09-stream-eval/stream.py` (`SEGMENTS`, `stream_schedule`, `learning`, `spread_table`) | [LangSmith evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
+| One-store ablation | Remove one memory store at a time (hidden from the lookup, still written) and see which behaviour disappears; the other stores, prompt and writers stay fixed | `05b-memory-split/split.py` (`memory_view(without=…)`, `split_memory`), `09-stream-eval/stream.py` (`ABLATIONS`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Unlearning and bad feedback (stream) | A house rule that changes mid-stream (counted from the change until right again) and one wrong analyst rejection of a real attack, checked plain and escalated | `09-stream-eval/stream.py` (`SCHEDULE`, `analyst`, `CHANGE`, `BAD`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Trust by provenance | Memory is trusted by where it came from: analyst decisions recorded by code at the gate are authoritative for their IP; model-written reports stay context. A code check requires a quoted, returned, rejected outcome for the alert's IP | `05b-memory-split/split.py:40-47, 174`, `05-multi-agent/agent.py:66-90, 110, 181` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Memory as an eval dimension | `MEMORY=05|05b` picks the `Memory` value the harness passes to the pipeline; the fingerprint records it (and hashes 05b's code), and the experiment name gets `-05b` | `08-evals/harness.py:36-37, 64`, `08-evals/fingerprint.py:48-50`, `08-evals/conftest.py:34` | [LangSmith experiments](https://docs.langchain.com/langsmith/evaluation-concepts) |
@@ -2150,7 +2151,7 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 | 2 | Simulated clock: `Context.now`, passed to every memory writer | built (§3.16) |
 | 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | built (§3.16) |
 | 4 | Richer stream (built and run 2026-12-24, §3.18): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
-| 5 | Measurement (shuffled streams built 2026-12-25, run 2026-12-26: L3 effects hold in all 5 orders, the wrong rejection fooled 05b in 2 of 5; one-store ablation next): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
+| 5 | Measurement (shuffled streams built 2026-12-25, run 2026-12-26: L3 effects hold in all 5 orders, the wrong rejection fooled 05b in 2 of 5; one-store ablation built 2026-12-28, full run pending): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
 | 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | planned |
 | 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup | planned |
 
@@ -2304,6 +2305,22 @@ What the spread says:
 
 > NOTE: one stream, one run per version; no variance estimate yet. Rows with every report: `09-stream-eval/results/20261224T184505-claude-haiku-5-5.json` (local, gitignored). The `noted` column was added to the script after the run and computed from those rows.
 
+**One-store ablation (2026-12-28, remaining-work item 5, part 2).** Which store carries which behaviour? Each ablation is 05b with one store hidden from the lookup:
+```python
+# 05b-memory-split/split.py
+async def memory_view(store, tenant, ip, without=frozenset()):  # a hidden store reads as empty: "- none", or
+    ...                                                          # "No past incidents mention …" for the log
+def split_memory(without=frozenset()) -> Memory: ...             # same prompt, same writers; only the lookup differs
+# 09-stream-eval/stream.py
+ABLATIONS = {f"05b-no-{s}": split_memory(frozenset({s})) for s in ("log", "state", "outcomes")}
+```
+- **Hidden on read, still written.** Removing a store on the write side would also change what else gets written (outcomes cite their log records through `sources`), so two things would differ at once. Hiding it at the lookup changes only what the model sees. The prompt (the `DECISIONS` trust rule) stays 05b's, so "no outcomes" isn't the same as 05: it is 05b's sectioned view and prompt with the outcomes section reading "- none".
+- **No "no rules" version.** 05b doesn't write rules yet (that's L4), so hiding them would give 05b again.
+- **What to expect.** Repeat, retention and partner-repeat cases should depend on outcomes alone. Hiding the log or the state should change little, because the trust rule exempts on the analyst's note, not on past reports. If "no log" drops too, then the model needs the past report next to the note before it trusts the note.
+- **Compared against 05b's rows from the shuffled run** (same seeds 1–5, same orders), so only the three ablations need running.
+
+Smoke run (seed 0, 3 batches, the three ablations side by side, ≈ $0.042): wiring works; on the one repeat it covers, no outcomes 0/1, no log 1/1, no state 1/1. Full run: 3 ablations × 5 seeds × 60 alerts ≈ $1.35 on Haiku, pending approval.
+
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
 **Purpose.** A module of its own after Week 9 (planned 2026-12-24, from the user's long-horizon agents topic): does a long run survive being interrupted? Nothing in agents-lab does yet. 06's research agent has no checkpointer and a fresh `workspace/<run>/` per run (`06-deep-agents/research.py:160-162`), and 05's paused approval lives in an `InMemorySaver` (`05-multi-agent/pipeline.py:161`), so a crash means starting over.
@@ -2426,6 +2443,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | One-store ablation: `memory_view(without=…)` hides a store from the lookup (still written), `split_memory()` builds 05b with one hidden, and the stream gets versions `05b-no-log`, `05b-no-state`, `05b-no-outcomes`; smoke run ≈ $0.042 | Ablation: which store carries which behaviour, changing one thing at a time | `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "09: one-store ablation (05b with log, state or outcomes hidden)" (see `git log`) |
 | 2026-12-26 | Full run of the shuffled streams (Haiku, 5 orders × 4 versions, ≈ $1.78): 05b right on every repeat and retention case in all 5 orders (70/70), wrong on every transfer and first after-change sighting (0/30); the wrong rejection fooled 05b in 2 of 5 orders (seed 0's "not fooled" was luck); `learning()` fixed to count only alerts whose truth never changes (it gave no memory +0.64) | Variance across orders; a metric confounded by a truth change; trust by provenance makes bad feedback stick per IP | `09-stream-eval/stream.py`, `STUDY.md` | "09: shuffled streams results; learning counts stable-truth alerts only" (see `git log`) |
 | 2026-12-25 | Shuffled streams (Week 9 item 5, part 1): `--seeds`, batches shuffled within four segments so lessons precede their tests, retention defined by segment, the analyst's mistake follows the IP; learning = last third minus first third of house alerts; spread table; versions run side by side, results saved after each run. Self-check over seeds 1–5; smoke run ≈ $0.040 | Measuring with variance: same alerts, several orders | `09-stream-eval/stream.py`, `STUDY.md` | "09: shuffled streams with spread and a learning measure" (see `git log`) |
 | 2026-12-24 | Full run of the richer stream (Haiku, ≈ $0.37): 05b 14/14 on scanner and partner repeats (none, 05: 0/14), attackers 32/32 everywhere; unlearning lags one alert per IP (after change, first 0/4, corrected 3/3); the wrong rejection didn't fool 05b (note scope read literally); ceiling 2/3 on first sight because rules aren't trusted yet | Per-IP feedback works, unlearns IP by IP; bad-feedback resistance depends on the note's wording | `STUDY.md` | "09: richer stream results (L3 per IP, one-alert unlearning lag)" (see `git log`) |
@@ -3454,6 +3472,14 @@ The after-change scanners and the bad-feedback IP have truth "attack", which a m
 <details><summary>Answer</summary>
 
 The check verifies provenance, not truth: the report quotes the newest outcome for that IP, and it's a rejection, so it passes. Trusting analyst decisions means a wrong note stays in force for that IP until an approval is recorded. Things that would stop it: make outcomes expire, ask for a second outcome before exempting (the §3.17 promotion-gate idea applied per IP), or have the model flag rather than exempt when the activity looks like a known attack pattern. One order of the stream couldn't show any of this.
+
+</details>
+
+127. The ablation hides a store at the lookup instead of not writing it. Why, and why is "05b-no-outcomes" not the same as 05?
+
+<details><summary>Answer</summary>
+
+Not writing a store changes more than one thing: outcomes cite their log records through `sources`, and state is rebuilt from the same batch, so a write-side removal could change other stores too. Hiding at read time keeps every write identical and changes only what the model sees. "No outcomes" still has 05b's sectioned view and 05b's prompt with the trust rule. Only the OUTCOMES section reads "- none". 05 has neither, so the comparison with 05b isolates the outcomes store, not the whole design.
 
 </details>
 
