@@ -8,7 +8,8 @@ from typing import Literal
 
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
-from langchain.agents.middleware import ModelCallLimitMiddleware
+from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware
+from langchain_core.messages import ToolMessage
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from pydantic import BaseModel, Field
@@ -22,6 +23,11 @@ SWEEP_REQUEST = "Sweep sample.log and list every suspicious incident."
 # 2026-12-28: a 05b sweep called lookup_ip for one IP 873 times (≈ $0.35) before it was stopped by hand; nothing
 # capped it. A normal sweep makes ~10 model calls; past the cap the batch fails loudly rather than gate on a guess
 SWEEP_MODEL_CALLS = 30
+
+
+class ModelCallCap(RuntimeError):
+    """An agent stopped at its model-call cap. A RuntimeError, so LangGraph's default RetryPolicy doesn't retry it
+    (a loop is paid for once); its own class, so a caller can catch exactly this and not every RuntimeError."""
 
 
 class Incident(BaseModel):
@@ -39,6 +45,25 @@ class Sweep(BaseModel):
     incidents: list[Incident]
 
 
+class NoRepeatCalls(AgentMiddleware):
+    """Answer a repeat of an identical tool call (same tool, same arguments) without running it again.
+
+    2026-12-28: both looping 05b sweeps repeated one call, lookup_ip for one IP ×873 and grep_log for one IP ×24,
+    each time getting the same answer. The reply points back to the earlier result and asks for the answer, so the
+    loop gets a reason to end; the model-call cap stays as the backstop. Stateless: it reads the run's own messages,
+    so one instance is safe across concurrent runs."""
+
+    async def awrap_tool_call(self, request, handler):
+        call = request.tool_call
+        earlier = [c for m in request.state["messages"] for c in getattr(m, "tool_calls", None) or []
+                   if c["id"] != call["id"] and c["name"] == call["name"] and c["args"] == call["args"]]
+        if earlier:
+            return ToolMessage(f"You already called {call['name']} with these arguments; its result is above and "
+                               "hasn't changed. Don't repeat it: use what you have and give your answer.",
+                               tool_call_id=call["id"], name=call["name"])
+        return await handler(request)
+
+
 def build_correlator(model_name: str, tools, memory_tool=None, decisions: str = ""):
     """The sweep agent; with memory_tool and its decisions prompt (05b), it may quote analyst decisions per incident."""
     # behaviour only; mapping (and its mitigations) is triage's job
@@ -46,7 +71,7 @@ def build_correlator(model_name: str, tools, memory_tool=None, decisions: str = 
     return create_agent(init_chat_model(model_name, model_provider="anthropic"),
                         [*log_tools, memory_tool] if memory_tool else log_tools,
                         system_prompt=f"{SWEEP_SYSTEM}\n{decisions}" if decisions else SWEEP_SYSTEM, response_format=Sweep,
-                        middleware=[AnthropicPromptCachingMiddleware(),  # same caching as the triage agent
+                        middleware=[AnthropicPromptCachingMiddleware(), NoRepeatCalls(),  # caching as in triage
                                     ModelCallLimitMiddleware(run_limit=SWEEP_MODEL_CALLS, exit_behavior="error")])
 
 
@@ -56,7 +81,7 @@ async def run_sweep(correlator, config: dict | None = None) -> dict:
         return await correlator.ainvoke({"messages": [{"role": "user", "content": SWEEP_REQUEST}]}, config=config)
     except ModelCallLimitExceededError as e:
         # RuntimeError: LangGraph's default RetryPolicy doesn't retry it, so a loop is paid for once, not three times
-        raise RuntimeError(f"sweep stopped at its cap of {SWEEP_MODEL_CALLS} model calls: {e}") from e
+        raise ModelCallCap(f"sweep stopped at its cap of {SWEEP_MODEL_CALLS} model calls: {e}") from e
 
 
 async def sweep(correlator, config: dict | None = None) -> list[Incident]:
@@ -158,10 +183,12 @@ if __name__ == "__main__":
     calls = (AIMessage("", tool_calls=[{"name": "lookup_ip", "args": {"ip": "198.51.100.150"}, "id": f"c{n}"}])
              for n in range(1000))
     runaway = create_agent(Looping(messages=calls), [lookup_ip], response_format=Sweep,
-                           middleware=[ModelCallLimitMiddleware(run_limit=SWEEP_MODEL_CALLS, exit_behavior="error")])
+                           middleware=[NoRepeatCalls(),
+                                       ModelCallLimitMiddleware(run_limit=SWEEP_MODEL_CALLS, exit_behavior="error")])
     try:
         asyncio.run(run_sweep(runaway))
         raise AssertionError("the cap didn't stop the loop")
-    except RuntimeError as e:
-        assert len(looped) == SWEEP_MODEL_CALLS and "cap" in str(e), (len(looped), e)
+    except ModelCallCap as e:
+        # a model that ignores the reply still stops at the cap, and the tool itself ran only once
+        assert len(looped) == 1 and "cap" in str(e), (len(looped), e)
     print("ok")

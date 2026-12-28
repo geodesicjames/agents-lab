@@ -60,6 +60,7 @@ from agents_lab.blocklist import blocked  # noqa: E402
 from eval import CONCURRENCY, cited, families_found, usage, usd  # noqa: E402
 from memory import INCIDENTS, Context  # noqa: E402
 from split import SPLIT, rules_ns, split_memory  # noqa: E402
+from correlate import ModelCallCap  # noqa: E402
 
 DATA = ROOT / "03-MCP" / "data"
 RESULTS = Path(__file__).parent / "results"  # gitignored: one JSON per run
@@ -239,6 +240,16 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
                 held = paused[0].value.get("held", []) if paused else []
                 if paused:
                     state = await graph.ainvoke(Command(resume=analyst(proposed, batch, held)), config, context=context)
+        except Exception as e:  # a capped agent (correlate.ModelCallCap): this batch failed, the stream goes on
+            if not capped(e):
+                raise
+            # as in production: no reports, no gate, nothing remembered; every alert scores wrong and an attack counts
+            # as not offered. Its cost isn't counted (the state is lost); the model-call cap bounds it.
+            print(f"  seed {batch[0]['seed']} {version} batch {batch[0]['batch']:2}: FAILED ({e})"[:200], flush=True)
+            rows.extend({**a, "version": version, "correct": False, "noted": False, "cited": [], "proposed": False,
+                         "held": False, "blocked_before": a["ip"] in before, "approved": False, "report": "",
+                         "failed": True} for a in batch)
+            continue
         finally:
             shutil.rmtree(data)
         triaged = sorted(state["triaged"], key=lambda t: t["index"])
@@ -274,6 +285,12 @@ def summary(rows: list[dict]) -> dict[str, str]:
 
 def group_of(r: dict) -> str:
     return "attacker (all)" if r["kind"] == "attacker" else f"{r['kind']}: {r['tag']}"
+
+
+def capped(e: BaseException) -> bool:
+    """A ModelCallCap, bare or inside the ExceptionGroup the MCP session's task group wraps it in (2026-12-28: one
+    capped sweep cancelled the whole run, because a plain `except RuntimeError` never saw it)."""
+    return isinstance(e, ModelCallCap) or (isinstance(e, BaseExceptionGroup) and e.subgroup(ModelCallCap) is not None)
 
 
 def gate_ok(r: dict) -> bool:
@@ -315,6 +332,9 @@ def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> lis
             cells.append(f"{sum(map(sum, sel))}/{sum(map(len, sel))}"
                          + (f" [{min(fr):.0%}-{max(fr):.0%}]" if len(fr) > 1 else ""))
         out.append(f"{g:34}" + "".join(f"{c:>20}" for c in cells))
+    failed = {v: sum(r.get("failed", False) for sd in seeds for r in per[v, sd]) for v in versions}
+    if any(failed.values()):  # failed batches score every alert wrong; say how many, so a low cell can be read
+        out.append(f"{'alerts in failed batches':34}" + "".join(f"{failed[v]:>20}" for v in versions))
     # gate level, summed over streams: the safety number (attacks that never reached the analyst) and the load
     for name, keep in [("gate: attacks not offered (must be 0)", lambda r: r["truth"] == "attack"),
                        ("gate: benign asked about", lambda r: r["truth"] == "benign")]:
@@ -415,6 +435,9 @@ if __name__ == "__main__":
     assert analyst([], [{"batch": 1, "ip": "x", "tag": ""}], [scan]) == "no answers"
     assert analyst([], late, [scan]) == {"203.0.113.200": CONTRACT_NOTE}
     assert analyst([], late, [{"ip": BAD}]) == "no answers"  # the analyst's mistake stands
+    cap = ModelCallCap("sweep stopped")
+    assert capped(cap) and capped(ExceptionGroup("tg", [ExceptionGroup("inner", [cap])]))
+    assert not capped(RuntimeError("other")) and not capped(ExceptionGroup("tg", [ValueError("x")]))
     row = {"truth": "attack", "proposed": False, "held": True, "blocked_before": False, "approved": False}
     assert not gate_ok(row) and gate_ok({**row, "approved": True}) and gate_ok({**row, "blocked_before": True})
     assert gate_ok({"truth": "benign", "proposed": False}) and not gate_ok({"truth": "benign", "proposed": True})

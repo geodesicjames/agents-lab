@@ -35,7 +35,8 @@ from langgraph.types import Command, RetryPolicy, Send  # noqa: E402
 
 from agent import ALERTS, MCP_SERVERS, MODEL, SYSTEM, build_agent, grounding  # noqa: E402
 from attack import load_attack_store  # noqa: E402
-from correlate import SWEEP_SYSTEM, Incident, build_correlator, logged_in, run_sweep, with_other_activity  # noqa: E402
+from correlate import (SWEEP_SYSTEM, Incident, ModelCallCap, build_correlator, logged_in, run_sweep,  # noqa: E402
+                       with_other_activity)
 from gate import act, approver  # noqa: E402
 from memory import INCIDENTS, Context, Memory, clock, postgres_store, tenant_of  # noqa: E402
 import handoffs  # noqa: E402
@@ -97,7 +98,7 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
             result = await agent.ainvoke({"messages": [{"role": "user", "content": item["alert"]}]},
                                          config={"metadata": {"alert": item["index"]}})  # filter one alert in LangSmith
         except ModelCallLimitExceededError as e:  # RuntimeError isn't retried: a runaway loop is paid for once
-            raise RuntimeError(f"triage of alert {item['index']} hit its model-call cap: {e}") from e
+            raise ModelCallCap(f"triage of alert {item['index']} hit its model-call cap: {e}") from e
         return {"triaged": [{**item, "messages": transcript(result)}]}  # supervisor: subagents' messages too
 
     async def sweep(state: BatchState, runtime: Runtime[Context]) -> dict:

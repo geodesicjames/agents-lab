@@ -2383,7 +2383,21 @@ except ModelCallLimitExceededError as e: raise RuntimeError(...) from e   # run_
 
 > NOTE: the variants' caps are set from typical counts, not measured maxima; a legitimately long case that hits one now fails its batch instead of finishing.
 
-Smoke run after the cap (seed 0, 5 batches, 05b only, ≈ $0.026, the cap never fired): in batch 5 the scanner repeat (203.0.113.201) and the partner repeat (198.51.100.150) were held, not proposed. In batch 3 the sweep still proposed the scanner repeat. Gate: 0/8 attacks not offered, 5/7 benign asked about (the other 5 were first sightings or that batch-3 repeat). Full run: 05 and 05b on seeds 1–5 ≈ $0.90 on Haiku, pending approval. 05 needs rerunning because the old rows can't be scored at the gate.
+Smoke run after the cap (seed 0, 5 batches, 05b only, ≈ $0.026, the cap never fired): in batch 5 the scanner repeat (203.0.113.201) and the partner repeat (198.51.100.150) were held, not proposed. In batch 3 the sweep still proposed the scanner repeat. Gate: 0/8 attacks not offered, 5/7 benign asked about (the other 5 were first sightings or that batch-3 repeat). Full run: 05 and 05b on seeds 1–5 ≈ $0.90 on Haiku. 05 needs rerunning because the old rows can't be scored at the gate.
+
+**First full attempt (2026-12-28, stopped after ≈ $0.127, 457 model calls, nothing saved).** In seed 1, batch 12, the 05b sweep called `grep_log` for the bad-feedback IP (198.51.100.66) 24 times with the same pattern, turning over the wrong "monitoring host" note, and stopped at its cap (38 calls in that batch, ≈ $0.008). The cap worked; the runner didn't. The MCP stdio session (`langchain_mcp_adapters`, an anyio task group) wraps any error raised inside `async with pipeline(...)` in an `ExceptionGroup`, so nothing caught it, `asyncio.gather` cancelled every stream, and results are only saved after a full stream × version. Two looping sweeps in about 35 batches of the new sweep, both repeating one identical call, led to three fixes:
+```python
+# 05-multi-agent/correlate.py
+class ModelCallCap(RuntimeError): ...          # its own class: catch exactly this, not every RuntimeError
+class NoRepeatCalls(AgentMiddleware):          # awrap_tool_call: a repeat of an identical call isn't run again;
+    ...                                        # the reply points to the earlier result and asks for the answer
+# 09-stream-eval/stream.py
+def capped(e): ...   # ModelCallCap, bare or inside the ExceptionGroup
+except Exception as e: if not capped(e): raise; ... rows marked "failed", continue   # run_version
+```
+- **`NoRepeatCalls` targets the loop's shape.** Both loops repeated one call with the same arguments and got the same answer each time. The middleware reads the run's own messages (stateless, so one instance is safe across concurrent runs) and answers a repeat without running the tool. The cap stays as the backstop. The self-check's looping fake model now runs the tool once, and still stops at the cap. Rejected: `ToolCallLimitMiddleware` (built in, but it limits calls per tool name, not repeats, so a long legitimate log sweep would hit it), and a prompt rule ("don't repeat calls"), which is only as reliable as the model.
+- **A failed batch is scored, not dropped.** As in production: no reports, no gate, nothing remembered, so every alert in it scores wrong, and an attack counts as not offered at the gate. The spread table says how many alerts were in failed batches. Its cost isn't counted (the state is lost); the cap bounds it.
+- **Only the supervisor-style sweep got `NoRepeatCalls`.** Triage hasn't looped in hundreds of runs.
 
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
@@ -2507,6 +2521,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | First full item-6 run stopped at a capped sweep (24 identical `grep_log` calls; ≈ $0.127 spent, nothing saved): the MCP session wrapped the error in an ExceptionGroup and one batch cancelled the run. `ModelCallCap` (own exception), `NoRepeatCalls` middleware (identical repeat calls answered without running), and failed batches are scored and the stream goes on | ExceptionGroups from task groups; cancelling one task in a gather; a middleware aimed at the observed loop shape | `05-multi-agent/{correlate,pipeline}.py`, `09-stream-eval/stream.py`, `STUDY.md` | "Sweep: no repeated identical calls; a capped batch no longer stops the stream" (see `git log`) |
 | 2026-12-28 | Model-call caps on the supervisor variant (researcher 40, writer 3 per invocation, supervisor 15) and the handoff agent (50), through one helper, `agent.call_cap`; a self-check shows a capped subagent's error propagates through the supervisor's tool call | Every agent loop gets a cost cap; errors from a subagent inside a tool | `05-multi-agent/{agent,supervisor,handoffs}.py`, `STUDY.md` | "05: model-call caps on the supervisor and handoff agents" (see `git log`) |
 | 2026-12-28 | Item 6: 05b's sweep reads memory and quotes analyst decisions; code verifies them (newest decision a rejection, no successful login in the log) and the gate holds those IPs back, still listed for the analyst; gate-level scoring in the stream. A runaway sweep (873 identical `lookup_ip` calls, ≈ $0.36 smoke run, stopped by hand) led to model-call caps on the sweep (30) and triage (40), re-raised as RuntimeError so they aren't retried; capped smoke run ≈ $0.026, holds seen. `Command(resume={})` doesn't resume | Outcomes change actions, not only reports; the model claims, code decides; cost guards on agent loops; a LangGraph resume gotcha | `05-multi-agent/{correlate,gate,memory,pipeline,agent}.py`, `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "Item 6: 05b's sweep holds blocks back by analyst decision; model-call caps" (see `git log`) |
 | 2026-12-28 | Full one-store ablation (Haiku, 3 versions × 5 orders, ≈ $1.32): hiding outcomes makes 05b score exactly like 05 (33%, learning +0.00) and removes its unlearning lag and its bad-feedback miss too; hiding log or state changes nothing measurable; no log wasn't fooled by the wrong rejection (5/5 vs 3/5, within noise) | Ablation: the outcome store alone carries the effect, gains and costs alike | `STUDY.md` | "09: one-store ablation results (outcomes carry the L3 effect)" (see `git log`) |
@@ -3589,6 +3604,14 @@ Code checks that the quote matches the IP's newest decision in the store, that t
 <details><summary>Answer</summary>
 
 `create_agent`'s tool node doesn't turn it into a tool-error message, so the supervisor never gets a "research failed" result it could react to by asking again. The `ModelCallLimitExceededError` propagates up through the supervisor's run to the pipeline's triage node, which re-raises it as a `RuntimeError`, and LangGraph's RetryPolicy doesn't retry that. So a looping researcher costs at most its own cap once. If the error had become a tool message, the supervisor could ask for research again, up to its own cap of 15, and each request could run another 40-call researcher.
+
+</details>
+
+133. A capped sweep raised `ModelCallCap`, a `RuntimeError`, yet `except RuntimeError` around `async with pipeline(...)` didn't catch it. Why, and how does the stream catch it now without hiding other bugs?
+
+<details><summary>Answer</summary>
+
+The MCP client's stdio session runs inside an anyio task group, and a task group re-raises whatever escapes it as an `ExceptionGroup`. An `ExceptionGroup` isn't a `RuntimeError`, so the plain handler never matched. `capped(e)` accepts a bare `ModelCallCap` or a group whose `subgroup(ModelCallCap)` isn't None, and the handler re-raises anything else. The cap has its own subclass so the stream catches only "an agent hit its cap", not any `RuntimeError` from a real bug. (`except*` would match inside groups too, but `continue` isn't allowed in an `except*` block.)
 
 </details>
 
