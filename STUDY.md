@@ -3643,7 +3643,7 @@ LangGraph uses the first policy whose `retry_on` matches. A DNS failure raises `
 
 <details><summary>Answer</summary>
 
-A connection error can only come from a model call, and model calls happen only in the triage and sweep nodes. Those run before the remember node writes memory and before the gate or `act` touch the blocklist, so a failed batch has written nothing. The rerun starts from the same store and the same blocklist; only the paid calls repeat. It would be unsafe if a node with side effects could fail after writing. For example, if the gate called a model after recording outcomes, a rerun would record the analyst's decisions twice, or block an IP twice. Then the rerun would have to resume from a checkpoint, not start the batch again.
+A connection error can only come from a model call, and model calls happen only in the triage and sweep nodes. Those run before the remember node writes memory and before the gate or `act` touch the blocklist, so a failed batch has written nothing. The rerun starts from the same store and the same blocklist; only the paid calls repeat. It would be unsafe if a node with side effects that aren't idempotent could fail after writing. Here the writes that do exist happen to be idempotent: outcomes are keyed by batch id, so a rerun overwrites them, and `block_ip` skips an IP that's already listed. But remember's log records get a fresh uuid each time, so a model call placed after remember would let a rerun save every report twice. Then the rerun would have to resume from a checkpoint, not start the batch again.
 
 </details>
 
