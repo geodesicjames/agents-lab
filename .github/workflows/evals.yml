@@ -7,6 +7,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      tracing:  # off only while LangSmith refuses traces (monthly limit, 2026-12-28); results still print in the job log
+        description: "Trace to LangSmith and record the experiment"
+        type: boolean
+        default: true
 
 jobs:
   guards:
@@ -54,7 +59,8 @@ jobs:
       TRIAGE: ${{ matrix.triage }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
-      LANGSMITH_TRACING: "true"
+      LANGSMITH_TRACING: ${{ inputs.tracing && 'true' || 'false' }}
+      LANGSMITH_TEST_TRACKING: ${{ inputs.tracing && 'true' || 'false' }}  # the pytest plugin's experiment
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
