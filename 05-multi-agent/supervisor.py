@@ -22,8 +22,8 @@ from langchain.tools import ToolRuntime, tool
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langgraph.types import Command
 
-from agent import (GROUNDING_NOTE, HISTORY_NOTE, MAX_REGROUNDS, MODEL, SYSTEM, TECHNIQUES_LINE, GroundingCheck,
-                   grounding, missing_history, redact, report_body)
+from agent import (GROUNDING_NOTE, HISTORY_NOTE, MAX_REGROUNDS, MODEL, SYSTEM, TECHNIQUES_LINE, TRIAGE_MODEL_CALLS,
+                   GroundingCheck, call_cap, grounding, missing_history, redact, report_body)
 from memory import Context, search_past_incidents
 
 # The researcher gets the single agent's rules unchanged, except that it reports to the writer, not to a person.
@@ -57,6 +57,10 @@ class SupervisorState(AgentState):
     subagent_messages: Annotated[list, operator.add]  # every subagent message, for grounding and the eval
 
 
+# caps per invocation (agent.call_cap); a normal supervisor run makes ~4 calls (research, maybe a follow-up, write)
+SUPERVISOR_MODEL_CALLS = 15
+WRITER_MODEL_CALLS = 3
+
 def transcript(result: dict) -> list:
     """The whole team's messages, ending with the report: what pipeline.py stores and the eval scores."""
     return [*result.get("subagent_messages", []), *result["messages"]]
@@ -65,8 +69,11 @@ def transcript(result: dict) -> list:
 def build_supervisor(tools):
     model = init_chat_model(MODEL, model_provider="anthropic")
     researcher = create_agent(model, [*tools, search_past_incidents], system_prompt=RESEARCHER,
-                              middleware=[AnthropicPromptCachingMiddleware(), GroundingCheck()])
-    writer = create_agent(model, [], system_prompt=WRITER, middleware=[AnthropicPromptCachingMiddleware()])
+                              middleware=[AnthropicPromptCachingMiddleware(), GroundingCheck(),
+                                          call_cap(TRIAGE_MODEL_CALLS)])
+    # no tools: one model call per invocation (write_report's resends are separate invocations)
+    writer = create_agent(model, [], system_prompt=WRITER,
+                          middleware=[AnthropicPromptCachingMiddleware(), call_cap(WRITER_MODEL_CALLS)])
 
     @tool
     async def research(task: str, runtime: ToolRuntime[Context]) -> Command:
@@ -115,7 +122,7 @@ def build_supervisor(tools):
         })
 
     return create_agent(model, [research, write_report], system_prompt=SUPERVISOR, state_schema=SupervisorState,
-                        middleware=[AnthropicPromptCachingMiddleware()])
+                        middleware=[AnthropicPromptCachingMiddleware(), call_cap(SUPERVISOR_MODEL_CALLS)])
 
 
 if __name__ == "__main__":
@@ -126,4 +133,34 @@ if __name__ == "__main__":
     t = transcript(result)
     assert t[0].text == "x" and t[-1].text == "REPORT", t
     assert transcript({"messages": [AIMessage("single")]})[-1].text == "single"  # single agent: unchanged
+
+    # a capped subagent's error isn't swallowed by the supervisor's tool call: it reaches the pipeline's triage node,
+    # which re-raises it as a RuntimeError (not retried)
+    import asyncio
+
+    from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+
+    class Fake(GenericFakeChatModel):
+        def bind_tools(self, tools, **kw):
+            return self
+
+    @tool
+    def lookup_ip(ip: str) -> str:
+        """stub"""
+        return "unknown"
+    loop = (AIMessage("", tool_calls=[{"name": "lookup_ip", "args": {"ip": "x"}, "id": f"i{n}"}]) for n in range(99))
+    inner = create_agent(Fake(messages=loop), [lookup_ip], middleware=[call_cap(5)])
+
+    @tool
+    async def research(task: str) -> str:
+        """stub"""
+        return (await inner.ainvoke({"messages": [HumanMessage(task)]}))["messages"][-1].text
+    plan = iter([AIMessage("", tool_calls=[{"name": "research", "args": {"task": "t"}, "id": "o1"}]), AIMessage("x")])
+    outer = create_agent(Fake(messages=plan), [research], middleware=[call_cap(SUPERVISOR_MODEL_CALLS)])
+    try:
+        asyncio.run(outer.ainvoke({"messages": [HumanMessage("go")]}))
+        raise AssertionError("the subagent's cap error was swallowed")
+    except ModelCallLimitExceededError:
+        pass
     print("ok")

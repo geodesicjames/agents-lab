@@ -128,6 +128,12 @@ def grounding(messages: list) -> dict[str, set[str]]:
     }
 
 TRIAGE_MODEL_CALLS = 40  # a runaway loop's cost cap (see correlate.SWEEP_MODEL_CALLS); resends count as calls
+
+
+def call_cap(limit: int) -> ModelCallLimitMiddleware:
+    """Stop an agent after `limit` model calls in one invocation, with an error (2026-12-28: an uncapped sweep looped
+    873 times). Callers re-raise ModelCallLimitExceededError as RuntimeError, which RetryPolicy doesn't retry."""
+    return ModelCallLimitMiddleware(run_limit=limit, exit_behavior="error")
 GROUNDING_NOTE = "[grounding check]"
 HISTORY_NOTE = ("The memory lookup found past incidents for this alert's IP, but your report has no line starting "
                 "`History:`. Put the past conclusion on one line of its own: `History: <date>: <what was concluded "
@@ -216,7 +222,7 @@ def build_agent(tools, system: str = SYSTEM):
     # caching: each loop step resends tools + system + the conversation so far; cache them instead of paying full price
     return create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=system,
                         middleware=[AnthropicPromptCachingMiddleware(), GroundingCheck(),
-                                    ModelCallLimitMiddleware(run_limit=TRIAGE_MODEL_CALLS, exit_behavior="error")])
+                                    call_cap(TRIAGE_MODEL_CALLS)])
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langgraph.types import Command
 
-from agent import MODEL, SYSTEM, GroundingCheck
+from agent import MODEL, SYSTEM, TRIAGE_MODEL_CALLS, GroundingCheck, call_cap
 from memory import Context, search_past_incidents
 from supervisor import _REPORT
 
@@ -100,7 +100,9 @@ def build_handoffs(tools):
         init_chat_model(MODEL, model_provider="anthropic"),
         [*research_tools, hand_off_to_writer, hand_back_to_researcher],
         system_prompt=RESEARCHER,  # replaced on every call by HandoffMiddleware; set so the graph has a default
-        middleware=[HandoffMiddleware(research_tools), AnthropicPromptCachingMiddleware(), GroundingCheck()],
+        # one agent does both phases, so it gets the researcher's cap plus room for writing and resends
+        middleware=[HandoffMiddleware(research_tools), AnthropicPromptCachingMiddleware(), GroundingCheck(),
+                    call_cap(TRIAGE_MODEL_CALLS + 10)],
     )
 
 
