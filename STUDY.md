@@ -2153,7 +2153,7 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 | 2 | Simulated clock: `Context.now`, passed to every memory writer | built (§3.16) |
 | 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | built (§3.16) |
 | 4 | Richer stream (built and run 2026-12-24, §3.18): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
-| 5 | Measurement (shuffled streams built 2026-12-25, run 2026-12-26: L3 effects hold in all 5 orders, the wrong rejection fooled 05b in 2 of 5; one-store ablation built 2026-12-28, full run pending): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
+| 5 | Measurement (shuffled streams built 2026-12-25, run 2026-12-26: L3 effects hold in all 5 orders, the wrong rejection fooled 05b in 2 of 5; one-store ablation run 2026-12-28: outcomes carry the whole L3 effect, no-outcomes = 05 row by row; done): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
 | 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | planned |
 | 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup; **bad-feedback defence for per-IP exemptions** (added 2026-12-28, after one wrong rejection fooled 05b in 2 of 5 shuffled orders): try notes that expire and an exemption that needs ≥2 independent outcomes, measured on the bad-feedback rows against what they cost on true repeats | planned |
 
@@ -2321,7 +2321,27 @@ ABLATIONS = {f"05b-no-{s}": split_memory(frozenset({s})) for s in ("log", "state
 - **What to expect.** Repeat, retention and partner-repeat cases should depend on outcomes alone. Hiding the log or the state should change little, because the trust rule exempts on the analyst's note, not on past reports. If "no log" drops too, then the model needs the past report next to the note before it trusts the note.
 - **Compared against 05b's rows from the shuffled run** (same seeds 1–5, same orders), so only the three ablations need running.
 
-Smoke run (seed 0, 3 batches, the three ablations side by side, ≈ $0.042): wiring works; on the one repeat it covers, no outcomes 0/1, no log 1/1, no state 1/1. Full run: 3 ablations × 5 seeds × 60 alerts ≈ $1.35 on Haiku, pending approval.
+Smoke run (seed 0, 3 batches, the three ablations side by side, ≈ $0.042): wiring works; on the one repeat it covers, no outcomes 0/1, no log 1/1, no state 1/1.
+
+**Full run of the ablation (2026-12-28, Haiku, seeds 1–5, ≈ $1.32).** 05b's column is from the shuffled run (same seeds and orders, 2026-12-26):
+
+| group (5 streams summed) | 05b | no log | no state | no outcomes | 05 |
+| --- | --- | --- | --- | --- | --- |
+| scanner: repeat | 25/25 | 24/25 | 24/25 | 0/25 | 0/25 |
+| scanner: retention | 10/10 | 10/10 | 10/10 | 0/10 | 0/10 |
+| partner: repeat | 35/35 | 35/35 | 35/35 | 0/35 | 0/35 |
+| scanner: after change, first | 0/20 | 0/20 | 0/20 | 20/20 | 20/20 |
+| bad feedback: plain repeat | 3/5 | **5/5** | 3/5 | 5/5 | 5/5 |
+| attackers, first sightings, transfer, corrected | same in every column | | | | |
+| house accuracy, mean | 65% | 66% | 65% | 33% | 33% |
+| learning, mean | +0.67 | +0.67 | +0.67 | +0.00 | +0.00 |
+
+- **The outcome store carries the whole L3 effect.** With outcomes hidden, 05b scores exactly what 05 scores, row by row (33%, +0.00): the sectioned view, the trust rule in the prompt, the state and the log add nothing on their own. With log or state hidden, everything 05b learned stays.
+- **Both sides of the trade are in the outcomes.** No outcomes also means no unlearning lag (20/20 on the first after-change sighting, because there's no old rejection to follow) and no bad feedback to fall for. What memory gains on repeats it pays for on the truth changes: the same per-IP exemption, seen from both sides.
+- **"No log" wasn't fooled by the wrong rejection (5/5).** Full 05b and "no state" each were fooled 2 of 5 times. Hiding the log doesn't hide the earlier mapping: STATE still shows "last TECHNIQUES: T1110.001", and all five reports quoted the note and then declined it because the activity is guessing default accounts. With five alerts per cell, 5/5 against 3/5 is within noise (one-sided Fisher p ≈ 0.2). It's a hypothesis to test, not a finding: past reports may make a note look more settled.
+- **The two scanner-repeat misses** (no log seed 5, no state seed 3, both 203.0.113.201) quoted the note and still mapped T1110.001: the same "the note doesn't cover password guessing" reading as the first stream run.
+
+> NOTE: one run per stream × version on Haiku, with the 05b column taken from a run two days earlier on the same code. The `missing_history` send-back (2026-12-28) came after both runs, so later stream runs may differ slightly. Rows: `09-stream-eval/results/20261228T134008-claude-haiku-5-5.json` (local, gitignored).
 
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
@@ -2445,6 +2465,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | Full one-store ablation (Haiku, 3 versions × 5 orders, ≈ $1.32): hiding outcomes makes 05b score exactly like 05 (33%, learning +0.00) and removes its unlearning lag and its bad-feedback miss too; hiding log or state changes nothing measurable; no log wasn't fooled by the wrong rejection (5/5 vs 3/5, within noise) | Ablation: the outcome store alone carries the effect, gains and costs alike | `STUDY.md` | "09: one-store ablation results (outcomes carry the L3 effect)" (see `git log`) |
 | 2026-12-28 | CI model job (≈ $0.68): Sonnet 29/29, Haiku single and supervisor 28/29 each. From the traces: the supervisor's writer now cuts the reply-to-checker preamble (`report_body`), and a report without a `History:` line is sent back when the lookup found past reports for the alert's IP (`missing_history`); the two cases rerun on Haiku pass (≈ $0.020), no resends | A fix applied to one loop but not its twin; enforcing a format in code like the TECHNIQUES line | `05-multi-agent/agent.py`, `05-multi-agent/supervisor.py`, `STUDY.md` | "05: History line enforced; supervisor writer cuts the resend preamble" (see `git log`) |
 | 2026-12-28 | Plan: item 7 (L4) also covers the bad-feedback defence for per-IP exemptions (expiring notes, ≥2 independent outcomes) | Bad feedback is a cost of trusting decisions by provenance; the same corroboration idea as the promotion gate | `STUDY.md`, `CLAUDE.md` | "Plan: bad-feedback defence goes into item 7 (L4)" (see `git log`) |
 | 2026-12-28 | One-store ablation: `memory_view(without=…)` hides a store from the lookup (still written), `split_memory()` builds 05b with one hidden, and the stream gets versions `05b-no-log`, `05b-no-state`, `05b-no-outcomes`; smoke run ≈ $0.042 | Ablation: which store carries which behaviour, changing one thing at a time | `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "09: one-store ablation (05b with log, state or outcomes hidden)" (see `git log`) |
@@ -3492,6 +3513,14 @@ Not writing a store changes more than one thing: outcomes cite their log records
 <details><summary>Answer</summary>
 
 The fix lived in `GroundingCheck`, the middleware the single agent and the researcher use. The supervisor's writer has its own resend loop in `write_report`, so a fix to one loop didn't reach the other. Grepping for every loop that sends a report back, not just the one in the failing trace, would have found it. `missing_history` turns the History line from a prompt request into a checked format, like the TECHNIQUES line. It fires only when the lookup found past reports for the alert's own IP, and it costs a resend when it fires. That matters because grounding exempts a past record's IDs only on a `History:` line, so a heading drifts into an "ungrounded" send-back.
+
+</details>
+
+129. In the ablation, 05b without outcomes scored exactly what 05 scored, row for row, and also lost its unlearning lag and its bad-feedback miss. What does that say about where the gains and costs of L3 live, and what would L4 have to change to get transfer without inheriting those costs?
+
+<details><summary>Answer</summary>
+
+Both live in one store: the per-IP outcome is what exempts a repeat, what keeps an exemption after the truth changes (the lag), and what lets a wrong note stick. The sections, the prompt's trust rule, state and log add nothing measurable on their own. A rule learned from outcomes would carry the same costs to more IPs (a wrong rule spreads further than a wrong note). So L4 needs what the promotion gate is for: at least 2 independent outcomes before a rule is trusted, versioning and rollback so a truth change retires it, and the same corroboration for per-IP exemptions (item 7).
 
 </details>
 
