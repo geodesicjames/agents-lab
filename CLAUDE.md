@@ -80,7 +80,7 @@ decision (verified in code), and model-call caps on the sweep and triage; next, 
   records and scrubbed; a richer stream (partner job, scanner contract ending = unlearning, one wrong rejection = bad
   feedback); 5 shuffled streams with spread and one-store ablations; the sweep reading 05b's memory with code guards and
   gate-level scoring; then L4 rules (range scope, outcome ids as sources, promotion gate; plus a bad-feedback defence for per-IP
-  exemptions: expiring notes, ≥2 independent outcomes).
+  exemptions: expiring notes, ≥2 independent outcomes; and the facts store, source and expiry, folded in on 2026-12-28).
 - **Week 10 — Kill and resume (added 2026-12-24, from the user's long-horizon agents topic).** Does a long run survive
   being interrupted? On 06's `large.log` task (six attackers, baseline 4/4, ≈ $0.05–0.07): kill (`os._exit` in a
   subprocess) after the first researcher's notes, midway through a researcher, and just after a notes write before the
