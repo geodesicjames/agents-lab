@@ -52,7 +52,8 @@ CI in `.github/workflows/evals.yml`); lessons from the user's AI Village memory 
 village data in this repo). After Week 8: 05b, a rules / state / log memory split, compared with 05 on the same suite;
 step 1 (the three stores, `05b-memory-split/split.py`) built 2026-12-24. Week 9 (started 2026-12-24) continues it:
 step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at L3; 05 stays L2); step 2, the stream eval (`09-stream-eval/stream.py`); item 6 (2026-12-28), 05b's sweep holds blocks back by analyst
-decision (verified in code), and model-call caps on the sweep and triage; next, L4 rules from outcomes.
+decision (verified in code), and model-call caps on the sweep and triage; item 7 (L4) built 2026-12-28, not run: facts about IP
+ranges behind a promotion gate, a learn node, bad-feedback defences (`split.Policy`); runs wait for the LangSmith reset.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -124,7 +125,7 @@ decision (verified in code), and model-call caps on the sweep and triage; next, 
   (+ `judge_labels.jsonl`), `fingerprint.py`, `test_guards.py` (no model; CI on push; replays `traces/`), `test_triage.py` (`pytest -m model`; `MEMORY=05b` for 05b's memory)
 - `05b-memory-split/` — after Week 8: `split.py` (memory split into rules, state, log; `Memory` value passed to 05's
   `build_pipeline(memory=...)`; step 1: stores and checks, no rule writer yet; Week 9: gate outcomes via `Memory.record`,
-  written by `gate.approver`)
+  written by `gate.approver`; item 7: L4 facts via `put_fact`, `split_memory(policy=Policy(l4=True))`)
 - `09-stream-eval/` — Week 9: `stream.py` (ordered 60-alert stream, memory carried across batches, scripted analyst at the
   gate; versions none / 05 / 05b / ceiling; `results/` gitignored)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

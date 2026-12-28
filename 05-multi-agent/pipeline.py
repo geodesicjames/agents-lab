@@ -7,6 +7,8 @@
 
 remember saves each triage report to the store (memory.py); the next run's triage agents can look it up by IP.
 approve proposes blocks for HIGH incidents and pauses (interrupt) for a human; act blocks the approved IPs (gate.py).
+With 05b's L4 memory (Week 9 item 7) the gate also offers facts for promotion, and a learn node runs last:
+approve → act → learn → END, or approve → learn → END; it proposes facts about IP ranges from the batch's decisions.
 
 Run:    uv run python 05-multi-agent/pipeline.py      (the two demo alerts in agent.ALERTS; memory in Postgres,
         so a second run sees the first run's reports)
@@ -76,6 +78,7 @@ class BatchState(TypedDict):
     remembered: dict[str, list[str]]  # this batch's log record ids per IP (remember node); outcomes cite them
     outcomes: list[dict]  # the analyst's decision per proposal (gate.outcomes); memory.record keeps them
     held: dict[str, str]  # 05b: IPs the gate holds back, with the analyst's note (sweep node, verified in code)
+    fact_decisions: list[dict]  # 05b L4: the analyst's answer on each fact offered for promotion (gate.fact_decisions)
     actions: Annotated[list[str], operator.add]  # what the gate did: rejections from approve, blocks from act
 
 
@@ -108,8 +111,8 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
         if memory.exempt and runtime.store is not None and grep_log is not None:
             # code guards, whatever the sweep wrote: the quote must match the IP's newest rejection in the store, and
             # a successful login from the IP is never held back
-            held = {ip: note for ip, note in (await memory.exempt(runtime.store, tenant_of(runtime), incidents)).items()
-                    if not await logged_in(grep_log, ip)}
+            exempt = await memory.exempt(runtime.store, tenant_of(runtime), incidents, clock(runtime))
+            held = {ip: note for ip, note in exempt.items() if not await logged_in(grep_log, ip)}
         return {"incidents": incidents, "sweep_messages": result["messages"], "held": held}
 
     def merge(state: BatchState) -> dict:
@@ -124,13 +127,28 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
         return {"remembered": await memory.remember(runtime.store, tenant_of(runtime), state["triaged"],
                                                     state["incidents"], PROMPTS, clock(runtime))}
 
+    async def learn(state: BatchState, runtime: Runtime[Context]) -> dict:
+        # L4: one model call proposes facts from the batch's decisions; put_fact's checks decide what is written
+        if runtime.store is None:
+            return {}
+        return {"actions": await memory.facts.learn(runtime.store, tenant_of(runtime), state.get("outcomes") or [],
+                                                    clock(runtime), PROMPTS)}
+
     builder = StateGraph(BatchState, context_schema=Context)
     # one branch failing (e.g. a rate limit) would fail the whole batch, so model-calling nodes retry first
     builder.add_node("triage", triage, retry_policy=NODE_RETRIES)
     builder.add_node("sweep", sweep, retry_policy=NODE_RETRIES)
     builder.add_node("merge", merge)
     builder.add_node("remember", remember_reports)
-    builder.add_node("approve", approver(memory.record, PROMPTS))  # returns Command(goto="act" | END): no outgoing edge needed
+    if memory.facts:  # L4: the gate ends in learn, whether or not anything was blocked
+        builder.add_node("approve", approver(memory.record, PROMPTS, memory.facts, done="learn"),
+                         destinations=("act", "learn"))
+        builder.add_node("learn", learn, retry_policy=NODE_RETRIES)
+        builder.add_edge("act", "learn")
+        builder.add_edge("learn", END)
+    else:  # returns Command(goto="act" | END): no outgoing edge needed
+        builder.add_node("approve", approver(memory.record, PROMPTS))
+        builder.add_edge("act", END)
     builder.add_node("act", act)
     builder.add_conditional_edges(START, fan_out, ["triage", "sweep"])
     # every triage branch and the sweep run in the same superstep, so merge runs once, after all of them
@@ -138,7 +156,6 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
     builder.add_edge("sweep", "merge")
     builder.add_edge("merge", "remember")
     builder.add_edge("remember", "approve")
-    builder.add_edge("act", END)
     # nested agents inherit this store and the run's context, so search_past_incidents reads the same memory.
     # interrupt() needs a checkpointer to pause and resume; langgraph dev supplies its own when this is None
     return builder.compile(store=store, checkpointer=checkpointer)
@@ -190,6 +207,9 @@ async def main(alerts: list[str] = ALERTS, memory: Memory = INCIDENTS) -> None:
             for h in paused.get("held", []):  # 05b: held back by an analyst decision; Enter keeps it held
                 answer[h["ip"]] = input(f"  held: {h['ip']}  {h['reason']}  (analyst decision: \"{h['decision']}\")\n"
                                         f"  Enter to keep held, or approve > ").strip()
+            for f in paused.get("facts", []):  # 05b L4: a fact learned from several decisions, offered for promotion
+                answer[f["id"]] = input(f"  promote fact {f['scope']}: {f['text']}\n"
+                                        f"  (from {len(f['sources'])} decisions)  approve / reject / Enter to ask later > ").strip()
             # Command(resume={}) wouldn't resume (an empty dict reads as a map of interrupt ids): send a non-dict
             await stream(graph, Command(resume={k: v for k, v in answer.items() if v} or "no answers"), config)
         print("\n[actions]", *(await graph.aget_state(config)).values.get("actions", []), sep="\n  ")

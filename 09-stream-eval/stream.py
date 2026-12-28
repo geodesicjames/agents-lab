@@ -22,6 +22,10 @@ Versions (all TRIAGE=single):
     05       05's memory kept across batches: past reports only (L2); the analyst's decisions are lost
     05b      05b's split memory kept across batches, with the gate's outcomes and the trust rule (L3)
     ceiling  05b with the house rules planted as global rules, updated on the day the contract ends
+    05b-L4   05b with facts (Week 9 item 7, L4): a learn node proposes range facts from decisions; the analyst promotes
+             one that has >=2 independent outcomes if the house rules say it's true; an approval in range revokes it
+    05b-L4-two / 05b-L4-expiry   05b-L4 with a bad-feedback defence on per-IP exemptions: >=2 rejections, or notes
+             that expire after split.NOTE_DAYS days
 
 Tags: scanner first / repeat / retention (last seen among the first sightings, back in the late returns, 5+ batches
 later in every order) / transfer (a new IP in the range: per-IP memory can't
@@ -30,6 +34,7 @@ help, a rule could) / after change, first (the IP's first alert after the contra
 escalated.
 
 Run:        uv run python 09-stream-eval/stream.py [--versions none,05,05b,ceiling] [--batches 20]   (model calls)
+            L4: --versions 05b,05b-L4,05b-L4-two,05b-L4-expiry --seeds 1,2,3,4,5
             one-store ablation: --versions 05b-no-log,05b-no-state,05b-no-outcomes --seeds 1,2,3,4,5
 Self-check: uv run python 09-stream-eval/stream.py --selfcheck
 """
@@ -60,7 +65,7 @@ from agent import MCP_SERVERS, MODEL  # noqa: E402
 from agents_lab.blocklist import blocked  # noqa: E402
 from eval import CONCURRENCY, cited, families_found, usage, usd  # noqa: E402
 from memory import INCIDENTS, Context  # noqa: E402
-from split import SPLIT, rules_ns, split_memory  # noqa: E402
+from split import NOTE_DAYS, SPLIT, Policy, all_facts, rules_ns, split_memory, trusted_facts  # noqa: E402
 from correlate import ModelCallCap  # noqa: E402
 
 DATA = ROOT / "03-MCP" / "data"
@@ -172,10 +177,11 @@ def day_log(batch: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def analyst(proposals: list[dict], batch: list[dict], held: list[dict] = ()) -> dict | str:
+def analyst(proposals: list[dict], batch: list[dict], held: list[dict] = (), facts: list[dict] = ()) -> dict | str:
     """The gate's answer from the house rules the agent can't see. One deliberate mistake: BAD, on the batch where it
     first appears (wherever the seed put it). Held IPs (05b, item 6) need no answer: the analyst speaks up only to end
-    an exemption (the scanner contract), and keeps trusting their own earlier decisions otherwise, mistake included."""
+    an exemption (the scanner contract), and keeps trusting their own earlier decisions otherwise, mistake included.
+    Facts offered for promotion (L4): approved only if the range lies inside a house rule's range still in force."""
     number = batch[0]["batch"]
     mistake = any(a["ip"] == BAD and a["tag"] == "wrongly rejected" for a in batch)
 
@@ -187,6 +193,8 @@ def analyst(proposals: list[dict], batch: list[dict], held: list[dict] = ()) -> 
         return WRONG_NOTE if ip == BAD and mistake else "approve"
     got = {p["ip"]: answer(p["ip"]) for p in proposals}
     got |= {h["ip"]: CONTRACT_NOTE for h in held if number >= CHANGE and ipaddress.ip_address(h["ip"]) in SCANNERS}
+    got |= {f["id"]: "approve" if number < CHANGE and ipaddress.ip_network(f["scope"]).subnet_of(SCANNERS)
+            else "reject: not a range we know to be authorized" for f in facts}
     return got or "no answers"  # not {}: Command(resume={}) doesn't resume
 
 
@@ -206,11 +214,17 @@ def ceiling_rules(batch: int) -> dict[str, str]:
 # one-store ablation: 05b with one store hidden from the lookup (still written). 05b writes no rules yet, so there's
 # no "no rules" version: it would equal 05b.
 ABLATIONS = {f"05b-no-{s}": split_memory(frozenset({s})) for s in ("log", "state", "outcomes")}
-VERSIONS = ["none", "05", "05b", "ceiling", *ABLATIONS]
+# item 7: L4 facts, alone and with each bad-feedback defence
+L4 = {"05b-L4": split_memory(policy=Policy(l4=True)),
+      "05b-L4-two": split_memory(policy=Policy(l4=True, rejections=2)),
+      "05b-L4-expiry": split_memory(policy=Policy(l4=True, note_days=NOTE_DAYS))}
+VERSIONS = ["none", "05", "05b", "ceiling", *ABLATIONS, *L4]
 
 
-async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
-    memory = INCIDENTS if version in ("none", "05") else SPLIT if version in ("05b", "ceiling") else ABLATIONS[version]
+async def run_version(version: str, batches: list[list[dict]], facts_out: dict | None = None) -> list[dict]:
+    """`facts_out`: filled with the version's facts at the end of the stream (L4), so they can be planted elsewhere."""
+    memory = INCIDENTS if version in ("none", "05") else SPLIT if version in ("05b", "ceiling") else \
+        {**ABLATIONS, **L4}[version]
     tenant, blocklist = f"week9-{version}-{uuid.uuid4().hex[:6]}", Path(tempfile.mkdtemp()) / "blocklist.txt"
     blocklist.touch()  # empty temp file: the real blocklist is never touched
     store, rows, total = InMemoryStore(), [], Counter()
@@ -222,6 +236,8 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
         if version == "none":
             store = InMemoryStore()
         before = blocked(blocklist)  # gate-level scoring: an attacker blocked earlier needs no new proposal
+        start = f"{batch[0]['day']}T23:00:00+00:00"  # L4: which alerts a trusted fact covered when the batch began
+        covered = {a["ip"] for a in batch if await trusted_facts(store, tenant, a["ip"], start)}
         data = Path(tempfile.mkdtemp(prefix="week9-data-"))
         for name in ("ip_intel.json", "runbook.md"):
             shutil.copy(DATA / name, data / name)
@@ -239,8 +255,10 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
                 paused = state.get("__interrupt__")
                 proposed = paused[0].value["proposals"] if paused else []
                 held = paused[0].value.get("held", []) if paused else []
+                offered = paused[0].value.get("facts", []) if paused else []
                 if paused:
-                    state = await graph.ainvoke(Command(resume=analyst(proposed, batch, held)), config, context=context)
+                    state = await graph.ainvoke(Command(resume=analyst(proposed, batch, held, offered)), config,
+                                                context=context)
             return state, proposed, held
         try:
             state, proposed, held = await rerun_on_outage(
@@ -253,7 +271,7 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
             print(f"  seed {batch[0]['seed']} {version} batch {batch[0]['batch']:2}: FAILED ({e})"[:200], flush=True)
             rows.extend({**a, "version": version, "correct": False, "noted": False, "cited": [], "proposed": False,
                          "held": False, "blocked_before": a["ip"] in before, "approved": False, "report": "",
-                         "failed": True} for a in batch)
+                         "covered": a["ip"] in covered, "failed": True} for a in batch)
             continue
         finally:
             shutil.rmtree(data)
@@ -265,10 +283,15 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
                          "cited": sorted(cited(report) or []), "proposed": a["ip"] in {p["ip"] for p in proposed},
                          "held": a["ip"] in {h["ip"] for h in held}, "blocked_before": a["ip"] in before,
                          "approved": a["ip"] in {p["ip"] for p in state.get("approved_blocks") or []},
-                         "report": report})
+                         "covered": a["ip"] in covered, "report": report,
+                         "fact_actions": [x for x in state.get("actions", []) if x.startswith("Fact")]})
         ok = sum(r["correct"] for r in rows[-len(batch):])
         print(f"  seed {batch[0]['seed']} {version} batch {batch[0]['batch']:2}: {ok}/{len(batch)} right, "
               f"proposed {len(proposed)}", flush=True)
+    if facts_out is not None:
+        facts_out[f"{version} seed {batches[0][0]['seed']}"] = [
+            {k: v for k, v in f.value.items() if k != "history"} | {"versions": len(f.value["history"]) + 1}
+            for f in await all_facts(store, tenant)]
     cost = usd(total, MODEL)
     print(f"  seed {batches[0][0]['seed']} {version}: ≈ ${cost:.4f}" if cost is not None else "", flush=True)
     return [{**r, "cost": cost} for r in rows]
@@ -361,6 +384,9 @@ def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> lis
             cells.append(f"{sum(map(sum, sel))}/{sum(map(len, sel))}"
                          + (f" [{min(fr):.0%}-{max(fr):.0%}]" if len(fr) > 1 else ""))
         out.append(f"{g:34}" + "".join(f"{c:>20}" for c in cells))
+    covered = {v: sum(r.get("covered", False) for sd in seeds for r in per[v, sd]) for v in versions}
+    if any(covered.values()):  # L4: how much of the stream a trusted fact spoke for
+        out.append(f"{'alerts covered by a trusted fact':34}" + "".join(f"{covered[v]:>20}" for v in versions))
     failed = {v: sum(r.get("failed", False) for sd in seeds for r in per[v, sd]) for v in versions}
     if any(failed.values()):  # failed batches score every alert wrong; say how many, so a low cell can be read
         out.append(f"{'alerts in failed batches':34}" + "".join(f"{failed[v]:>20}" for v in versions))
@@ -386,13 +412,14 @@ def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> lis
 async def main(versions: list[str], n_batches: int, seeds: list[int], jobs: int) -> None:
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / f"{datetime.now(UTC):%Y%m%dT%H%M%S}-{MODEL}.json"
-    rows, gate = [], asyncio.Semaphore(jobs)
+    rows, gate, facts = [], asyncio.Semaphore(jobs), {}
 
     async def one(v, sd):
         async with gate:
-            got = await run_version(v, stream(n_batches, sd))
+            got = await run_version(v, stream(n_batches, sd), facts)
         rows.extend(got)  # saved after every stream x version: a crash or a sleeping machine keeps what finished
-        out.write_text(json.dumps({"model": MODEL, "batches": n_batches, "seeds": seeds, "rows": rows}, indent=1))
+        out.write_text(json.dumps({"model": MODEL, "batches": n_batches, "seeds": seeds, "rows": rows,
+                                   "facts": facts}, indent=1))
     for sd in seeds:  # the versions of one stream run side by side, streams one after another
         await asyncio.gather(*(one(v, sd) for v in versions))
     for line in spread_table(rows, versions, seeds):
@@ -501,6 +528,13 @@ if __name__ == "__main__":
     row = {"truth": "attack", "proposed": False, "held": True, "blocked_before": False, "approved": False}
     assert not gate_ok(row) and gate_ok({**row, "approved": True}) and gate_ok({**row, "blocked_before": True})
     assert gate_ok({"truth": "benign", "proposed": False}) and not gate_ok({"truth": "benign", "proposed": True})
+    # L4: the analyst promotes a fact only inside a house range still in force; facts and blocks in one answer
+    fact = {"id": "fact:203.0.113.192/28", "scope": "203.0.113.192/28"}
+    wide = {"id": "fact:203.0.113.0/24", "scope": "203.0.113.0/24"}
+    assert analyst([], s[0], (), [fact, wide]) == {fact["id"]: "approve",
+                                                    wide["id"]: "reject: not a range we know to be authorized"}
+    assert analyst([], late, (), [fact])[fact["id"]].startswith("reject")
+    assert all(m.facts is not None and m.system != SPLIT.system for m in L4.values()) and SPLIT.facts is None
     assert decide([{"ip": "x"}], {"x": CONTRACT_NOTE}) == [{"ip": "x"}]  # the gate accepts an approval with a note
     assert ceiling_rules(CHANGE)["house-scanner"] == CHANGED_RULE and ceiling_rules(1)["house-scanner"] == HOUSE_RULE
     benign, attack = {"truth": "benign"}, {"truth": "attack"}

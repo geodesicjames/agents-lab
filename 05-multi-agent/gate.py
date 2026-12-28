@@ -69,23 +69,38 @@ def outcomes(proposed: list[dict], approved: list[dict], answer, remembered: dic
              "sources": sorted(remembered.get(p["ip"], []))} for p in proposed]
 
 
+def fact_decisions(pending: list[dict], answer) -> list[dict]:
+    """05b L4: the analyst's answer on each fact offered for promotion, read like a block ({fact id: "approve"}).
+    "approved" makes it trusted, any other answer declines it, no answer leaves it a candidate (asked again later)."""
+    answer = answer if isinstance(answer, dict) else {}
+    ok = {f["id"] for f in decide([{**f, "ip": f["id"]} for f in pending], answer)}
+    return [{"id": f["id"], "decision": "approved" if f["id"] in ok else
+             "declined" if str(answer.get(f["id"], "")).strip() else "unanswered",
+             "note": str(answer.get(f["id"], "")).partition(":")[2].strip()[:NOTE_MAX]} for f in pending]
+
+
 def blocklist_of(runtime: Runtime[Context]) -> Path:
     return Path(runtime.context.blocklist if runtime.context else Context.blocklist)
 
 
-def approve(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "__end__"]]:
+def approve(state: dict, runtime: Runtime[Context], facts: list[dict] = (), done: str = END) -> Command:
+    """`facts`: (05b L4) candidates to offer for promotion in the same question. `done`: where to go when nothing
+    is approved (the learn node, with L4)."""
     # everything before interrupt() runs again on resume: keep it deterministic and free of side effects
     candidates = proposals(state.get("incidents") or [], blocked(blocklist_of(runtime)))
-    if not candidates:
-        return Command(goto=END, update={"proposed_blocks": [], "actions": ["No blocks proposed."]})
+    if not candidates and not facts:
+        return Command(goto=done, update={"proposed_blocks": [], "actions": ["No blocks proposed."]})
     # 05b (Week 9): an IP whose newest analyst decision is a rejection that covers today's activity is held back, not
     # proposed. Memory only ever removes a question: a held IP is still listed, and blocked only if the analyst says
     # approve (that's also how an exemption ends: "approve: contract ended").
     held_notes = state.get("held") or {}
     proposed = [p for p in candidates if p["ip"] not in held_notes]
     held = [{**p, "decision": held_notes[p["ip"]]} for p in candidates if p["ip"] in held_notes]
-    answer = interrupt({"question": "Block these IPs? Answer per IP: approve or reject.", "proposals": proposed,
-                        "held": held})  # held: no answer needed; "approve" blocks anyway
+    question = {"question": "Block these IPs? Answer per IP: approve or reject.", "proposals": proposed,
+                "held": held}  # held: no answer needed; "approve" blocks anyway
+    if facts:  # L4: answer per fact id, approve or reject; no answer keeps it a candidate
+        question["facts"] = list(facts)
+    answer = interrupt(question)
     approved = decide(proposed + held, answer)
     answered = [h for h in held if isinstance(answer, dict) and str(answer.get(h["ip"], "")).strip()]
     rejected = [p["ip"] for p in proposed if p not in approved]
@@ -93,18 +108,27 @@ def approve(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "_
               "outcomes": outcomes(proposed + answered, approved, answer, state.get("remembered")),
               "actions": [f"Rejected blocking {ip}" for ip in rejected]
               + [f"Held back {h['ip']} (analyst decision: \"{h['decision']}\")" for h in held if h not in approved]}
-    return Command(goto="act" if approved else END, update=update)
+    if facts:
+        update["fact_decisions"] = fact_decisions(list(facts), answer)
+    return Command(goto="act" if approved else done, update=update)
 
 
-def approver(record=None, prompts: list[str] = ()):
+def approver(record=None, prompts: list[str] = (), facts=None, done: str = END):
     """The approve node, plus record(store, tenant, outcomes, batch, now, prompts) for the analyst's decisions (L3).
     It runs after interrupt() returns, so once per decision; the batch id (thread) keys the records, so a rerun of
-    this node after a failed write overwrites instead of counting a decision twice."""
+    this node after a failed write overwrites instead of counting a decision twice.
+    `facts` (memory.Facts, 05b L4): offers promotable facts in the question, then applies the answers and revokes
+    facts an approval contradicts, after the outcomes are recorded (both are idempotent on a rerun)."""
+    # with L4 the node also goes to "learn": add it with destinations=("act", "learn"), which overrides this annotation
     async def approve_node(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "__end__"]]:
-        cmd = approve(state, runtime)
-        if record and cmd.update.get("outcomes") and runtime.store is not None:
-            await record(runtime.store, tenant_of(runtime), cmd.update["outcomes"],
-                         get_config()["configurable"].get("thread_id", "no-thread"), clock(runtime), list(prompts))
+        store, tenant, now = runtime.store, tenant_of(runtime), clock(runtime)
+        pending = await facts.pending(store, tenant, now) if facts and store is not None else []
+        cmd = approve(state, runtime, pending, done)
+        if record and cmd.update.get("outcomes") and store is not None:
+            await record(store, tenant, cmd.update["outcomes"],
+                         get_config()["configurable"].get("thread_id", "no-thread"), now, list(prompts))
+        if facts and store is not None and "outcomes" in cmd.update:  # the analyst answered (not the early exit)
+            cmd.update["actions"] += await facts.apply(store, tenant, cmd.update.get("fact_decisions", []), now)
         return cmd
     return approve_node
 
@@ -163,7 +187,7 @@ if __name__ == "__main__":
         actions: list
         held: dict
         held_blocks: list
-        approved_blocks: list
+        fact_decisions: list
 
     async def graph_check():
         g = StateGraph(S, context_schema=Context)
@@ -197,4 +221,39 @@ if __name__ == "__main__":
             assert [c[1] for c in calls[-1:]] == want_rec[-1:], (thread, calls)
             assert ("203.0.113.45" in want_ok) != any(a.startswith("Held back 203.0.113.45") for a in out["actions"])
     asyncio.run(graph_check())
+
+    # L4: facts offered in the same question; the answers and revocations applied once, after the outcomes
+    pend = [{"id": "fact:203.0.113.192/28", "scope": "203.0.113.192/28", "text": "scanner", "sources": []}]
+    assert fact_decisions(pend, {"fact:203.0.113.192/28": "approve"})[0]["decision"] == "approved"
+    assert fact_decisions(pend, {"fact:203.0.113.192/28": "reject: not ours"})[0] == \
+        {"id": "fact:203.0.113.192/28", "decision": "declined", "note": "not ours"}
+    assert fact_decisions(pend, "no answers")[0]["decision"] == "unanswered"
+    applied = []
+
+    async def pending(store, tenant, now):
+        return pend
+
+    async def apply(store, tenant, decided, now):
+        applied.append(([d["decision"] for d in decided], len(calls)))
+        return ["Fact 203.0.113.192/28 trusted by the analyst"]
+
+    async def facts_check():
+        from memory import Facts
+        g = StateGraph(S, context_schema=Context)
+        g.add_node("approve", approver(record, [], Facts(pending, apply, None), done="learn"),
+                   destinations=("act", "learn"))
+        g.add_node("act", lambda s: {})
+        learned = []
+        g.add_node("learn", lambda s: learned.append(1) or {})
+        g.add_edge(START, "approve")
+        graph = g.compile(checkpointer=InMemorySaver(), store=InMemoryStore())
+        ctx = Context(tenant="t1", blocklist=tempfile.mktemp(), now="2026-12-05T12:00:00+00:00")
+        cfg = {"configurable": {"thread_id": "f1"}}
+        calls.clear()
+        paused = await graph.ainvoke({"incidents": []}, cfg, context=ctx)  # no blocks, but a fact to promote
+        assert paused["__interrupt__"][0].value["facts"] == pend and applied == []
+        out = await graph.ainvoke(Command(resume={"fact:203.0.113.192/28": "approve"}), cfg, context=ctx)
+        assert applied == [(["approved"], 0)] and learned == [1], (applied, learned)  # applied, then on to learn
+        assert out["actions"] == ["Fact 203.0.113.192/28 trusted by the analyst"], out
+    asyncio.run(facts_check())
     print("ok")

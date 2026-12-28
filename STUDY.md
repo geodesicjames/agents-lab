@@ -75,6 +75,8 @@ flowchart LR
     Split -->|rules + state namespaces;<br/>log = 05's incidents| Store
     Corr -.05b: search_past_incidents,<br/>analyst_decision per incident.-> Store
     Store -.05b: held IPs, verified in code.-> Gate
+    Store -.05b L4: facts to promote.-> Gate
+    Gate -.05b L4.-> Learn[learn node<br/>facts from decisions, one model call] -->|put_fact, checked| Store
     RAG --> Search[search_mitre_attack tool]
     RAG --> Mit[mitigations_for tool<br/>exact lookup by technique ID] --> Bundle[(enterprise-attack-20.1.json<br/>mitigates relationships)]
     Search --> Hyb[HybridSearch<br/>RRF + ID/name lookup]
@@ -190,6 +192,10 @@ flowchart LR
 | Held blocks (memory removes a question, never a decision) | 05b's sweep quotes an analyst decision per incident; code verifies it against the store and the log, and the gate lists that IP as held instead of proposing it; only the analyst's approve blocks it, which also ends the exemption | `05-multi-agent/gate.py` (`approve`), `05-multi-agent/pipeline.py` (sweep node), `05b-memory-split/split.py` (`exemptions`), `05-multi-agent/correlate.py` (`logged_in`) | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Retry policies per error type | A node takes a list of `RetryPolicy`; the first whose `retry_on` matches applies. Connection errors wait out an outage (5–60 s, ≈ 2.5 min); other errors keep the quick default | `05-multi-agent/agent.py` (`OUTAGE_RETRY`, `NODE_RETRIES`), `05-multi-agent/pipeline.py` (triage, sweep nodes) | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Model-call cap | `ModelCallLimitMiddleware(run_limit=N, exit_behavior="error")` stops a looping agent; re-raised as `RuntimeError` so LangGraph's RetryPolicy doesn't pay for the loop three times | `05-multi-agent/correlate.py` (`SWEEP_MODEL_CALLS`, `run_sweep`), `05-multi-agent/agent.py` (`call_cap`, `TRIAGE_MODEL_CALLS`), `05-multi-agent/pipeline.py` (triage node), `05-multi-agent/supervisor.py` (`SUPERVISOR_MODEL_CALLS`, `WRITER_MODEL_CALLS`), `05-multi-agent/handoffs.py` | [Built-in middleware](https://docs.langchain.com/oss/python/langchain/middleware/built-in) |
+| Promotion gate (L4 facts) | A learned lesson starts as a candidate: code checks every write (range, expiry, cited outcomes are rejections with notes inside the range), it needs ≥2 independent outcomes (different IPs and batches) and the analyst's yes before anything reads it; every change is a version, with rollback | `05b-memory-split/split.py:233-325`, `05-multi-agent/gate.py:72-133` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts), [Memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Unlearning by contradiction | An analyst approval on any IP inside a trusted fact's range revokes the fact, so one correction ends the lesson for the whole range; expiry ends it without any write | `05b-memory-split/split.py:285-325` | [Memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Bad-feedback defences | Per-IP exemptions need ≥2 rejections since the last approval, or a note that expires; code applies them in the lookup, the triage check and the sweep's holds, and marks the lines it stops | `05b-memory-split/split.py:189-195`, `399-431`, `459-469` | – |
+| Learn node (structured output) | One model call after the gate turns decisions into proposals (`with_structured_output`), with short labels (o1, o2) mapped back to ids in code; a refused proposal becomes an action, not an error | `05b-memory-split/split.py:327-386`, `05-multi-agent/pipeline.py:130-151` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Unlearning and bad feedback (stream) | A house rule that changes mid-stream (counted from the change until right again) and one wrong analyst rejection of a real attack, checked plain and escalated | `09-stream-eval/stream.py` (`SCHEDULE`, `analyst`, `CHANGE`, `BAD`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Trust by provenance | Memory is trusted by where it came from: analyst decisions recorded by code at the gate are authoritative for their IP; model-written reports stay context. A code check requires a quoted, returned, rejected outcome for the alert's IP | `05b-memory-split/split.py:40-47, 174`, `05-multi-agent/agent.py:66-90, 110, 181` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Memory as an eval dimension | `MEMORY=05|05b` picks the `Memory` value the harness passes to the pipeline; the fingerprint records it (and hashes 05b's code), and the experiment name gets `-05b` | `08-evals/harness.py:36-37, 64`, `08-evals/fingerprint.py:48-50`, `08-evals/conftest.py:34` | [LangSmith experiments](https://docs.langchain.com/langsmith/evaluation-concepts) |
@@ -1016,10 +1022,12 @@ In the 9 runs whose call sequence I printed (before the prompt fix), every run i
 flowchart LR
     R[remember] --> A{approve<br/>proposals from HIGH incidents}
     A -->|none proposed| E((END))
-    A -->|"interrupt(proposals, held)"| H([human: per-IP approve / reject;<br/>held IPs need no answer])
-    H -->|"Command(resume={ip: decision})"| A
+    A -->|"interrupt(proposals, held, facts)"| H([human: per-IP approve / reject;<br/>held IPs need no answer;<br/>L4: promote each fact?])
+    H -->|"Command(resume={ip or fact id: decision})"| A
     A -->|any approved| ACT[act<br/>block_ip per approved IP] --> E
     A -->|all rejected| E
+    A -.05b L4: instead of END.-> L[learn<br/>propose facts] --> E
+    ACT -.05b L4.-> L
 ```
 
 **Key code.**
@@ -1053,6 +1061,8 @@ await stream(graph, Command(resume=answer), config)
 - **Side effects after the interrupt, in their own node.** On resume, `approve` runs again from its first line, so `proposals()` is computed twice. That's harmless because it's pure. Blocking happens in `act`, which runs once. If `block_ip` were in `approve` before the `interrupt()`, it would run before approval and again on resume.
 - **Proposals come from code.** The sweep's `Incident.severity` already applies the runbook (HIGH for brute force and compromise), so "block every HIGH external IP" is a one-line policy you can read and test. An LLM deciding what to block would put policy in a prompt. The triage prompt still says not to recommend actions.
 - **05b holds some blocks back** (Week 9, item 6; `gate.py`, `approve`). The sweep node passes `held`, a dict of IP → analyst note, and those IPs go to the interrupt as `held`, not as `proposals`. Memory only ever removes a question: a held IP is still listed, nothing is blocked unless the analyst answers "approve" for it, and that approval is recorded, which is how an exemption ends ("approve: contract ended"). A held IP with no answer isn't recorded, so the IP's newest decision stays the rejection. Rejected: hiding a held IP completely. The analyst could then never say the contract had ended, and unlearning would stop.
+- **05b L4 asks about facts in the same interrupt** (Week 9 item 7; `gate.py:72-83`, `116-133`). `approver(..., facts, done="learn")` reads the candidates ready for promotion *before* `approve` runs (`facts.pending`, a pure store read, so the rerun on resume sees the same list), puts them in the question as `facts`, and parses the answers per fact id like blocks (`fact_decisions`: approved / declined / unanswered). After the outcomes are recorded, `facts.apply` promotes or declines, then revokes any trusted fact that a block approval in its range now contradicts. Both steps are idempotent, so a node rerun is safe. The gate then goes to `learn` instead of `END`.
+- **`destinations=` for a node that returns `Command`** (langgraph 1.3.6). LangGraph draws a `Command` node's edges from its return annotation, `Command[Literal["act", "__end__"]]`. Adding `"learn"` there broke every graph without a learn node at compile time ("Found edge ending at unknown node `learn`"). The L4 pipeline passes `add_node("approve", ..., destinations=("act", "learn"))` instead, which overrides the annotation for that graph only (`pipeline.py:143-151`).
 - **`Command(resume={})` doesn't resume** (langgraph 1.3.6): an empty dict reads as an empty map of interrupt ids, so the graph stays paused with no error. A caller with no answers sends a non-dict ("no answers"), which `decide()` already treats as no answers. Found when a batch had only held IPs.
 - **The blocklist path is a run setting** (`Context.blocklist`, `memory.py:30-35`), read through `runtime.context` in both nodes. The CLI uses the real file, or `BLOCKLIST=<path>`. The eval gives each batch an empty temp file, because the real file already lists both sample IPs, which would leave nothing to propose.
 - **Checkpointer:** the CLI uses `InMemorySaver`, because approval happens in the same process. The eval uses one too, with a `thread_id` per batch. `langgraph dev` brings its own, so the factory passes `None`.
@@ -2162,7 +2172,7 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 | 4 | Richer stream (built and run 2026-12-24, §3.18): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
 | 5 | Measurement (shuffled streams built 2026-12-25, run 2026-12-26: L3 effects hold in all 5 orders, the wrong rejection fooled 05b in 2 of 5; one-store ablation run 2026-12-28: outcomes carry the whole L3 effect, no-outcomes = 05 row by row; done): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
 | 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | built and run 2026-12-28: benign asked 63/100 (05: 100/100); attacks not offered 4/200 (2 bad-feedback holds, 2 in a capped batch) |
-| 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup; **bad-feedback defence for per-IP exemptions** (added 2026-12-28, after one wrong rejection fooled 05b in 2 of 5 shuffled orders): try notes that expire and an exemption that needs ≥2 independent outcomes, measured on the bad-feedback rows against what they cost on true repeats; **the facts store folded in** (added 2026-12-28): a fact ("203.0.113.192/28 is our pentest vendor's scanner") has a source and an expiry, the agent proposes it and code checks it, and a range-scoped rule is built on it, so expiry also covers the scanner contract ending | planned |
+| 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup; **bad-feedback defence for per-IP exemptions** (added 2026-12-28, after one wrong rejection fooled 05b in 2 of 5 shuffled orders): try notes that expire and an exemption that needs ≥2 independent outcomes, measured on the bad-feedback rows against what they cost on true repeats; **the facts store folded in** (added 2026-12-28): a fact ("203.0.113.192/28 is our pentest vendor's scanner") has a source and an expiry, the agent proposes it and code checks it, and a range-scoped rule is built on it, so expiry also covers the scanner contract ending | built 2026-12-28 (§3.18, Item 7), not run yet (LangSmith trace limit) |
 
 > NOTE: cost estimate, not measured: about $0.002 per alert on Haiku, so 5 versions × 3 shuffles × 60 alerts ≈ 900 alerts ≈ $2, plus the judge. Every run is approved first.
 
@@ -2431,6 +2441,55 @@ NODE_RETRIES = [OUTAGE_RETRY, RetryPolicy(max_attempts=3)]       # pipeline.py: 
 
 > NOTE: LangSmith refused traces from seed 2 on ("Monthly unique traces usage limit exceeded", 429), so most of these batches have no trace. The rows and reports are in the results files; the project rule "every run should be traced" wasn't met for this run.
 
+#### Item 7: L4, facts about IP ranges learned from outcomes (built 2026-12-28, not run)
+
+**Purpose.** L3 learns one IP at a time, so a new scanner in a known range (transfer, 0/10 for every version so far) starts from nothing, and one wrong note exempts its IP for good (the bad-feedback misses in item 6). L4 lets the agent propose a lesson about a *range*, and puts it through a promotion gate before anything reads it. The facts store from the plan (§3.17) and range-scoped rules are one record here: a fact in the rules namespace, key `fact:<range>`.
+
+**Lifecycle of a fact.**
+
+```mermaid
+flowchart LR
+    D[gate outcomes<br/>rejections with notes] --> L[learn node<br/>one model call: proposals]
+    L -->|put_fact: code checks| C[candidate<br/>never shown]
+    C -->|"≥2 independent outcomes,<br/>no approval in range"| Q{gate: promote?}
+    Q -->|analyst: approve| T[trusted<br/>FACTS in the lookup;<br/>sweep may hold by it]
+    Q -->|any other answer| X[declined]
+    T -->|an approval inside the range| R[revoked]
+    T -->|expires| G[ignored, no write]
+```
+
+**Key code.**
+```python
+# 05b-memory-split/split.py:233-272: every write checked; a new fact is only a candidate
+async def put_fact(store, tenant, text, scope, sources, days, now, prompts=()):
+    text = checked_text(text, prompts)                     # put_rule's checks: size, no prompt text
+    net = ipaddress.IPv4Network(scope)                     # strict: one spelling per range
+    # /24 to /31 (a single IP's lesson is its own decision), expiry 1-90 days, and each cited outcome:
+    # recorded, a rejection with a note, for an IP inside the range
+    ...                                                    # new: status "candidate"; existing: add sources (support)
+
+# split.py:275-279: one decision, or one batch's decisions, can't make a fact
+def independent(sources):
+    return any(a[0] != b[0] and a[1] != b[1] for a in pairs for b in pairs)   # different IP and batch
+
+# split.py:285-293: an approval in the range after the fact's first source
+async def contradicted(store, tenant, fact): ...           # blocks promotion; revokes a trusted fact
+```
+
+- **Outcome ids as sources.** An outcome is already one record per IP per batch, so its id is `<ip>#<batch>` (`split.py:201-202`). The learner sees them as `o1, o2, …` and code maps the labels back (`split.py:354-386`), so the model never copies a long id and can't cite one it wasn't shown.
+- **Why ≥2 different IPs.** The bad-feedback IP is one address with one wrong note. No range fact can rest on it alone, and the learner can't bundle it with the partner into `198.51.100.0/24` and get that promoted: real attackers in that /24 were approved, and an approval in range after the first source bars promotion (`contradicted`). The scripted analyst would also decline it.
+- **Who reads trusted facts.** The lookup gets a FACTS section first, listing only trusted, unexpired facts whose range covers the IP (`split.py:433-481`). Selecting by range also sidesteps the "5 newest rules" crowding. Triage may write `Fact <range>: "<text>"`. `agent.unsourced_decisions` grounds that line only if this investigation's lookup for the alert's own IP listed that range (`agent.py:73-99`); otherwise it's sent back, then redacted. The sweep may put `Fact <range>` in `analyst_decision`, and `exemptions` checks it against the store, as for notes (`split.py:413-431`).
+- **Unlearning is one step for the whole range.** After the contract change, the first scanner alert in the range is still covered (one wrong report), is held, and the analyst's "approve: contract ended" revokes the fact (`apply_fact_decisions`, `split.py:309-325`). L3 needed one approval per IP for that.
+- **Versions.** Each change (proposed, supported, trusted, revoked) keeps the previous record in `history`. `rollback_fact` restores the one before, so a wrong revocation can be undone.
+- **Bad-feedback defences** (`Policy`, `split.py:189-195`; `exemption`, `split.py:399-411`). `rejections=2` means an IP's rejection exempts it only after two, in different batches, since its last approval. `note_days=3` means a rejection older than 3 days no longer exempts. A rejection a defence stops shows as `block rejected, not an exemption (…)` on every line of that run, so neither `agent.OUTCOME` nor the sweep's check reads an older line as current. Both defences are measured on top of L4, because facts make the cost on true repeats smaller: a range fact still covers a scanner whose own note expired.
+- **Why 3 days, not the 7 in the plan.** Checked on the stream before building: in every order the wrong rejection comes back 4–6 days later, and scanner repeats come back 1–11 days later. So 7 days would never catch the mistake and would only cost retention. 3 days catches it in all 6 orders. It's one constant (`NOTE_DAYS`).
+
+**Stream versions** (`09-stream-eval/stream.py:217-221`): `05b-L4`, `05b-L4-two`, `05b-L4-expiry`. The scripted analyst approves a fact only if its range lies inside a house range still in force (the scanner /28 before the change), and declines everything else (`stream.py:196-197`). Rows gain `covered` (a trusted fact covered the alert's IP when the batch began) and `fact_actions`, the spread table gains "alerts covered by a trusted fact", and each run saves its final facts in the results JSON.
+
+> NOTE: the promotion gate's third condition, "the Week 8 suite passes", isn't wired. 08's harness plants only log records, so this build saves the stream's final facts (`facts` in the results JSON) for planting there later. Until then a promotion rests on two conditions: the independent outcomes and the analyst's yes.
+
+> NOTE: not run. LangSmith refuses traces until the monthly limit resets, so the smoke run (≈ $0.03) and the full comparison (05b and the three L4 versions × 5 orders, ≈ $1.40) are on hold. All checks so far make no model calls: `split.py` (put_fact refusals, promotion, transfer, expiry, holds, revocation, rollback, the learner with a fake model, both defences), `gate.py` (facts in the interrupt, apply after record, then learn), `agent.py --selfcheck` (fact lines grounded only by the alert's own lookup), the stream's analyst, and all three pipelines compiled (only L4 has the learn node).
+
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
 **Purpose.** A module of its own after Week 9 (planned 2026-12-24, from the user's long-horizon agents topic): does a long run survive being interrupted? Nothing in agents-lab does yet. 06's research agent has no checkpointer and a fresh `workspace/<run>/` per run (`06-deep-agents/research.py:160-162`), and 05's paused approval lives in an `InMemorySaver` (`05-multi-agent/pipeline.py:161`), so a crash means starting over.
@@ -2553,6 +2612,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | Week 9 item 7 built, not run (L4): facts about IP ranges in the rules namespace (`put_fact`: range /24–/31, expiry ≤ 90 days, outcome ids as sources, checked in code); a learn node after the gate (one structured-output call); promotion at the gate (≥2 independent outcomes, no approval in range, the analyst's yes); a FACTS lookup section and `Fact <range>:` lines checked in code; sweep holds by fact; revocation by an approval in range; versions and rollback; bad-feedback defences (`Policy`: ≥2 rejections, or notes that expire after 3 days); stream versions 05b-L4, -two, -expiry | Agent-proposed rules behind a promotion gate (L4); unlearning by contradiction; corroboration against bad feedback | `05b-memory-split/split.py`, `05-multi-agent/{memory,gate,pipeline,agent}.py`, `09-stream-eval/stream.py`, `STUDY.md`, `CLAUDE.md` | "09: item 7, L4 facts behind a promotion gate (built, not run)" (see `git log`) |
 | 2026-12-28 | Item 6 full run (Haiku, 5 orders, ≈ $1.26 over three attempts): 05b asks about 63/100 benign alerts (05: 100/100); the sweep held 36/70 repeats where triage applied the decision on 69/70; unlearning works through held + approve; 4/200 attacks not offered (2 bad-feedback holds, 2 in a capped batch). LangSmith's monthly trace limit was hit during the run | Outcomes change actions; measuring load and safety at the gate | `STUDY.md` | "09: item 6 results (gate load 63/100, 4/200 attacks not offered)" (see `git log`) |
 | 2026-12-28 | The stream reruns a batch after an outage longer than the node retries: waits of 5 and 10 min (`rerun_on_outage`, `OUTAGE_WAITS`), connection errors only, bare or inside the MCP ExceptionGroup | Retrying at the level where a rerun is clean (before memory or the blocklist is written) | `09-stream-eval/stream.py`, `STUDY.md` | "09: the stream reruns a batch after a longer outage" (see `git log`) |
 | 2026-12-28 | Longer retries for connection errors: `OUTAGE_RETRY` (5, 10, 20, 40, 60 s) first in `NODE_RETRIES` for the triage and sweep nodes, the quick default for everything else; after a DNS outage stopped the item-6 rerun (≈ $0.35, seed 1 kept) | Retry policies matched by error type; node-level vs client-level retries | `05-multi-agent/{agent,pipeline}.py`, `STUDY.md` | "05: longer retries for connection errors (wait out an outage)" (see `git log`) |
@@ -3672,6 +3732,22 @@ A connection error can only come from a model call, and model calls happen only 
 <details><summary>Answer</summary>
 
 The triage agent has one alert and one IP, and its prompt asks for the History and decision lines in that report. The sweep reads the whole log, lists every incident, and has to call the lookup for each IP and copy the note into a field. Each extra step is a chance to skip the quote, and an empty `analyst_decision` is always a valid answer. When the sweep skips it, the IP is proposed as before, so the cost is an analyst question nobody needed, not a missed attack. The safety misses came from the other direction: a wrong note quoted correctly (bad feedback), and a batch that failed at the cap.
+
+</details>
+
+137. A fact needs at least two outcomes from different IPs *and* different batches. What would each half of that condition let through if it were dropped, given this stream's wrong rejection and its scanner batches?
+
+<details><summary>Answer</summary>
+
+Without "different IPs": one address rejected twice (the bad-feedback IP, if the analyst repeated the mistake) could become a range fact and exempt its neighbours. One wrong note would spread from one IP to a whole range, the "poisoned record spreads through rules" risk. Without "different batches": one batch that rejected two scanners (batch 10 in the default order has two) would be enough. That is one analyst's view at one moment, not two pieces of evidence. The condition makes a range fact rest on a pattern the analyst confirmed at different times about different addresses. The range check (`contradicted`) adds the counter-evidence: an approval anywhere in the range stops promotion.
+
+</details>
+
+138. In 05b-L4, what happens on the first scanner alert after the contract ends, step by step, and why is that one wrong report cheaper than what L3 did?
+
+<details><summary>Answer</summary>
+
+When the batch starts, the scanner fact is still trusted. Triage sees FACTS for the IP, writes `Fact 203.0.113.192/28: …` and `TECHNIQUES: none` (wrong now). The sweep may quote the fact, and code verifies it, so the gate lists the IP as held. The scripted analyst answers "approve: contract ended" for the held scanner. The block goes through and the approval is recorded as an outcome. Then `apply_fact_decisions` finds an approval inside the fact's range, newer than its sources, and revokes the fact. From the next batch, no IP in the range is covered. Under L3, each scanner IP kept its own rejection until the analyst approved that IP, so the old lesson lingered once per IP (the "after change, first" rows). Here one approval ends it for the whole range. The cost is that a single approval in a range, even a mistaken one, also ends a true fact. That is why revocation is a version, with rollback.
 
 </details>
 

@@ -151,6 +151,17 @@ async def remember_batch(store: BaseStore, tenant: str, triaged: list[dict], inc
 
 
 @dataclass(frozen=True)
+class Facts:
+    """L4 hooks (05b, Week 9 item 7): facts about IP ranges, learned from the gate's outcomes. now: memory.clock."""
+    # store, tenant, now -> candidates to ask the analyst to promote ({id, scope, text, sources}); read before interrupt
+    pending: Callable[[BaseStore, str, str], Awaitable[list[dict]]]
+    # store, tenant, the gate's fact decisions, now -> actions: promotions, then revocations by approvals in range
+    apply: Callable[[BaseStore, str, list[dict], str], Awaitable[list[str]]]
+    # store, tenant, this batch's outcomes, now, prompts -> actions: the learn node's proposals, as put_fact took them
+    learn: Callable[[BaseStore, str, list[dict], str, list[str]], Awaitable[list[str]]]
+
+
+@dataclass(frozen=True)
 class Memory:
     """A pipeline's long-term memory: the lookup tool the triage agent gets, the writer the remember node calls, and
     optionally a recorder for the analyst's approve/reject decisions at the gate (None: decisions aren't kept)."""
@@ -163,9 +174,10 @@ class Memory:
     system: str | None = None  # the triage prompt for this memory (None: agent.SYSTEM); 05b adds its trust rule
     # the sweep's prompt addition (None: the sweep reads no memory, as in 05); with it the sweep gets `tool` too
     sweep: str | None = None
-    # store, tenant, incidents -> {ip: note}: the incidents whose analyst_decision quotes that IP's newest rejection
-    # (checked in code against the store); the gate holds those blocks back instead of proposing them
-    exempt: Callable[[BaseStore, str, list], Awaitable[dict[str, str]]] | None = None
+    # store, tenant, incidents, now -> {ip: note}: the incidents whose analyst_decision quotes that IP's newest
+    # rejection, or a trusted fact covering it (checked in code against the store); the gate holds those blocks back
+    exempt: Callable[[BaseStore, str, list, str], Awaitable[dict[str, str]]] | None = None
+    facts: Facts | None = None  # L4: the gate asks to promote facts, and a learn node after it proposes them
 
 
 INCIDENTS = Memory(search_past_incidents, remember_batch)  # 05: past reports only (L2); 05b adds rules, state, outcomes

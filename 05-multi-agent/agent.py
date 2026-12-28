@@ -69,6 +69,9 @@ DECISION_LINE = re.compile(r"^\W*Analyst decision:.*$", re.MULTILINE)
 # an outcome as 05b's lookup prints it (split.memory_view), newest first: - <date> block rejected: "<note>"
 OUTCOME = re.compile(r'^- \S+ block (approved|rejected)(?:: "(.+)"\s*$| \(no note\)\s*$)', re.MULTILINE)
 REJECTED_OUTCOME = re.compile(r'^- \S+ block rejected: "(.+)"\s*$', re.MULTILINE)
+# 05b L4 (Week 9 item 7): a trusted fact as the lookup lists it, and the report line that relies on one
+FACT_SHOWN = re.compile(r"^- Fact (\S+/\d+) \(trusted until", re.MULTILINE)
+FACT_LINE = re.compile(r"^\W*Fact (\S+?/\d+)\W*:.*$", re.MULTILINE)
 IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 # memory.past_incidents' header when the IP was seen before (also inside 05b's LOG section)
 PAST_SEEN = re.compile(r"^(\d+) past incident\(s\) mention (\S+);", re.MULTILINE)
@@ -86,11 +89,14 @@ def unsourced_decisions(messages: list) -> set[str]:
     if it is the IP's newest decision: a later approval ends the exemption."""
     alert = next((m.text for m in messages if m.type == "human"), "")
     asked = {c["id"]: c["args"].get("ip", "") for m in messages for c in getattr(m, "tool_calls", None) or []}
-    newest = [OUTCOME.search(m.text) for m in messages if m.type == "tool" and m.name == "search_past_incidents"
-              and asked.get(m.tool_call_id, "") in set(IPV4.findall(alert))]
+    lookups = [m.text for m in messages if m.type == "tool" and m.name == "search_past_incidents"
+               and asked.get(m.tool_call_id, "") in set(IPV4.findall(alert))]
+    newest = [OUTCOME.search(text) for text in lookups]
     notes = {norm(o.group(2)) for o in newest if o and o.group(1) == "rejected" and o.group(2)}
-    return {line.strip() for line in DECISION_LINE.findall(messages[-1].text)
-            if not any(n in norm(line) for n in notes)}
+    facts = {f for text in lookups for f in FACT_SHOWN.findall(text)}  # listed only if trusted and covering the IP
+    report = messages[-1].text
+    return ({line.strip() for line in DECISION_LINE.findall(report) if not any(n in norm(line) for n in notes)}
+            | {m.group().strip() for m in FACT_LINE.finditer(report) if m.group(1) not in facts})
 
 
 def missing_history(messages: list) -> bool:
@@ -216,9 +222,9 @@ def report_problems(messages: list) -> str | None:
                         "mitigations_for (mitigations) did not return in this investigation. Either look it up, or "
                         "remove the ID or link and describe it in words.")
     if g["unsourced_decisions"]:
-        problems.append("Your report cites an analyst decision that search_past_incidents did not return for this "
-                        "alert's IP. Quote a rejected decision's note exactly as the lookup listed it, or remove the "
-                        "Analyst decision line and map what the log shows.")
+        problems.append("Your report cites an analyst decision or fact that search_past_incidents did not return for "
+                        "this alert's IP. Quote a rejected decision's note exactly as the lookup listed it, name a fact "
+                        "by the range the lookup listed, or remove the line and map what the log shows.")
     if missing_history(messages):
         problems.append(HISTORY_NOTE)
     if not TECHNIQUES_LINE.search(messages[-1].text):
@@ -299,6 +305,15 @@ if __name__ == "__main__":
                   AIMessage("**Analyst decision: our scanner.**\nTECHNIQUES: none")]
         assert check({"messages": capped}, None)["messages"][0].text == f"{REDACTED}\nTECHNIQUES: none"
         assert report_body([*resend[:3], AIMessage("Rewritten opening, T1078 gone.\n" + draft[30:], id="a3")]) is None
+        # facts (05b L4): grounded only by a FACTS line the lookup listed for the alert's own IP
+        fact = ToolMessage("FACTS (...):\n- Fact 203.0.113.192/28 (trusted until 2027-01-01): the vendor's scanner",
+                           name="search_past_incidents", tool_call_id="p1")
+        cites = AIMessage('**Fact 203.0.113.192/28:** "the vendor\'s scanner"\nTECHNIQUES: none')
+        assert grounding([alert, ask, fact, cites])["unsourced_decisions"] == set()
+        assert grounding([alert, ask, outs, cites])["unsourced_decisions"]  # no FACTS line returned
+        assert grounding([other, ask, fact, cites])["unsourced_decisions"]  # looked up for another IP
+        wider = AIMessage('Fact 203.0.113.0/24: "the vendor\'s scanner"\nTECHNIQUES: none')  # not the listed range
+        assert grounding([alert, ask, fact, wider])["unsourced_decisions"] == {wider.text.splitlines()[0]}
         # missing History line: only when the lookup found past reports for the alert's own IP (2026-12-28 CI traces)
         seen = ToolMessage("2 past incident(s) mention 203.0.113.45; newest 2:\n\nTriaged ...", name="search_past_incidents",
                            tool_call_id="h1")
