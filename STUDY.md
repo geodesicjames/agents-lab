@@ -2410,7 +2410,7 @@ NODE_RETRIES = [OUTAGE_RETRY, RetryPolicy(max_attempts=3)]       # pipeline.py: 
 - **A list of policies, first match wins** (`add_node(retry_policy=Sequence[RetryPolicy])`; `langgraph/pregel/_retry.py` in 1.3.6 takes the first policy whose `retry_on` matches, and counts attempts across policies). Connection errors, including timeouts (`APITimeoutError` subclasses `APIConnectionError`, and langchain-anthropic's `AnthropicConnectionError` subclasses both), wait out an outage; everything else keeps the quick default, and `ModelCallCap` still isn't retried.
 - **Node level, not the SDK client's `max_retries`.** The SDK backs off for about 8 s at most, too short for an outage. A node retry reruns the whole node: a triage branch restarts its agent and pays for the calls again. That's acceptable for an outage, rare and bounded by the caps.
 - The self-check runs a one-node graph with the same policies at zero wait: five connection errors in a row are retried (6 attempts), and a `ValueError` isn't.
-- After about 2.5 minutes the batch still fails, and the stream run stops there. Results already saved are kept (one file per stream × version).
+- **The stream reruns a whole batch after a longer outage** (`09-stream-eval/stream.py`, `rerun_on_outage`, `OUTAGE_WAITS = (300, 600)`). If a connection error outlasts the node retries, bare or inside the MCP session's ExceptionGroup (`caught`), the stream waits 5 minutes and reruns the batch, then 10 minutes and once more. With the node retries, a batch survives about 20 minutes of outage; after that the run stops, and results already saved are kept (one file per stream × version). Rerunning is clean because a connection error can only come from a model call in the triage or sweep nodes, which run before the remember node writes memory and before anything is blocked. The batch's completed model calls are paid again. A cap is never rerun, and neither is any other error. The self-check drives `rerun_on_outage` with fake calls and a fake sleep: two connection errors then success, three errors (raised after the last wait), and a cap (raised at once).
 
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
@@ -2534,6 +2534,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | The stream reruns a batch after an outage longer than the node retries: waits of 5 and 10 min (`rerun_on_outage`, `OUTAGE_WAITS`), connection errors only, bare or inside the MCP ExceptionGroup | Retrying at the level where a rerun is clean (before memory or the blocklist is written) | `09-stream-eval/stream.py`, `STUDY.md` | "09: the stream reruns a batch after a longer outage" (see `git log`) |
 | 2026-12-28 | Longer retries for connection errors: `OUTAGE_RETRY` (5, 10, 20, 40, 60 s) first in `NODE_RETRIES` for the triage and sweep nodes, the quick default for everything else; after a DNS outage stopped the item-6 rerun (≈ $0.35, seed 1 kept) | Retry policies matched by error type; node-level vs client-level retries | `05-multi-agent/{agent,pipeline}.py`, `STUDY.md` | "05: longer retries for connection errors (wait out an outage)" (see `git log`) |
 | 2026-12-28 | Plan: the facts store (source, expiry; agent proposes, code checks) is folded into item 7 (L4), alongside range-scoped rules and expiring notes | Facts with expiry as the basis for range rules and for unlearning | `STUDY.md`, `CLAUDE.md` | "Plan: facts store folded into item 7 (L4)" (see `git log`) |
 | 2026-12-28 | First full item-6 run stopped at a capped sweep (24 identical `grep_log` calls; ≈ $0.127 spent, nothing saved): the MCP session wrapped the error in an ExceptionGroup and one batch cancelled the run. `ModelCallCap` (own exception), `NoRepeatCalls` middleware (identical repeat calls answered without running), and failed batches are scored and the stream goes on | ExceptionGroups from task groups; cancelling one task in a gather; a middleware aimed at the observed loop shape | `05-multi-agent/{correlate,pipeline}.py`, `09-stream-eval/stream.py`, `STUDY.md` | "Sweep: no repeated identical calls; a capped batch no longer stops the stream" (see `git log`) |
@@ -3635,6 +3636,14 @@ The MCP client's stdio session runs inside an anyio task group, and a task group
 <details><summary>Answer</summary>
 
 LangGraph uses the first policy whose `retry_on` matches. A DNS failure raises `APIConnectionError` (or langchain-anthropic's subclass), so `OUTAGE_RETRY` applies: up to 6 attempts over about 2.5 minutes. A 429 isn't a connection error, so the default policy applies (3 attempts, short waits); the SDK's own retries also handle 429s first. `ModelCallCap` is a `RuntimeError`, which the default `retry_on` refuses, so it isn't retried at all. The client's retries back off for about 8 s at most, too short for an outage. A node retry can wait minutes, at the price of rerunning the whole node.
+
+</details>
+
+135. The stream reruns a whole batch after a connection error that outlasted the node retries. Why is that safe here, and what would make it unsafe?
+
+<details><summary>Answer</summary>
+
+A connection error can only come from a model call, and model calls happen only in the triage and sweep nodes. Those run before the remember node writes memory and before the gate or `act` touch the blocklist, so a failed batch has written nothing. The rerun starts from the same store and the same blocklist; only the paid calls repeat. It would be unsafe if a node with side effects could fail after writing. For example, if the gate called a model after recording outcomes, a rerun would record the analyst's decisions twice, or block an IP twice. Then the rerun would have to resume from a checkpoint, not start the batch again.
 
 </details>
 

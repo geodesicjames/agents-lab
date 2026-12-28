@@ -51,6 +51,7 @@ import uuid  # noqa: E402
 from collections import Counter, defaultdict  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
 
+import anthropic  # noqa: E402
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from langgraph.store.memory import InMemoryStore  # noqa: E402
 from langgraph.types import Command  # noqa: E402
@@ -232,7 +233,7 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
         # the batch's day as the run's clock: memory records (and what the lookup shows) carry stream time
         context = Context(tenant=tenant, blocklist=str(blocklist), now=f"{batch[0]['day']}T23:00:00+00:00")
         from pipeline import pipeline  # imported late: pipeline reads TRIAGE at import
-        try:
+        async def one_batch():
             async with pipeline(store, InMemorySaver(), servers, memory) as graph:
                 state = await graph.ainvoke({"alerts": [a["alert"] for a in batch]}, config, context=context)
                 paused = state.get("__interrupt__")
@@ -240,6 +241,10 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
                 held = paused[0].value.get("held", []) if paused else []
                 if paused:
                     state = await graph.ainvoke(Command(resume=analyst(proposed, batch, held)), config, context=context)
+            return state, proposed, held
+        try:
+            state, proposed, held = await rerun_on_outage(
+                one_batch, label=f"seed {batch[0]['seed']} {version} batch {batch[0]['batch']:2}")
         except Exception as e:  # a capped agent (correlate.ModelCallCap): this batch failed, the stream goes on
             if not capped(e):
                 raise
@@ -287,10 +292,34 @@ def group_of(r: dict) -> str:
     return "attacker (all)" if r["kind"] == "attacker" else f"{r['kind']}: {r['tag']}"
 
 
+# Whole-batch reruns after a connection error outlasts the nodes' own retries (agent.OUTAGE_RETRY, ≈ 2.5 min):
+# 2026-12-28, a DNS outage stopped a stream run. Safe to rerun: a connection error comes from a model call, in the
+# triage or sweep nodes, which run before anything is remembered or blocked; the batch's paid calls are made again.
+OUTAGE_WAITS = (300, 600)  # s: with the node retries, a batch survives ≈ 20 min of outage
+
+
+def caught(e: BaseException, kind: type[BaseException]) -> bool:
+    """`e` is a `kind`, bare or inside the ExceptionGroup the MCP session's task group wraps errors in."""
+    return isinstance(e, kind) or (isinstance(e, BaseExceptionGroup) and e.subgroup(kind) is not None)
+
+
+async def rerun_on_outage(run, waits=OUTAGE_WAITS, label: str = "", sleep=asyncio.sleep):
+    """`await run()`; after a connection error (bare or wrapped), wait and run it again, once per entry in `waits`.
+    Any other error, or a connection error after the last wait, is raised."""
+    for wait in (*waits, None):
+        try:
+            return await run()
+        except Exception as e:
+            if wait is None or not caught(e, anthropic.APIConnectionError):
+                raise
+            print(f"  {label}: connection lost, rerunning in {wait} s", flush=True)
+            await sleep(wait)
+
+
 def capped(e: BaseException) -> bool:
-    """A ModelCallCap, bare or inside the ExceptionGroup the MCP session's task group wraps it in (2026-12-28: one
-    capped sweep cancelled the whole run, because a plain `except RuntimeError` never saw it)."""
-    return isinstance(e, ModelCallCap) or (isinstance(e, BaseExceptionGroup) and e.subgroup(ModelCallCap) is not None)
+    """A ModelCallCap, bare or wrapped (2026-12-28: one capped sweep cancelled the whole run, because a plain
+    `except RuntimeError` never saw it)."""
+    return caught(e, ModelCallCap)
 
 
 def gate_ok(r: dict) -> bool:
@@ -435,6 +464,37 @@ if __name__ == "__main__":
     assert analyst([], [{"batch": 1, "ip": "x", "tag": ""}], [scan]) == "no answers"
     assert analyst([], late, [scan]) == {"203.0.113.200": CONTRACT_NOTE}
     assert analyst([], late, [{"ip": BAD}]) == "no answers"  # the analyst's mistake stands
+    # outages: a connection error (wrapped as the MCP session wraps it) reruns after each wait; others don't
+    import httpx
+    down = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+
+    def fails(errors):
+        tries = []
+
+        async def run():
+            tries.append(1)
+            if len(tries) <= len(errors):
+                raise errors[len(tries) - 1]
+            return "done"
+        return run, tries
+    waited = []
+
+    async def no_sleep(s):
+        waited.append(s)
+    run, tries = fails([ExceptionGroup("tg", [down]), down])
+    assert asyncio.run(rerun_on_outage(run, (1, 2), sleep=no_sleep)) == "done" and len(tries) == 3 and waited == [1, 2]
+    run, tries = fails([down, down, down])
+    try:
+        asyncio.run(rerun_on_outage(run, (1, 2), sleep=no_sleep))
+        raise AssertionError("a connection error after the last wait must be raised")
+    except anthropic.APIConnectionError:
+        assert len(tries) == 3
+    run, tries = fails([ModelCallCap("cap")])
+    try:
+        asyncio.run(rerun_on_outage(run, (1, 2), sleep=no_sleep))
+        raise AssertionError("a cap must not be rerun")
+    except ModelCallCap:
+        assert len(tries) == 1
     cap = ModelCallCap("sweep stopped")
     assert capped(cap) and capped(ExceptionGroup("tg", [ExceptionGroup("inner", [cap])]))
     assert not capped(RuntimeError("other")) and not capped(ExceptionGroup("tg", [ValueError("x")]))
