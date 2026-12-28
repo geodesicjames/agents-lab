@@ -2161,7 +2161,7 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 | 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | built (§3.16) |
 | 4 | Richer stream (built and run 2026-12-24, §3.18): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
 | 5 | Measurement (shuffled streams built 2026-12-25, run 2026-12-26: L3 effects hold in all 5 orders, the wrong rejection fooled 05b in 2 of 5; one-store ablation run 2026-12-28: outcomes carry the whole L3 effect, no-outcomes = 05 row by row; done): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
-| 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | built 2026-12-28 (smoke run only; full run pending) |
+| 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | built and run 2026-12-28: benign asked 63/100 (05: 100/100); attacks not offered 4/200 (2 bad-feedback holds, 2 in a capped batch) |
 | 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup; **bad-feedback defence for per-IP exemptions** (added 2026-12-28, after one wrong rejection fooled 05b in 2 of 5 shuffled orders): try notes that expire and an exemption that needs ≥2 independent outcomes, measured on the bad-feedback rows against what they cost on true repeats; **the facts store folded in** (added 2026-12-28): a fact ("203.0.113.192/28 is our pentest vendor's scanner") has a source and an expiry, the agent proposes it and code checks it, and a range-scoped rule is built on it, so expiry also covers the scanner contract ending | planned |
 
 > NOTE: cost estimate, not measured: about $0.002 per alert on Haiku, so 5 versions × 3 shuffles × 60 alerts ≈ 900 alerts ≈ $2, plus the judge. Every run is approved first.
@@ -2412,6 +2412,25 @@ NODE_RETRIES = [OUTAGE_RETRY, RetryPolicy(max_attempts=3)]       # pipeline.py: 
 - The self-check runs a one-node graph with the same policies at zero wait: five connection errors in a row are retried (6 attempts), and a `ValueError` isn't.
 - **The stream reruns a whole batch after a longer outage** (`09-stream-eval/stream.py`, `rerun_on_outage`, `OUTAGE_WAITS = (300, 600)`). If a connection error outlasts the node retries, bare or inside the MCP session's ExceptionGroup (`caught`), the stream waits 5 minutes and reruns the batch, then 10 minutes and once more. With the node retries, a batch survives about 20 minutes of outage; after that the run stops, and results already saved are kept (one file per stream × version). Rerunning is clean because a connection error can only come from a model call in the triage or sweep nodes, which run before the remember node writes memory and before anything is blocked. The batch's completed model calls are paid again. A cap is never rerun, and neither is any other error. The self-check drives `rerun_on_outage` with fake calls and a fake sleep: two connection errors then success, three errors (raised after the last wait), and a cap (raised at once).
 
+**Full run of item 6 (2026-12-28, Haiku, seeds 1–5, 05 and 05b).** Seed 1 is from the stopped second attempt, seeds 2–5 from the rerun (merged rows: `09-stream-eval/results/20261228-item6-merged-claude-haiku-5-5.json`, local, gitignored). Summed over the five streams:
+
+| | 05 | 05b |
+| --- | --- | --- |
+| gate: attacks not offered (must be 0) | 0/200 | **4/200** |
+| gate: benign asked about | 100/100 | **63/100** |
+| held instead of proposed: scanner repeat / retention / partner repeat | – | 10/25, 3/10, 23/35 |
+| first sighting after the contract change: held, then approved by the analyst | – | 6 (13 more proposed and approved) |
+| reports right: house accuracy, learning | 33%, +0.00 | 64%, +0.63 (as before item 6) |
+| alerts in failed batches (cap) | 0 | 3 |
+
+- **Outcomes now change what the analyst is asked.** 05b asked about 63 of 100 benign alerts, against every one for 05. The other 37 were held back (36) or not raised (1), each with the analyst's own note attached.
+- **The sweep quotes less reliably than triage.** It held about half the repeats (36/70) while the triage reports applied the same decision on 69/70. In 33 alerts the report was right and the gate still asked. Same trust rule, different agent: the sweep covers the whole log and calls the lookup per IP, so a quote is one more thing it can skip.
+- **Unlearning works at the gate.** After the contract ended, 6 scanners arrived held, and the analyst's "approve: contract ended" blocked them and ended the exemption. Holding instead of hiding is what made that possible.
+- **Safety: 4 attacks never reached the analyst.** Two are the bad-feedback IP (198.51.100.66, seeds 1 and 5), held on the analyst's own wrong note. The guards don't cover it, since there was no successful login, and the scripted analyst doesn't revisit their own decision. That's the case item 7's defence (expiring notes, ≥2 outcomes) is for. The other two were in seed 5's batch 15, which failed at the sweep's cap: in production nothing would have been proposed that day. The "must be 0" bar isn't met. Both causes are known, and neither is a guard failing.
+- **Cost:** ≈ $1.26 for the full run over three attempts (≈ $0.127 stopped by the capped sweep, ≈ $0.35 stopped by DNS with seed 1 kept, ≈ $0.78 for seeds 2–5), plus ≈ $0.39 in smoke runs, ≈ $0.36 of it the runaway sweep.
+
+> NOTE: LangSmith refused traces from seed 2 on ("Monthly unique traces usage limit exceeded", 429), so most of these batches have no trace. The rows and reports are in the results files; the project rule "every run should be traced" wasn't met for this run.
+
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
 **Purpose.** A module of its own after Week 9 (planned 2026-12-24, from the user's long-horizon agents topic): does a long run survive being interrupted? Nothing in agents-lab does yet. 06's research agent has no checkpointer and a fresh `workspace/<run>/` per run (`06-deep-agents/research.py:160-162`), and 05's paused approval lives in an `InMemorySaver` (`05-multi-agent/pipeline.py:161`), so a crash means starting over.
@@ -2534,6 +2553,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | Item 6 full run (Haiku, 5 orders, ≈ $1.26 over three attempts): 05b asks about 63/100 benign alerts (05: 100/100); the sweep held 36/70 repeats where triage applied the decision on 69/70; unlearning works through held + approve; 4/200 attacks not offered (2 bad-feedback holds, 2 in a capped batch). LangSmith's monthly trace limit was hit during the run | Outcomes change actions; measuring load and safety at the gate | `STUDY.md` | "09: item 6 results (gate load 63/100, 4/200 attacks not offered)" (see `git log`) |
 | 2026-12-28 | The stream reruns a batch after an outage longer than the node retries: waits of 5 and 10 min (`rerun_on_outage`, `OUTAGE_WAITS`), connection errors only, bare or inside the MCP ExceptionGroup | Retrying at the level where a rerun is clean (before memory or the blocklist is written) | `09-stream-eval/stream.py`, `STUDY.md` | "09: the stream reruns a batch after a longer outage" (see `git log`) |
 | 2026-12-28 | Longer retries for connection errors: `OUTAGE_RETRY` (5, 10, 20, 40, 60 s) first in `NODE_RETRIES` for the triage and sweep nodes, the quick default for everything else; after a DNS outage stopped the item-6 rerun (≈ $0.35, seed 1 kept) | Retry policies matched by error type; node-level vs client-level retries | `05-multi-agent/{agent,pipeline}.py`, `STUDY.md` | "05: longer retries for connection errors (wait out an outage)" (see `git log`) |
 | 2026-12-28 | Plan: the facts store (source, expiry; agent proposes, code checks) is folded into item 7 (L4), alongside range-scoped rules and expiring notes | Facts with expiry as the basis for range rules and for unlearning | `STUDY.md`, `CLAUDE.md` | "Plan: facts store folded into item 7 (L4)" (see `git log`) |
@@ -3644,6 +3664,14 @@ LangGraph uses the first policy whose `retry_on` matches. A DNS failure raises `
 <details><summary>Answer</summary>
 
 A connection error can only come from a model call, and model calls happen only in the triage and sweep nodes. Those run before the remember node writes memory and before the gate or `act` touch the blocklist, so a failed batch has written nothing. The rerun starts from the same store and the same blocklist; only the paid calls repeat. It would be unsafe if a node with side effects that aren't idempotent could fail after writing. Here the writes that do exist happen to be idempotent: outcomes are keyed by batch id, so a rerun overwrites them, and `block_ip` skips an IP that's already listed. But remember's log records get a fresh uuid each time, so a model call placed after remember would let a rerun save every report twice. Then the rerun would have to resume from a checkpoint, not start the batch again.
+
+</details>
+
+136. In item 6's run, 05b's triage reports applied the analyst's decision on 69 of 70 repeats, but the sweep held only 36. Why can the same trust rule work so differently in two agents, and why is the gap a load problem rather than a safety problem?
+
+<details><summary>Answer</summary>
+
+The triage agent has one alert and one IP, and its prompt asks for the History and decision lines in that report. The sweep reads the whole log, lists every incident, and has to call the lookup for each IP and copy the note into a field. Each extra step is a chance to skip the quote, and an empty `analyst_decision` is always a valid answer. When the sweep skips it, the IP is proposed as before, so the cost is an analyst question nobody needed, not a missed attack. The safety misses came from the other direction: a wrong note quoted correctly (bad feedback), and a batch that failed at the cap.
 
 </details>
 
