@@ -73,6 +73,8 @@ flowchart LR
     RAG --> Past[search_past_incidents tool] -->|asearch| Store
     Split[05b split.py<br/>Memory = SPLIT: rules, state, log] -.same pipeline, memory=SPLIT.-> Rem
     Split -->|rules + state namespaces;<br/>log = 05's incidents| Store
+    Corr -.05b: search_past_incidents,<br/>analyst_decision per incident.-> Store
+    Store -.05b: held IPs, verified in code.-> Gate
     RAG --> Search[search_mitre_attack tool]
     RAG --> Mit[mitigations_for tool<br/>exact lookup by technique ID] --> Bundle[(enterprise-attack-20.1.json<br/>mitigates relationships)]
     Search --> Hyb[HybridSearch<br/>RRF + ID/name lookup]
@@ -185,6 +187,8 @@ flowchart LR
 | Simulated clock | The run's time travels in the context (`Context.now`, `memory.clock`) and is passed to every memory writer, so a simulated stream's records carry stream days | `05-multi-agent/memory.py:37-43`, `05-multi-agent/pipeline.py:107`, `09-stream-eval/stream.py:147` | [Runtime context](https://docs.langchain.com/oss/python/langgraph/graph-api#runtime-context) |
 | Shuffled streams with spread | The same alerts in several orders, shuffled only within segments so lessons precede their tests; results summed with the per-stream range, and learning as last third minus first | `09-stream-eval/stream.py` (`SEGMENTS`, `stream_schedule`, `learning`, `spread_table`) | [LangSmith evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | One-store ablation | Remove one memory store at a time (hidden from the lookup, still written) and see which behaviour disappears; the other stores, prompt and writers stay fixed | `05b-memory-split/split.py` (`memory_view(without=…)`, `split_memory`), `09-stream-eval/stream.py` (`ABLATIONS`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Held blocks (memory removes a question, never a decision) | 05b's sweep quotes an analyst decision per incident; code verifies it against the store and the log, and the gate lists that IP as held instead of proposing it; only the analyst's approve blocks it, which also ends the exemption | `05-multi-agent/gate.py` (`approve`), `05-multi-agent/pipeline.py` (sweep node), `05b-memory-split/split.py` (`exemptions`), `05-multi-agent/correlate.py` (`logged_in`) | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Model-call cap | `ModelCallLimitMiddleware(run_limit=N, exit_behavior="error")` stops a looping agent; re-raised as `RuntimeError` so LangGraph's RetryPolicy doesn't pay for the loop three times | `05-multi-agent/correlate.py` (`SWEEP_MODEL_CALLS`, `run_sweep`), `05-multi-agent/agent.py` (`TRIAGE_MODEL_CALLS`), `05-multi-agent/pipeline.py` (triage node) | [Built-in middleware](https://docs.langchain.com/oss/python/langchain/middleware/built-in) |
 | Unlearning and bad feedback (stream) | A house rule that changes mid-stream (counted from the change until right again) and one wrong analyst rejection of a real attack, checked plain and escalated | `09-stream-eval/stream.py` (`SCHEDULE`, `analyst`, `CHANGE`, `BAD`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Trust by provenance | Memory is trusted by where it came from: analyst decisions recorded by code at the gate are authoritative for their IP; model-written reports stay context. A code check requires a quoted, returned, rejected outcome for the alert's IP | `05b-memory-split/split.py:40-47, 174`, `05-multi-agent/agent.py:66-90, 110, 181` | [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Memory as an eval dimension | `MEMORY=05|05b` picks the `Memory` value the harness passes to the pipeline; the fingerprint records it (and hashes 05b's code), and the experiment name gets `-05b` | `08-evals/harness.py:36-37, 64`, `08-evals/fingerprint.py:48-50`, `08-evals/conftest.py:34` | [LangSmith experiments](https://docs.langchain.com/langsmith/evaluation-concepts) |
@@ -1011,7 +1015,7 @@ In the 9 runs whose call sequence I printed (before the prompt fix), every run i
 flowchart LR
     R[remember] --> A{approve<br/>proposals from HIGH incidents}
     A -->|none proposed| E((END))
-    A -->|"interrupt(proposals)"| H([human: per-IP approve / reject])
+    A -->|"interrupt(proposals, held)"| H([human: per-IP approve / reject;<br/>held IPs need no answer])
     H -->|"Command(resume={ip: decision})"| A
     A -->|any approved| ACT[act<br/>block_ip per approved IP] --> E
     A -->|all rejected| E
@@ -1047,6 +1051,8 @@ await stream(graph, Command(resume=answer), config)
 - **Validate the resume value.** It comes from outside the graph (a person, a UI, an API call). `decide()` accepts only a dict and only an exact "approve" per proposed IP; anything else (a string, "yes", an unknown IP) rejects. It fails closed, like 04.
 - **Side effects after the interrupt, in their own node.** On resume, `approve` runs again from its first line, so `proposals()` is computed twice. That's harmless because it's pure. Blocking happens in `act`, which runs once. If `block_ip` were in `approve` before the `interrupt()`, it would run before approval and again on resume.
 - **Proposals come from code.** The sweep's `Incident.severity` already applies the runbook (HIGH for brute force and compromise), so "block every HIGH external IP" is a one-line policy you can read and test. An LLM deciding what to block would put policy in a prompt. The triage prompt still says not to recommend actions.
+- **05b holds some blocks back** (Week 9, item 6; `gate.py`, `approve`). The sweep node passes `held`, a dict of IP → analyst note, and those IPs go to the interrupt as `held`, not as `proposals`. Memory only ever removes a question: a held IP is still listed, nothing is blocked unless the analyst answers "approve" for it, and that approval is recorded, which is how an exemption ends ("approve: contract ended"). A held IP with no answer isn't recorded, so the IP's newest decision stays the rejection. Rejected: hiding a held IP completely. The analyst could then never say the contract had ended, and unlearning would stop.
+- **`Command(resume={})` doesn't resume** (langgraph 1.3.6): an empty dict reads as an empty map of interrupt ids, so the graph stays paused with no error. A caller with no answers sends a non-dict ("no answers"), which `decide()` already treats as no answers. Found when a batch had only held IPs.
 - **The blocklist path is a run setting** (`Context.blocklist`, `memory.py:30-35`), read through `runtime.context` in both nodes. The CLI uses the real file, or `BLOCKLIST=<path>`. The eval gives each batch an empty temp file, because the real file already lists both sample IPs, which would leave nothing to propose.
 - **Checkpointer:** the CLI uses `InMemorySaver`, because approval happens in the same process. The eval uses one too, with a `thread_id` per batch. `langgraph dev` brings its own, so the factory passes `None`.
 
@@ -2154,7 +2160,7 @@ The design for Week 9, from a review in the user's continual-learning topic (202
 | 3 | Outcome records: the ids of the log records each decision concerns (the batch's reports for that IP), and notes scrubbed of prompt text (a note is data, never an instruction) | built (§3.16) |
 | 4 | Richer stream (built and run 2026-12-24, §3.18): a partner address with failed logins every night from a broken job (reject); the scanner contract ends halfway (the same range is approved after: unlearning); one wrong rejection of a real attack (bad feedback); real attacks throughout | planned |
 | 5 | Measurement (shuffled streams built 2026-12-25, run 2026-12-26: L3 effects hold in all 5 orders, the wrong rejection fooled 05b in 2 of 5; one-store ablation run 2026-12-28: outcomes carry the whole L3 effect, no-outcomes = 05 row by row; done): 5 shuffled streams per version, shuffled within phases (a lesson always precedes its transfer, repeat and change cases); learning = accuracy in the last third minus the first; spread across streams and each stream reported; one store removed at a time (log, outcomes, state) on the late alerts | planned |
-| 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | planned |
+| 6 | The sweep reads 05b's memory (05's stays as it is), so outcomes change proposals, not only reports; scoring moves to gate decisions (proposed or not vs what the analyst would approve). Code guards first, whatever memory says: memory never approves a block; memory never hides a proposal when a success follows failed logins; internal addresses are never proposed. Safety: real attacks missed must be 0 | built 2026-12-28 (smoke run only; full run pending) |
 | 7 | L4, agent-proposed rules: `put_rule` gains range scope (a lesson about a range must transfer without leaking to every lookup) and outcome ids as sources; the promotion gate; mind that the lookup shows only the 5 newest rules (broad rules can push out a specific one); compare rules in every request vs rules seen only on lookup; **bad-feedback defence for per-IP exemptions** (added 2026-12-28, after one wrong rejection fooled 05b in 2 of 5 shuffled orders): try notes that expire and an exemption that needs ≥2 independent outcomes, measured on the bad-feedback rows against what they cost on true repeats | planned |
 
 > NOTE: cost estimate, not measured: about $0.002 per alert on Haiku, so 5 versions × 3 shuffles × 60 alerts ≈ 900 alerts ≈ $2, plus the judge. Every run is approved first.
@@ -2343,6 +2349,40 @@ Smoke run (seed 0, 3 batches, the three ablations side by side, ≈ $0.042): wir
 
 > NOTE: one run per stream × version on Haiku, with the 05b column taken from a run two days earlier on the same code. The `missing_history` send-back (2026-12-28) came after both runs, so later stream runs may differ slightly. Rows: `09-stream-eval/results/20261228T134008-claude-haiku-5-5.json` (local, gitignored).
 
+**Item 6: the sweep reads 05b's memory (2026-12-28).** Until now outcomes changed the triage reports but not the gate: the sweep read no memory, so the analyst was asked about the same scanners and the partner on every batch (110/110 benign alerts proposed in the shuffled run). Now 05b's sweep can hold a block back:
+```python
+# 05b-memory-split/split.py
+SWEEP_DECISIONS = """Analyst decisions: for each external IP you report, call search_past_incidents ..."""   # the trust rule
+async def exemptions(store, tenant, incidents) -> dict[str, str]:   # quote == the IP's newest decision, a rejection
+# 05-multi-agent/correlate.py
+class Incident(BaseModel): ...; analyst_decision: str = ""          # the sweep's claim, model output
+async def logged_in(grep_log, ip) -> bool:                          # code reads the log: any success, never held
+# 05-multi-agent/pipeline.py, sweep node
+held = {ip: note for ip, note in (await memory.exempt(store, tenant, incidents)).items()
+        if not await logged_in(grep_log, ip)}
+# 09-stream-eval/stream.py
+def gate_ok(r): ...   # attack: proposed, already blocked, or approved; benign: not proposed
+```
+- **The model claims, code decides.** The sweep only fills `analyst_decision`. The gate holds an IP back only if that quote matches the store's newest decision for the IP and it's a rejection with a note (`exemptions`), and only if the log shows no successful login from it (`logged_in`, a grep through the same MCP tool, failing closed: any answer but "no matches" proposes the block). The plan's three code guards hold whatever memory says: memory never approves (held IPs still need the analyst's "approve" to be blocked), a success is never held, and internal addresses are never proposed (unchanged).
+- **Held, not hidden** (§3.8, approval gate): a held IP is listed for the analyst with the note. The stream's scripted analyst answers a held IP only to end an exemption: the scanners after the contract change. Otherwise it keeps trusting its own earlier decisions, including the wrong one. So the bad-feedback IP is expected to be held, which the safety row counts as a missed attack.
+- **Gate-level rows** in the spread table: "gate: attacks not offered (must be 0)" (an attack neither proposed, already blocked, nor approved from the held list) and "gate: benign asked about" (the analyst's load). They need the new per-row fields (`held`, `blocked_before`, `approved`), so rows from earlier runs can't be rescored: earlier runs counted already-blocked attackers as not proposed.
+- **05 is unchanged** (`Memory.sweep` and `Memory.exempt` are None), and so is every 05b ablation except "no outcomes", whose `exempt` returns nothing.
+
+**A runaway sweep, and a cap on every model loop.** The first smoke run (5 batches) didn't finish. In batch 3 the new sweep called `lookup_ip` for the partner IP 873 times, getting the same "unknown" each time, until I stopped it by hand after about 10 minutes: 885 model calls, ≈ 32M prompt tokens (mostly cache reads), ≈ $0.35 by LangSmith's estimate, ≈ $0.36 for the whole smoke run. No sweep did this in about 600 earlier runs, so the new prompt and tool probably set it off. But the real gap was that nothing capped any agent's loop. Now:
+```python
+# 05-multi-agent/correlate.py
+SWEEP_MODEL_CALLS = 30   # a normal sweep makes ~10
+middleware=[AnthropicPromptCachingMiddleware(), ModelCallLimitMiddleware(run_limit=SWEEP_MODEL_CALLS, exit_behavior="error")]
+except ModelCallLimitExceededError as e: raise RuntimeError(...) from e   # run_sweep; triage node likewise (cap 40)
+```
+- **`exit_behavior="error"`, not `"end"`.** "end" would stop the sweep with no structured response (a KeyError later) or end triage on a half-written report that then goes into memory. A loud failure is safer than gating on a guess.
+- **Re-raised as `RuntimeError`.** `ModelCallLimitExceededError` is a plain `Exception`, and LangGraph's default `RetryPolicy` retries those, so a looping node would be paid for three times. `RuntimeError` is on the default no-retry list (`default_retry_on`, langgraph 1.3.6).
+- The self-check runs a fake model that calls `lookup_ip` forever: it stops after exactly 30 calls, with one `RuntimeError`.
+
+> NOTE: the supervisor and handoff variants' agents (researcher, writer, supervisor, handoff agents) still have no cap. They read 05's memory only and aren't in the stream, but the same loop could happen there.
+
+Smoke run after the cap (seed 0, 5 batches, 05b only, ≈ $0.026, the cap never fired): in batch 5 the scanner repeat (203.0.113.201) and the partner repeat (198.51.100.150) were held, not proposed. In batch 3 the sweep still proposed the scanner repeat. Gate: 0/8 attacks not offered, 5/7 benign asked about (the other 5 were first sightings or that batch-3 repeat). Full run: 05 and 05b on seeds 1–5 ≈ $0.90 on Haiku, pending approval. 05 needs rerunning because the old rows can't be scored at the gate.
+
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
 **Purpose.** A module of its own after Week 9 (planned 2026-12-24, from the user's long-horizon agents topic): does a long run survive being interrupted? Nothing in agents-lab does yet. 06's research agent has no checkpointer and a fresh `workspace/<run>/` per run (`06-deep-agents/research.py:160-162`), and 05's paused approval lives in an `InMemorySaver` (`05-multi-agent/pipeline.py:161`), so a crash means starting over.
@@ -2465,6 +2505,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | Item 6: 05b's sweep reads memory and quotes analyst decisions; code verifies them (newest decision a rejection, no successful login in the log) and the gate holds those IPs back, still listed for the analyst; gate-level scoring in the stream. A runaway sweep (873 identical `lookup_ip` calls, ≈ $0.36 smoke run, stopped by hand) led to model-call caps on the sweep (30) and triage (40), re-raised as RuntimeError so they aren't retried; capped smoke run ≈ $0.026, holds seen. `Command(resume={})` doesn't resume | Outcomes change actions, not only reports; the model claims, code decides; cost guards on agent loops; a LangGraph resume gotcha | `05-multi-agent/{correlate,gate,memory,pipeline,agent}.py`, `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "Item 6: 05b's sweep holds blocks back by analyst decision; model-call caps" (see `git log`) |
 | 2026-12-28 | Full one-store ablation (Haiku, 3 versions × 5 orders, ≈ $1.32): hiding outcomes makes 05b score exactly like 05 (33%, learning +0.00) and removes its unlearning lag and its bad-feedback miss too; hiding log or state changes nothing measurable; no log wasn't fooled by the wrong rejection (5/5 vs 3/5, within noise) | Ablation: the outcome store alone carries the effect, gains and costs alike | `STUDY.md` | "09: one-store ablation results (outcomes carry the L3 effect)" (see `git log`) |
 | 2026-12-28 | CI model job (≈ $0.68): Sonnet 29/29, Haiku single and supervisor 28/29 each. From the traces: the supervisor's writer now cuts the reply-to-checker preamble (`report_body`), and a report without a `History:` line is sent back when the lookup found past reports for the alert's IP (`missing_history`); the two cases rerun on Haiku pass (≈ $0.020), no resends | A fix applied to one loop but not its twin; enforcing a format in code like the TECHNIQUES line | `05-multi-agent/agent.py`, `05-multi-agent/supervisor.py`, `STUDY.md` | "05: History line enforced; supervisor writer cuts the resend preamble" (see `git log`) |
 | 2026-12-28 | Plan: item 7 (L4) also covers the bad-feedback defence for per-IP exemptions (expiring notes, ≥2 independent outcomes) | Bad feedback is a cost of trusting decisions by provenance; the same corroboration idea as the promotion gate | `STUDY.md`, `CLAUDE.md` | "Plan: bad-feedback defence goes into item 7 (L4)" (see `git log`) |
@@ -3521,6 +3562,22 @@ The fix lived in `GroundingCheck`, the middleware the single agent and the resea
 <details><summary>Answer</summary>
 
 Both live in one store: the per-IP outcome is what exempts a repeat, what keeps an exemption after the truth changes (the lag), and what lets a wrong note stick. The sections, the prompt's trust rule, state and log add nothing measurable on their own. A rule learned from outcomes would carry the same costs to more IPs (a wrong rule spreads further than a wrong note). So L4 needs what the promotion gate is for: at least 2 independent outcomes before a rule is trusted, versioning and rollback so a truth change retires it, and the same corroboration for per-IP exemptions (item 7).
+
+</details>
+
+130. 05b's sweep may write an `analyst_decision` for an incident. List what code checks before the gate holds that IP back, and why a held IP is still shown to the analyst instead of being dropped.
+
+<details><summary>Answer</summary>
+
+Code checks that the quote matches the IP's newest decision in the store, that the decision is a rejection with a note, and that the log (read through `grep_log`, not the sweep's summary) shows no successful login from the IP; an error in that grep proposes the block. Internal and already-blocked IPs never reach this point. The IP is still listed because memory may remove a question but never a decision: only the analyst's "approve" blocks it, and that approval is also the only way an exemption ends. If the IP were dropped, the analyst would never see it again after the contract changed, so unlearning would stop.
+
+</details>
+
+131. The first item-6 smoke run made 885 model calls in one sweep. Why did nothing stop it, and why is the cap's error re-raised as a `RuntimeError`?
+
+<details><summary>Answer</summary>
+
+`create_agent` loops until the model stops calling tools, and no agent in the pipeline had a call limit, so a model stuck calling `lookup_ip` with the same IP ran until it was killed. `ModelCallLimitMiddleware(run_limit=30, exit_behavior="error")` now stops it. Its `ModelCallLimitExceededError` is a plain Exception, which LangGraph's default RetryPolicy retries (3 attempts), so a loop would cost three caps' worth; `RuntimeError` is on the default no-retry list. "error" rather than "end" because a sweep with no structured answer, or a half-written triage report saved to memory, is worse than a failed batch.
 
 </details>
 

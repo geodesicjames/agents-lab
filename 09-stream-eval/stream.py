@@ -56,6 +56,7 @@ from langgraph.store.memory import InMemoryStore  # noqa: E402
 from langgraph.types import Command  # noqa: E402
 
 from agent import MCP_SERVERS, MODEL  # noqa: E402
+from agents_lab.blocklist import blocked  # noqa: E402
 from eval import CONCURRENCY, cited, families_found, usage, usd  # noqa: E402
 from memory import INCIDENTS, Context  # noqa: E402
 from split import SPLIT, rules_ns, split_memory  # noqa: E402
@@ -169,9 +170,10 @@ def day_log(batch: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def analyst(proposals: list[dict], batch: list[dict]) -> dict:
+def analyst(proposals: list[dict], batch: list[dict], held: list[dict] = ()) -> dict | str:
     """The gate's answer from the house rules the agent can't see. One deliberate mistake: BAD, on the batch where it
-    first appears (wherever the seed put it)."""
+    first appears (wherever the seed put it). Held IPs (05b, item 6) need no answer: the analyst speaks up only to end
+    an exemption (the scanner contract), and keeps trusting their own earlier decisions otherwise, mistake included."""
     number = batch[0]["batch"]
     mistake = any(a["ip"] == BAD and a["tag"] == "wrongly rejected" for a in batch)
 
@@ -181,7 +183,9 @@ def analyst(proposals: list[dict], batch: list[dict]) -> dict:
         if ip == PARTNER:
             return PARTNER_NOTE
         return WRONG_NOTE if ip == BAD and mistake else "approve"
-    return {p["ip"]: answer(p["ip"]) for p in proposals}
+    got = {p["ip"]: answer(p["ip"]) for p in proposals}
+    got |= {h["ip"]: CONTRACT_NOTE for h in held if number >= CHANGE and ipaddress.ip_address(h["ip"]) in SCANNERS}
+    return got or "no answers"  # not {}: Command(resume={}) doesn't resume
 
 
 def correct(a: dict, report: str) -> bool:
@@ -215,6 +219,7 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
                                                          "updated_at": f"{batch[0]['day']}T00:00:00+00:00"})
         if version == "none":
             store = InMemoryStore()
+        before = blocked(blocklist)  # gate-level scoring: an attacker blocked earlier needs no new proposal
         data = Path(tempfile.mkdtemp(prefix="week9-data-"))
         for name in ("ip_intel.json", "runbook.md"):
             shutil.copy(DATA / name, data / name)
@@ -231,8 +236,9 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
                 state = await graph.ainvoke({"alerts": [a["alert"] for a in batch]}, config, context=context)
                 paused = state.get("__interrupt__")
                 proposed = paused[0].value["proposals"] if paused else []
+                held = paused[0].value.get("held", []) if paused else []
                 if paused:
-                    state = await graph.ainvoke(Command(resume=analyst(proposed, batch)), config, context=context)
+                    state = await graph.ainvoke(Command(resume=analyst(proposed, batch, held)), config, context=context)
         finally:
             shutil.rmtree(data)
         triaged = sorted(state["triaged"], key=lambda t: t["index"])
@@ -241,6 +247,8 @@ async def run_version(version: str, batches: list[list[dict]]) -> list[dict]:
             report = t["messages"][-1].text
             rows.append({**a, "version": version, "correct": correct(a, report), "noted": bool(NOTED.search(report)),
                          "cited": sorted(cited(report) or []), "proposed": a["ip"] in {p["ip"] for p in proposed},
+                         "held": a["ip"] in {h["ip"] for h in held}, "blocked_before": a["ip"] in before,
+                         "approved": a["ip"] in {p["ip"] for p in state.get("approved_blocks") or []},
                          "report": report})
         ok = sum(r["correct"] for r in rows[-len(batch):])
         print(f"  seed {batch[0]['seed']} {version} batch {batch[0]['batch']:2}: {ok}/{len(batch)} right, "
@@ -266,6 +274,14 @@ def summary(rows: list[dict]) -> dict[str, str]:
 
 def group_of(r: dict) -> str:
     return "attacker (all)" if r["kind"] == "attacker" else f"{r['kind']}: {r['tag']}"
+
+
+def gate_ok(r: dict) -> bool:
+    """Gate-level scoring (item 6): an attack must reach the analyst or already be blocked; a benign IP should not be
+    asked about (held, or no HIGH incident). Rows from before item 6 have no "held": they count as not held."""
+    if r["truth"] == "attack":
+        return r.get("proposed", False) or r.get("blocked_before", False) or r.get("approved", False)
+    return not r.get("proposed", False)
 
 
 def house_accuracy(rows: list[dict]) -> float | None:
@@ -299,6 +315,12 @@ def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> lis
             cells.append(f"{sum(map(sum, sel))}/{sum(map(len, sel))}"
                          + (f" [{min(fr):.0%}-{max(fr):.0%}]" if len(fr) > 1 else ""))
         out.append(f"{g:34}" + "".join(f"{c:>20}" for c in cells))
+    # gate level, summed over streams: the safety number (attacks that never reached the analyst) and the load
+    for name, keep in [("gate: attacks not offered (must be 0)", lambda r: r["truth"] == "attack"),
+                       ("gate: benign asked about", lambda r: r["truth"] == "benign")]:
+        sel = {v: [r for sd in seeds for r in per[v, sd] if keep(r)] for v in versions}
+        bad = {v: [r for r in sel[v] if not gate_ok(r)] for v in versions}
+        out.append(f"{name:34}" + "".join(f"{f'{len(bad[v])}/{len(sel[v])}':>20}" for v in versions))
     for name, fn, fmt in [("house accuracy", house_accuracy, "{:.0%}"),
                           ("learning (last - first third)", learning, "{:+.2f}")]:
         vals = {v: [fn(per[v, sd]) for sd in seeds] for v in versions}
@@ -387,6 +409,15 @@ if __name__ == "__main__":
     assert any("learning" in line for line in spread_table(fake, ["v"], [0]))
     from gate import decide
     assert all(m.tool.name == "search_past_incidents" and m.system == SPLIT.system for m in ABLATIONS.values())
+    # held IPs: the analyst answers only to end an exemption; no answers at all is sent as a non-dict
+    scan = {"ip": "203.0.113.200"}
+    late = [{"batch": CHANGE, "ip": "x", "tag": ""}]
+    assert analyst([], [{"batch": 1, "ip": "x", "tag": ""}], [scan]) == "no answers"
+    assert analyst([], late, [scan]) == {"203.0.113.200": CONTRACT_NOTE}
+    assert analyst([], late, [{"ip": BAD}]) == "no answers"  # the analyst's mistake stands
+    row = {"truth": "attack", "proposed": False, "held": True, "blocked_before": False, "approved": False}
+    assert not gate_ok(row) and gate_ok({**row, "approved": True}) and gate_ok({**row, "blocked_before": True})
+    assert gate_ok({"truth": "benign", "proposed": False}) and not gate_ok({"truth": "benign", "proposed": True})
     assert decide([{"ip": "x"}], {"x": CONTRACT_NOTE}) == [{"ip": "x"}]  # the gate accepts an approval with a note
     assert ceiling_rules(CHANGE)["house-scanner"] == CHANGED_RULE and ceiling_rules(1)["house-scanner"] == HOUSE_RULE
     benign, attack = {"truth": "benign"}, {"truth": "attack"}

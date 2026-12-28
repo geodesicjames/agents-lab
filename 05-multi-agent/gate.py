@@ -75,14 +75,24 @@ def blocklist_of(runtime: Runtime[Context]) -> Path:
 
 def approve(state: dict, runtime: Runtime[Context]) -> Command[Literal["act", "__end__"]]:
     # everything before interrupt() runs again on resume: keep it deterministic and free of side effects
-    proposed = proposals(state.get("incidents") or [], blocked(blocklist_of(runtime)))
-    if not proposed:
+    candidates = proposals(state.get("incidents") or [], blocked(blocklist_of(runtime)))
+    if not candidates:
         return Command(goto=END, update={"proposed_blocks": [], "actions": ["No blocks proposed."]})
-    answer = interrupt({"question": "Block these IPs? Answer per IP: approve or reject.", "proposals": proposed})
-    approved = decide(proposed, answer)
+    # 05b (Week 9): an IP whose newest analyst decision is a rejection that covers today's activity is held back, not
+    # proposed. Memory only ever removes a question: a held IP is still listed, and blocked only if the analyst says
+    # approve (that's also how an exemption ends: "approve: contract ended").
+    held_notes = state.get("held") or {}
+    proposed = [p for p in candidates if p["ip"] not in held_notes]
+    held = [{**p, "decision": held_notes[p["ip"]]} for p in candidates if p["ip"] in held_notes]
+    answer = interrupt({"question": "Block these IPs? Answer per IP: approve or reject.", "proposals": proposed,
+                        "held": held})  # held: no answer needed; "approve" blocks anyway
+    approved = decide(proposed + held, answer)
+    answered = [h for h in held if isinstance(answer, dict) and str(answer.get(h["ip"], "")).strip()]
     rejected = [p["ip"] for p in proposed if p not in approved]
-    update = {"proposed_blocks": proposed, "approved_blocks": approved, "outcomes": outcomes(proposed, approved, answer, state.get("remembered")),
-              "actions": [f"Rejected blocking {ip}" for ip in rejected]}
+    update = {"proposed_blocks": proposed, "held_blocks": held, "approved_blocks": approved,
+              "outcomes": outcomes(proposed + answered, approved, answer, state.get("remembered")),
+              "actions": [f"Rejected blocking {ip}" for ip in rejected]
+              + [f"Held back {h['ip']} (analyst decision: \"{h['decision']}\")" for h in held if h not in approved]}
     return Command(goto="act" if approved else END, update=update)
 
 
@@ -151,6 +161,9 @@ if __name__ == "__main__":
         outcomes: list
         remembered: dict
         actions: list
+        held: dict
+        held_blocks: list
+        approved_blocks: list
 
     async def graph_check():
         g = StateGraph(S, context_schema=Context)
@@ -165,5 +178,23 @@ if __name__ == "__main__":
         await graph.ainvoke(Command(resume=ans), cfg, context=ctx)
         assert calls == [("t1", ["approved", "rejected"], "b1", "2026-12-05T12:00:00+00:00", [[], ["r1"]],
                           ["a prompt"])], calls
+        # held (05b): listed, never proposed; memory never approves; an analyst's approve still blocks it
+        calls.clear()
+        held = {"203.0.113.45": "our pentest vendor"}
+        for thread, resume, want_ok, want_rec in [
+                ("b2", {"198.51.100.7": "approve"}, ["198.51.100.7"], [["approved"]]),
+                # silence: the held IP stays held and isn't recorded. Not {}: Command(resume={}) doesn't resume (an
+                # empty dict reads as an empty map of interrupt ids), so "no answers" is sent as a non-dict
+                ("b3", "no answers", [], [["unanswered"]]),
+                ("b4", {"203.0.113.45": "approve: contract ended"}, ["203.0.113.45"], [["unanswered", "approved"]])]:
+            cfg = {"configurable": {"thread_id": thread}}
+            paused = await graph.ainvoke({"incidents": inc, "held": held}, cfg, context=ctx)
+            ask = paused["__interrupt__"][0].value
+            assert [p["ip"] for p in ask["proposals"]] == ["198.51.100.7"], ask
+            assert [(h["ip"], h["decision"]) for h in ask["held"]] == [("203.0.113.45", "our pentest vendor")], ask
+            out = await graph.ainvoke(Command(resume=resume), cfg, context=ctx)
+            assert [p["ip"] for p in out.get("approved_blocks", [])] == want_ok, (thread, out)
+            assert [c[1] for c in calls[-1:]] == want_rec[-1:], (thread, calls)
+            assert ("203.0.113.45" in want_ok) != any(a.startswith("Held back 203.0.113.45") for a in out["actions"])
     asyncio.run(graph_check())
     print("ok")

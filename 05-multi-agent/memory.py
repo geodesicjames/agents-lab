@@ -161,6 +161,11 @@ class Memory:
     # store, tenant, outcomes, batch, now, prompts (notes are scrubbed of them)
     record: Callable[[BaseStore, str, list[dict], str, str, list[str]], Awaitable[None]] | None = None
     system: str | None = None  # the triage prompt for this memory (None: agent.SYSTEM); 05b adds its trust rule
+    # the sweep's prompt addition (None: the sweep reads no memory, as in 05); with it the sweep gets `tool` too
+    sweep: str | None = None
+    # store, tenant, incidents -> {ip: note}: the incidents whose analyst_decision quotes that IP's newest rejection
+    # (checked in code against the store); the gate holds those blocks back instead of proposing them
+    exempt: Callable[[BaseStore, str, list], Awaitable[dict[str, str]]] | None = None
 
 
 INCIDENTS = Memory(search_past_incidents, remember_batch)  # 05: past reports only (L2); 05b adds rules, state, outcomes

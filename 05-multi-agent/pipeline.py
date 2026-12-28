@@ -28,13 +28,14 @@ from langchain_mcp_adapters.tools import load_mcp_tools  # noqa: E402
 from langgraph.checkpoint.base import BaseCheckpointSaver  # noqa: E402
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from langgraph.graph import END, START, StateGraph  # noqa: E402
+from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError  # noqa: E402
 from langgraph.runtime import Runtime  # noqa: E402
 from langgraph.store.base import BaseStore  # noqa: E402
 from langgraph.types import Command, RetryPolicy, Send  # noqa: E402
 
 from agent import ALERTS, MCP_SERVERS, MODEL, SYSTEM, build_agent, grounding  # noqa: E402
 from attack import load_attack_store  # noqa: E402
-from correlate import SWEEP_SYSTEM, Incident, build_correlator, run_sweep, with_other_activity  # noqa: E402
+from correlate import SWEEP_SYSTEM, Incident, build_correlator, logged_in, run_sweep, with_other_activity  # noqa: E402
 from gate import act, approver  # noqa: E402
 from memory import INCIDENTS, Context, Memory, clock, postgres_store, tenant_of  # noqa: E402
 import handoffs  # noqa: E402
@@ -73,6 +74,7 @@ class BatchState(TypedDict):
     approved_blocks: list[dict]
     remembered: dict[str, list[str]]  # this batch's log record ids per IP (remember node); outcomes cite them
     outcomes: list[dict]  # the analyst's decision per proposal (gate.outcomes); memory.record keeps them
+    held: dict[str, str]  # 05b: IPs the gate holds back, with the analyst's note (sweep node, verified in code)
     actions: Annotated[list[str], operator.add]  # what the gate did: rejections from approve, blocks from act
 
 
@@ -82,20 +84,32 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
     # shortcut: the supervisor and handoff variants always read 05's memory; pass the tool through if 05b needs them
     assert memory is INCIDENTS or TRIAGE == "single", "another memory needs TRIAGE=single"
     agent = BUILDERS[TRIAGE](tools, memory)
-    correlator = build_correlator(MODEL, tools)
+    # 05b: the sweep reads memory too, so outcomes change what the gate proposes (Week 9, item 6); 05's reads none
+    correlator = build_correlator(MODEL, tools, memory.tool if memory.sweep else None, memory.sweep or "")
+    grep_log = next((t for t in tools if t.name == "grep_log"), None)
 
     def fan_out(state: BatchState) -> list:
         # one sweep for the batch, plus one triage branch per alert, all in the same superstep
         return ["sweep", *(Send("triage", {"index": i, "alert": a}) for i, a in enumerate(state["alerts"]))]
 
     async def triage(item: TriageInput) -> dict:
-        result = await agent.ainvoke({"messages": [{"role": "user", "content": item["alert"]}]},
-                                     config={"metadata": {"alert": item["index"]}})  # filter one alert in LangSmith
+        try:
+            result = await agent.ainvoke({"messages": [{"role": "user", "content": item["alert"]}]},
+                                         config={"metadata": {"alert": item["index"]}})  # filter one alert in LangSmith
+        except ModelCallLimitExceededError as e:  # RuntimeError isn't retried: a runaway loop is paid for once
+            raise RuntimeError(f"triage of alert {item['index']} hit its model-call cap: {e}") from e
         return {"triaged": [{**item, "messages": transcript(result)}]}  # supervisor: subagents' messages too
 
-    async def sweep(state: BatchState) -> dict:
+    async def sweep(state: BatchState, runtime: Runtime[Context]) -> dict:
         result = await run_sweep(correlator)
-        return {"incidents": result["structured_response"].incidents, "sweep_messages": result["messages"]}
+        incidents = result["structured_response"].incidents
+        held = {}
+        if memory.exempt and runtime.store is not None and grep_log is not None:
+            # code guards, whatever the sweep wrote: the quote must match the IP's newest rejection in the store, and
+            # a successful login from the IP is never held back
+            held = {ip: note for ip, note in (await memory.exempt(runtime.store, tenant_of(runtime), incidents)).items()
+                    if not await logged_in(grep_log, ip)}
+        return {"incidents": incidents, "sweep_messages": result["messages"], "held": held}
 
     def merge(state: BatchState) -> dict:
         ordered = sorted(state["triaged"], key=lambda t: t["index"])  # branches finish in any order
@@ -172,7 +186,11 @@ async def main(alerts: list[str] = ALERTS, memory: Memory = INCIDENTS) -> None:
             print(f"\n{paused['question']}")
             answer = {p["ip"]: input(f"  {p['ip']}  {p['reason']}\n  approve / reject? > ").strip()
                       for p in paused["proposals"]}
-            await stream(graph, Command(resume=answer), config)
+            for h in paused.get("held", []):  # 05b: held back by an analyst decision; Enter keeps it held
+                answer[h["ip"]] = input(f"  held: {h['ip']}  {h['reason']}  (analyst decision: \"{h['decision']}\")\n"
+                                        f"  Enter to keep held, or approve > ").strip()
+            # Command(resume={}) wouldn't resume (an empty dict reads as a map of interrupt ids): send a non-dict
+            await stream(graph, Command(resume={k: v for k, v in answer.items() if v} or "no answers"), config)
         print("\n[actions]", *(await graph.aget_state(config)).values.get("actions", []), sep="\n  ")
 
 

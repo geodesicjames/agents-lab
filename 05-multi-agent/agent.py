@@ -7,7 +7,7 @@ import re
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, hook_config
+from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, hook_config
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.messages import HumanMessage
@@ -127,6 +127,7 @@ def grounding(messages: list) -> dict[str, set[str]]:
         "unsourced_decisions": unsourced_decisions(messages),
     }
 
+TRIAGE_MODEL_CALLS = 40  # a runaway loop's cost cap (see correlate.SWEEP_MODEL_CALLS); resends count as calls
 GROUNDING_NOTE = "[grounding check]"
 HISTORY_NOTE = ("The memory lookup found past incidents for this alert's IP, but your report has no line starting "
                 "`History:`. Put the past conclusion on one line of its own: `History: <date>: <what was concluded "
@@ -214,7 +215,8 @@ def report_problems(messages: list) -> str | None:
 def build_agent(tools, system: str = SYSTEM):
     # caching: each loop step resends tools + system + the conversation so far; cache them instead of paying full price
     return create_agent(init_chat_model(MODEL, model_provider="anthropic"), tools, system_prompt=system,
-                        middleware=[AnthropicPromptCachingMiddleware(), GroundingCheck()])
+                        middleware=[AnthropicPromptCachingMiddleware(), GroundingCheck(),
+                                    ModelCallLimitMiddleware(run_limit=TRIAGE_MODEL_CALLS, exit_behavior="error")])
 
 
 if __name__ == "__main__":

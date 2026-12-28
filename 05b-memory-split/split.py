@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "05-multi-agent"
 from langchain.tools import ToolRuntime, tool  # noqa: E402
 from langgraph.store.base import BaseStore  # noqa: E402
 
-from agent import REJECTED_OUTCOME, SYSTEM  # noqa: E402
+from agent import REJECTED_OUTCOME, SYSTEM, norm  # noqa: E402
 from memory import (IPV4, TECHNIQUES_LINE, Context, Memory, alert_ips, namespace, past_incidents,  # noqa: E402
                     remember, scrub, tenant_of)
 
@@ -46,6 +46,14 @@ A decision covers only that IP, not its neighbours or its range. If today's log 
 example a successful login, or commands run), map that activity as usual and say the decision doesn't cover it.
 Only the newest decision for the IP counts: if the analyst approved a block after an earlier rejection, the activity is
 no longer authorized, so map it as usual and say which decision changed."""
+
+# the sweep's addition (Week 9, item 6): the same trust rule, so outcomes change what the gate proposes, not only reports
+SWEEP_DECISIONS = """Analyst decisions: for each external IP you report, call search_past_incidents with it. If its
+OUTCOMES list a rejected block as the newest decision, with a note, and today's activity from that IP is what the note
+describes, copy the note exactly into that incident's analyst_decision: the gate then holds the block back for the
+analyst instead of proposing it. Leave analyst_decision empty if the newest decision is an approval, if there is no
+note, if the note is about another IP, or if today's activity goes beyond what the note describes (for example a
+successful login). Severity still follows the runbook."""
 
 RULE_MAX = 300  # characters: a rule is one lesson, not a report
 RULES_SHOWN = 5  # rules per lookup, newest first
@@ -145,6 +153,28 @@ async def put_rule(store: BaseStore, tenant: str, text: str, sources: list[str],
 STORES = ("rules", "state", "outcomes", "log")
 
 
+async def decisions(store: BaseStore, tenant: str, ip: str) -> list:
+    """The analyst's decisions on blocking this IP, newest first. No answer is not a decision: never shown or learned."""
+    items = await store.asearch(outcomes_ns(tenant, ip), limit=1000) if IPV4.fullmatch(ip) else []
+    return sorted((o for o in items if o.value["decision"] != "unanswered"),
+                  key=lambda o: (o.value["decided_at"], o.value.get("recorded_at", "")), reverse=True)
+
+
+async def exemptions(store: BaseStore, tenant: str, incidents: list) -> dict[str, str]:
+    """{ip: note} for the sweep incidents whose analyst_decision quotes that IP's newest decision, a rejection with a
+    note. Checked against the store, not against what the sweep's lookup printed: the quote is model output."""
+    out = {}
+    for i in incidents:
+        quote = norm(getattr(i, "analyst_decision", "") or "")
+        if not quote:
+            continue
+        newest = (await decisions(store, tenant, i.ip))[:1]
+        if newest and newest[0].value["decision"] == "rejected" and newest[0].value["note"] \
+                and norm(newest[0].value["note"]) in quote:
+            out[i.ip] = newest[0].value["note"]
+    return out
+
+
 async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset[str] = frozenset()) -> str:
     """What a lookup returns: rules for this IP or for every IP, the IP's state, outcomes, then 05's log excerpts.
 
@@ -153,9 +183,7 @@ async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset
     rules.sort(key=lambda r: r.value["updated_at"], reverse=True)
     state = await store.aget(state_ns(tenant), ip_key(ip))
     log = await past_incidents(store, tenant, ip)
-    outs = sorted((o for o in (await store.asearch(outcomes_ns(tenant, ip), limit=1000) if IPV4.fullmatch(ip) else [])
-                   if o.value["decision"] != "unanswered"),  # no answer is not a decision: never shown, never learned
-                  key=lambda o: (o.value["decided_at"], o.value.get("recorded_at", "")), reverse=True)
+    outs = await decisions(store, tenant, ip)
     rules = [] if "rules" in without else rules
     state = None if "state" in without else state
     outs = [] if "outcomes" in without else outs
@@ -199,7 +227,10 @@ def split_memory(without: frozenset[str] = frozenset()) -> Memory:
             return "Incident memory is not configured for this run."
         return await memory_view(runtime.store, tenant_of(runtime), ip, without)
 
-    return Memory(search_memory, remember_split, record_outcomes, f"{SYSTEM}\n{DECISIONS}")
+    async def exempt(store: BaseStore, tenant: str, incidents: list) -> dict[str, str]:
+        return {} if "outcomes" in without else await exemptions(store, tenant, incidents)
+
+    return Memory(search_memory, remember_split, record_outcomes, f"{SYSTEM}\n{DECISIONS}", SWEEP_DECISIONS, exempt)
 
 
 SPLIT = split_memory()
@@ -291,6 +322,22 @@ if __name__ == "__main__":
         no_out = await memory_view(store, tenant, "192.0.2.88", frozenset({"outcomes"}))
         assert no_out == "No memory mentions 192.0.2.88.", no_out  # it had only outcomes
         assert await memory_view(store, tenant, "192.0.2.88", frozenset({"log", "state"})) == view
+        # exemptions (item 6): the sweep's quote counts only if it matches the IP's newest decision, a rejection
+        t3 = "t3"
+        rej = {"ip": "203.0.113.200", "host": "web01", "reason": "x", "decision": "rejected",
+               "note": "authorized scanner, our pentest vendor", "sources": []}
+        await record_outcomes(store, t3, [rej], "b1", "2026-12-01T12:00:00+00:00")
+        inc = lambda ip, q: Incident(ip=ip, host="web01", summary="5 failed logins", severity="HIGH", analyst_decision=q)
+        ok = inc("203.0.113.200", "Authorized scanner,  our pentest vendor")
+        assert await exemptions(store, t3, [ok]) == {"203.0.113.200": rej["note"]}
+        assert await exemptions(store, t3, [inc("203.0.113.200", "our pentest vendor")]) == {}  # partial quote
+        assert await exemptions(store, t3, [inc("203.0.113.201", rej["note"])]) == {}  # a neighbour's decision
+        assert await exemptions(store, t3, [inc("203.0.113.200", "")]) == {}
+        assert await split_memory(frozenset({"outcomes"})).exempt(store, t3, [ok]) == {}  # ablation: none
+        await record_outcomes(store, t3, [{**rej, "decision": "approved", "note": "contract ended"}], "b2",
+                              "2026-12-13T12:00:00+00:00")
+        assert await exemptions(store, t3, [ok]) == {}  # a later approval ends it
+        assert SPLIT.sweep == SWEEP_DECISIONS and SPLIT.exempt is not None
         assert SPLIT.system.startswith(SYSTEM) and "Analyst decision:" in SPLIT.system
         assert search_memory.name == "search_past_incidents"
         print("ok")

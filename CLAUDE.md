@@ -51,7 +51,8 @@ poisoned-store and poisoned-data setups, per-rule checks, a Sonnet judge that mu
 CI in `.github/workflows/evals.yml`); lessons from the user's AI Village memory study (credit AI Village, AI Digest; no
 village data in this repo). After Week 8: 05b, a rules / state / log memory split, compared with 05 on the same suite;
 step 1 (the three stores, `05b-memory-split/split.py`) built 2026-12-24. Week 9 (started 2026-12-24) continues it:
-step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at L3; 05 stays L2); step 2, the stream eval (`09-stream-eval/stream.py`); next, rules from outcomes.
+step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at L3; 05 stays L2); step 2, the stream eval (`09-stream-eval/stream.py`); item 6 (2026-12-28), 05b's sweep holds blocks back by analyst
+decision (verified in code), and model-call caps on the sweep and triage; next, L4 rules from outcomes.
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
