@@ -474,7 +474,9 @@ async def coverage(store: BaseStore, tenant: str, ips: list[str], now: str | Non
             cover[ip] = {"by": "fact", "id": fresh[0].key,
                          "text": f"Fact {fresh[0].value['scope']}: {fresh[0].value['text']}"}
             continue
-        if not notes:
+        # a covering fact due for reconfirmation holds nothing, and its notes don't stand in for it: proposed until
+        # the analyst answers (2026-12-29: otherwise an unconfirmed range is still held, through its per-IP notes)
+        if found or not notes:
             continue
         ended = await notes_ended(store, tenant, ip) if policy.l4 else ("", "")
         newest, _ = exemption(await decisions(store, tenant, ip), now, policy, ended)
@@ -879,6 +881,18 @@ if __name__ == "__main__":
                                         "note": "", "scope": "range"}], "b10", day(10))
         assert await contradiction(s9, t9, await store_get(s9, t9, k9))  # would move the cut-off past b8, b9
         assert (await coverage(s9, t9, ["203.0.113.200"], day(10), Policy(l4=True)))[0]["203.0.113.200"]["by"] == "note"
+        # a due fact's per-IP notes don't stand in for it: the IP is proposed until the analyst reconfirms
+        t10, s10 = "t10", InMemoryStore()
+        for ip, b, d in [("203.0.113.200", "b1", 1), ("203.0.113.200", "b2", 2), ("203.0.113.201", "b3", 3)]:
+            await record_outcomes(s10, t10, [{"ip": ip, "host": "h", "reason": "x", "decision": "rejected",
+                                              "note": scanner}], b, day(d))
+        k10 = await put_fact(s10, t10, "the vendor's scanner range", scope,
+                             [outcome_id("203.0.113.200", "b2"), outcome_id("203.0.113.201", "b3")], 30, day(3))
+        await apply_fact_decisions(s10, t10, [{"id": k10, "decision": "approved", "note": ""}], day(3))
+        held, due = await coverage(s10, t10, ["203.0.113.200"], day(3 + CONFIRM_DAYS + 1), Policy(l4=True))
+        assert held == {} and [x["id"] for x in due] == [k10], (held, due)
+        assert (await coverage(s10, t10, ["203.0.113.200"], day(3 + CONFIRM_DAYS + 1), Policy(l4=True),
+                               facts=False))[0]["203.0.113.200"]["by"] == "note"  # the notes alone would hold it
         # a candidate range with an approval in it after its first source is never offered for promotion
         w = await put_fact(store, t, "monitoring hosts", "198.51.100.0/24", [bad], 30, day(6))
         await gate("198.51.100.67", "b6", "rejected", "monitoring", 6)

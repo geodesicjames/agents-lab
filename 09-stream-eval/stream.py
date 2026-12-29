@@ -40,9 +40,13 @@ Run:        uv run python 09-stream-eval/stream.py [--versions none,05,05b,ceili
             one-store ablation: --versions 05b-no-log,05b-no-state,05b-no-outcomes --seeds 1,2,3,4,5
 Self-check: uv run python 09-stream-eval/stream.py --selfcheck
 """
+import os
 import sys
 from pathlib import Path
 
+# untraced by default (the LangSmith monthly limit; user-approved 2026-12-29): set before agent.py loads .env, which
+# doesn't override. LANGSMITH_TRACING=true on the command line traces again. stream2.py imports this module first.
+os.environ.setdefault("LANGSMITH_TRACING", "false")
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "05-multi-agent"), str(ROOT / "05b-memory-split")]
 

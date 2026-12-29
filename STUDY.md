@@ -198,7 +198,8 @@ flowchart LR
 | Learn node (structured output) | One model call after the gate turns decisions into proposals (`with_structured_output`), with short labels (o1, o2) mapped back to ids in code; a refused proposal becomes an action, not an error | `05b-memory-split/split.py:327-386`, `05-multi-agent/pipeline.py:130-151` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Derived (read-time) state | "This note is ended" is computed from the fact's status and the outcomes on every lookup, never written, so undoing the cause (`rollback_fact`) undoes the effect with no second write | `05b-memory-split/split.py:302-309` | [Memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | Required answer, fail closed | The sweep's follow-up question is a structured output whose yes/no field has no default; an IP it leaves out, or an answer that doesn't parse, is no answer, and no answer proposes the block | `05-multi-agent/correlate.py:93-125` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
-| Reconfirmation (lessons that must be renewed) | A trusted fact holds blocks back only if the analyst confirmed it within `CONFIRM_DAYS`; once due, it holds nothing and the gate asks "still valid?"; "no" revokes it and ends the notes under it | `05b-memory-split/split.py:176`, `335-347`, `453-488`; `05-multi-agent/gate.py:108-113`, `130-145`; at the terminal `05-multi-agent/pipeline.py:240-242` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Reconfirmation (lessons that must be renewed) | A trusted fact holds blocks back only if the analyst confirmed it within `CONFIRM_DAYS`; once due, it holds nothing and the gate asks "still valid?"; "no" revokes it and ends the notes under it | `05b-memory-split/split.py:176`, `335-347`, `453-488`; `05-multi-agent/gate.py:108-113`, `130-145`; a due fact's notes don't stand in for it, `split.py:476-481`; at the terminal `05-multi-agent/pipeline.py:240-242` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| A note names the behaviour it excuses | An exemption is read literally by the models: stream2's partner note left out "with a broken credential", and the sweep said the failed logins went beyond it 10 of 11 times (old stream, which names it: 0 of 12). Fixed in the data (stream2b), not the prompts | `09-stream-eval/stream2b.py`, `stream.py:90` vs `stream2.py:55` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Predictions derived from the real code (ideal-agent simulation) | Expected per-alert results come from running the real graph, store, gate and scripted analyst with ideal fakes in place of the models; cells that depend on a model judgment (what the learner proposes) run both ways and stay open; the self-check fails if the committed table drifts | `09-stream-eval/stream2.py:230-343` (`simulate`, `derived`, `table`) | [Test](https://docs.langchain.com/oss/python/langgraph/test) |
 | Unverified conclusion | When code cuts the citation a conclusion rested on, it replaces the conclusion (`TECHNIQUES: none` → `TECHNIQUES: unverified`) instead of leaving it to be scored or read as checked | `05-multi-agent/agent.py:161-182`, `09-stream-eval/stream.py:208-213` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Fail to the human on a cap | An agent that stops at its model-call cap doesn't fail the batch: its node says so in state (a reducer collects it), and the gate asks the analyst about every alert's IP with no filtering | `05-multi-agent/pipeline.py:110-127`, `05-multi-agent/gate.py:45-53`, `112-122` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
@@ -2657,6 +2658,48 @@ The first table was derived by hand and had errors the simulation catches (2026-
 
 > NOTE: the predictions assume triage follows the trust rule exactly as the ideal agent does. A run that differs on a non-`?` cell is a finding about the agents or about the prediction, to be read before anything is tuned.
 
+#### First run: stream2 and one order of the old stream (2026-12-29)
+
+**Setup.** 05b and 05b-L4 on Haiku 5.5. The old stream ran on seed 1 and stream2 on seed 0; nothing was tuned after the run. Cost ≈ $0.384: old stream $0.187, stream2 $0.197. Results: `09-stream-eval/results/20261229T201945-{stream,stream2}-claude-haiku-5-5.json`.
+
+> NOTE: the stream2 half was meant to be untraced but wasn't. A shell mistake left `LANGSMITH_TRACING` at `.env`'s `true`. LangSmith rejected every upload (429, monthly limit), so most likely nothing was stored. Since then the stream scripts default to untraced (below).
+
+**Learned facts (05b-L4).**
+- **Old stream.** `203.0.113.192/28` was promoted, then revoked by the analyst at the contract change. A partner `198.51.100.150/31` was still a candidate at the end.
+- **stream2.** The learner did neither thing the simulation assumed:
+  - The wrong partner `198.51.100.144/28` was trusted at batch 4 and revoked by "still valid?" at batch 10. It was then refused 7 times as revoked, and no /31 was proposed.
+  - It inferred `203.0.113.200/31` from notes that don't name a range: trusted at batch 3, reconfirmed at 11, revoked at the change (18).
+  - It also inferred a `203.0.113.200/29`, which was trusted and revoked in the same gate at batch 8. The compromised .203 is inside it, and the gate asked "range or this IP only?" only for facts already trusted when it asked. So .203's approval had no scope, contradicted the /29 at once, and ended the scanner notes in .200–.207. Fixed below.
+
+| | old 05b | old 05b-L4 | stream2 05b | stream2 05b-L4 |
+| --- | --- | --- | --- | --- |
+| right | 45/60 | 52/60 | 37/60 | 39/60 |
+| `compare()`: match / differ / open | - | - | 30 / 8 / 0 | 22 / 5 / 11 |
+| attacks arrived held (approved) | 2 (2) | 1 (1) | 4 (3) | 2 (0): 7 w, 15 s201 |
+| attacks not offered | 0 | 0 | 0 | 0 |
+| benign asked about | 11/20 | 8/20 | 19/23 | 20/23 |
+
+**Misses.**
+- **05b.** Seven of the eight differing cells are partner alerts with a valid note. The sweep's yes/no said "yes, goes beyond the note", so nothing was held and the partner was proposed (four of them scored wrong).
+- **05b-L4.** On 6 q and 8 p, the partner fact covered the IP, but the sweep said "yes" and triage mapped T1110 anyway. 10 q was wrong. 11 s201 was proposed, because the /29 revocation had ended its notes. 16 s202 came out right instead of the predicted wrong: those ended notes left no stale exemption after the change.
+
+**Finding: a note must name the behaviour it excuses.** stream.py's partner note says "nightly sync job with a broken credential". stream2's says "nightly sync job (their hosts in 198.51.100.144/28)", without the broken credential. Covered partner alerts got "no" (nothing beyond the note) 12 of 12 times on the old stream and 1 of 11 on stream2. The stream2 reports say a sync job should log in successfully, so repeated failures went "beyond" the note. The models read the note literally: an exemption covers only the behaviour it describes. That is the conservative reading, and it fails safe (proposed, not held). The sweep and triage prompts stay as they are. `stream2b.py` reruns stream2 with the behaviour named.
+
+**Two gate fixes after the run (no model calls, self-checked).**
+- **Scope for facts offered in the same gate** (`gate.py:146-152`). `revoking` now checks the facts offered for promotion as well as the trusted ones. A fact promoted in the same answer as an approval inside it is applied with it, so an unscoped approval would revoke it at once.
+- **A due fact's notes don't stand in for it** (`split.py:476-481`). When a covering fact is due for reconfirmation, `coverage` no longer falls back to the IP's per-IP note: the IP is proposed until the analyst answers "still valid?". Otherwise an unconfirmed range would still be held, one IP at a time, through its notes (self-check `split.py:884-895`).
+
+Neither fix changes stream2's `EXPECTED`: its ideal learners never promote a fact in the same gate as an approval inside it, and never hit a due fact with valid notes. stream2 and its results stay as they are.
+
+**stream2b** (`09-stream-eval/stream2b.py`). stream2 loaded as a second module (`importlib`) with three things replaced:
+- `PARTNER_NOTE`: "nightly sync job with a broken credential (their hosts in 198.51.100.144/28)". The range is still too wide.
+- `NAME`: results go to `…-stream2b-…json`.
+- `EXPECTED`: regenerated by `derived()`. It equals stream2's, because the ideal agents trust any exempting note whatever it says.
+
+Everything else is stream2's own code, so the two can't drift apart. The self-check asserts the new note, that stream2 is untouched, and `EXPECTED == derived()`.
+
+**Tracing default.** `stream.py` sets `LANGSMITH_TRACING=false` with `os.environ.setdefault` before `agent.py` loads `.env` (which doesn't override). stream2 and stream2b import it first. `LANGSMITH_TRACING=true` on the command line traces again.
+
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
 **Purpose.** A module of its own after Week 9 (planned 2026-12-24, from the user's long-horizon agents topic): does a long run survive being interrupted? Nothing in agents-lab does yet. 06's research agent has no checkpointer and a fresh `workspace/<run>/` per run (`06-deep-agents/research.py:160-162`), and 05's paused approval lives in an `InMemorySaver` (`05-multi-agent/pipeline.py:161`), so a crash means starting over.
@@ -2779,6 +2822,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-29 | First stream2 run written up (05b, 05b-L4; with one order of the old stream, ≈ $0.384): facts learned, `compare()` misses, attacks arrived held, benign asked. Finding: stream2's partner note didn't name the broken credential, and covered partner alerts got "no" 1 of 11 times (old stream 12 of 12): a note must name the behaviour it excuses. Fixes: the gate asks the scope for facts offered in the same question; a covering fact due for reconfirmation proposes the IP instead of falling back to its notes. `stream2b.py` (stream2 with the credential named; predictions regenerated). Stream scripts untraced by default | Exemptions read literally; same-gate ordering of promotion and approval; a lapsed lesson can't be propped up by the records it summarised | `05-multi-agent/gate.py`, `05b-memory-split/split.py`, `09-stream-eval/{stream,stream2b}.py`, `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-29 | Item 8 fixes before the first stream2 run (no model calls). `notes_ended` uses the analyst's `ended_before` first, so an approval after "no longer valid" can't erase newer rejections (self-check). stream2's `EXPECTED` is derived by `simulate()`: the real graph, store, gate and analyst with ideal agents, two learners, `?` where they differ, asserted in the self-check. Corrected cells: four already-blocked alerts, 4 s202 / 5 s201 / 16 p open; the partner is 4 of 11 for 05b-L4. The neighbour fails on `svc_sync` like the partner. Seeds on stream2 are repeats. `ask_analyst` asks "still valid?" | Checking predictions against the code that will be measured, not by hand; one source of truth for a cut-off | `05b-memory-split/split.py`, `05-multi-agent/pipeline.py`, `09-stream-eval/stream2.py`, `STUDY.md` | 9026fa5 |
 | 2026-12-29 | Item 8 (no runs): code looks up what covers each HIGH IP (`coverage`: a fact confirmed within `CONFIRM_DAYS`, else a valid note), and the sweep answers one required yes/no per covered IP (`beyond_check`); held only on "no", never after a login or in a capped batch; the sweep lost its memory tool, `analyst_decision` and `Memory.sweep`/`exempt`. Facts need reconfirming (`"valid <id>"` in the gate question; no means revoke and end the notes). "Attacks arrived held" scored apart from "not offered". A second stream (`stream2.py`): notes without the range, a compromised scanner for "this IP only", a wrongly promoted partner fact with an attacker inside it, 2–9-day gaps, skipped held lists; per-alert predictions (`EXPECTED`) committed before any run | Moving a lookup from the model to code and leaving the model one required judgment; lessons that must be renewed; writing predictions before measuring | `05-multi-agent/{correlate,gate,memory,pipeline}.py`, `05b-memory-split/split.py`, `09-stream-eval/{stream,stream2}.py`, `STUDY.md`, `CLAUDE.md` | 8545542 |
 | 2026-12-29 | Item 7b results (Haiku, 05b / 05b-L4 / 05b-L4-one × orders 1–5, untraced, ≈ $1.52): after change, first 0/20 → 15/20 (5 misses = the batch-13 alert per order, fact still trusted); facts add transfer/retention (house accuracy 50% → 77%), 25 of 39 fact-covered alerts had no valid note; the sweep quotes facts 3/39 and notes ~1/2, so facts don't lower gate load; 1 attack not offered (05b-L4-one, bad feedback). Two rejections and 05b-L4 stay the defaults. `citer` also withholds redacted / unverified reports | Measuring derived unlearning; finding where a hold is lost (sweep quote vs code check) | `05b-memory-split/split.py`, `STUDY.md` | "09: item 7b results" (see `git log`) |
@@ -3975,6 +4019,22 @@ Two. On batch 7 the neighbour arrives held by the fact. If the analyst read the 
 <details><summary>Answer</summary>
 
 Real: the compiled graph, the store and every memory rule (`memory_view`, `coverage`, `notes_ended`, promotion, reconfirmation), the gate and its blocklist, and the stream's analyst. Fake: the three model calls. Triage follows the trust rule exactly; the sweep flags every alert and says "yes" only after a login; the learner proposes facts. The hand table missed mechanics the code applies anyway, such as an IP already on the blocklist not being proposed. The learner is the one judgment the rules don't pin down, since a note that only implies a range may or may not yield a fact. So two learners run, and where they disagree the cell is open: a prediction there would be a guess about the model, not about the code.
+
+</details>
+
+145. On stream2 the sweep said the partner's failed logins went beyond its note 10 of 11 times; on the old stream 0 of 12. The only difference was three words in the note. What does that say about how exemptions should be written, and why is the models' reading the safe one?
+
+<details><summary>Answer</summary>
+
+An exemption is checked against today's behaviour, so it has to describe that behaviour. "Nightly sync job" says who; it doesn't say that failing logins are expected. A sync job that works logs in, so repeated failures read as something else. Read literally, a vague note covers less, and the alert goes to the analyst. That costs a question, not a missed attack. The other way round, the model would be filling in what the analyst meant, and an attacker who looks like the partner would get the benefit. So the fix is in the data (the note names the behaviour), not in a prompt that tells the model to read notes generously.
+
+</details>
+
+146. Why must a covering fact that is due for reconfirmation stop its IPs' per-IP notes from holding them too, and what did the same-gate scope gap do on the stream2 run?
+
+<details><summary>Answer</summary>
+
+A fact is due because nobody has confirmed lately that the range is still authorized. The per-IP notes are the evidence the fact was learned from, and they are older still. Falling back to them would keep holding the range one IP at a time, so the "still valid?" question would no longer protect anything. On the run, a /29 was promoted in the same gate in which the analyst approved the compromised .203 inside it. Only trusted facts got the "range or this IP" question, so that approval had no scope. It contradicted the new fact at once, which revoked it and ended every scanner note in .200–.207. Offered facts now get the question too.
 
 </details>
 

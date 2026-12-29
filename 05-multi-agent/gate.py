@@ -143,8 +143,10 @@ def approve(state: dict, runtime: Runtime[Context], facts: list[dict] = (), done
     if due:  # L4 (item 8): answer "valid <id>": approve if it still holds; until answered it holds nothing
         question["reconfirm"] = [{**f, "ask": f'answer "valid {f["id"]}": approve if it still holds, or reject: why'}
                                  for f in due]
-    ends = revoking(proposed + held, list(trusted))
-    if ends:  # L4: approving one of these revokes a trusted fact; the analyst says how much the approval ends
+    # facts offered in this same question too: one promoted here and an approval inside it are applied together, so
+    # an unscoped approval would revoke it at once (2026-12-29 stream2 run: a /29 promoted and revoked in batch 8)
+    ends = revoking(proposed + held, [*trusted, *facts])
+    if ends:  # L4: approving one of these revokes (or blocks) a fact; the analyst says how much the approval ends
         question["revokes"] = [{"ip": ip, "fact": fid, "ask": f'if you approve, answer "scope {ip}": "range" to end '
                                 f'{fid} for its whole range (default) or "ip" to end it for this IP only'}
                                for ip, fid in ends.items()]
@@ -364,6 +366,24 @@ if __name__ == "__main__":
             out = await graph.ainvoke(Command(resume={"203.0.113.201": "approve", "scope 203.0.113.201": "ip"}), cfg,
                                       context=ctx)
             assert [o.get("scope") for o in out["outcomes"]] == ["ip", None], out["outcomes"]  # 2nd: rejected
+        # a fact offered for promotion in the same question asks the scope too, with no trusted fact at all
+        offered = [{"id": "fact:203.0.113.200/29", "scope": "203.0.113.200/29", "text": "scanner", "sources": []}]
+        g = StateGraph(S, context_schema=Context)
+        g.add_node("approve", approver(record, [], Facts(lambda *a: _offer(offered), apply, None, lambda *a: _none())))
+        g.add_node("act", lambda s: {})
+        g.add_edge(START, "approve")
+        graph = g.compile(checkpointer=InMemorySaver(), store=InMemoryStore())
+        high = [Incident(ip="203.0.113.203", host="web01", summary="login then curl", severity="HIGH")]
+        cfg = {"configurable": {"thread_id": "c3"}}
+        ask = (await graph.ainvoke({"alerts": [], "incidents": high}, cfg, context=ctx))["__interrupt__"][0].value
+        assert ask["revokes"] == [{"ip": "203.0.113.203", "fact": "fact:203.0.113.200/29",
+                                   "ask": ask["revokes"][0]["ask"]}] and ask["facts"] == offered, ask
+        out = await graph.ainvoke(Command(resume={"203.0.113.203": "approve", "scope 203.0.113.203": "ip",
+                                                  "fact:203.0.113.200/29": "approve"}), cfg, context=ctx)
+        assert [o.get("scope") for o in out["outcomes"]] == ["ip"], out["outcomes"]
+
+    async def _offer(facts):
+        return facts
 
     async def _none():
         return []
