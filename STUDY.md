@@ -2740,6 +2740,8 @@ A `/31` with only one rejected address can never be promoted. `independent()` (`
 
 #### stream2b, five seeds, with fact notes (2026-12-29): Week 9's last paid run
 
+**Headline.** 05b-L4 scored 47/60 when the learner inferred the scanner /29 (3 seeds) and 40/60 when it chose per-pair /31s (2 seeds), against 42/60 for 05b on every seed.
+
 **Setup.** 05b and 05b-L4 on seeds 0–4, untraced, ≈ $0.919. Seeds on stream2b are repeats of one order with the alerts shuffled within each batch, so the spread is mostly the models' variance. Results: `09-stream-eval/results/20261229T205811-stream2b-claude-haiku-5-5.json`. Nothing was tuned after the run.
 
 | seed | 05b right | 05b-L4 right | L4 partner | L4 transfer | L4 scanner fact | L4 `compare()` match/differ/open | L4 arrived held (approved) | L4 benign asked |
@@ -2773,13 +2775,13 @@ Across all five, the summed table shows 0 attacks not offered of 185. 17 arrived
 - **Covered by a fact:** the sweep said "no" (nothing beyond) 2 of 10 times with the note beside the fact. Before the change it was 0 of 1 (stream2b seed 0) and 0 of 2 (stream2).
 - **Covered by a per-IP note:** 5 of 5 on the same runs.
 
-So showing the note helped little: the sweep reads a fact line far more strictly than the same words as an analyst's note. Too few cells to say why.
+So showing the note helped little. The cause is unknown. "The sweep reads a fact line more strictly than a note" doesn't fit 7 w: the same partner fact covered the attacker 198.51.100.146 and got "no" 5 of 5 times, against 2 of 10 for the real partner. One difference that hasn't been tested: 7 w is always asked about in the same yes/no question as a scanner IP covered by a trusted scanner fact (s200, on every seed). The answers may lean on what else is in the question.
 
 #### Week 9: open items (future work, not fixed)
 
 - **The simulation's learners.** `simulate()` has two learners, one using named ranges and one inferring the `/28`. The real learner also infers `/29`s and per-pair `/31`s. Cells that depend on them, such as 11 s201 and transfer, need a learner for each range it actually picks.
 - **Ranges that can never be promoted.** A `/31` with one rejected IP stays a candidate for good. `put_fact` could refuse or flag a range that can't reach two independent IPs, or the learner could be told why. Measure first.
-- **The learner's fact text.** It drops the excused behaviour. The note is now shown beside it, but the sweep still judged fact-covered partner alerts "beyond" 8 of 10 times, against 0 of 5 for the same words as a per-IP note. Whether to ask the learner for the behaviour (a prompt change) needs its own measured run.
+- **The learner's fact text.** It drops the excused behaviour. The note is now shown beside it, but the sweep still judged fact-covered partner alerts "beyond" 8 of 10 times, against 0 of 5 for the same words as a per-IP note. The same fact got "no" 5 of 5 for the attacker 7 w, and the cause is unknown. Untested idea: ask the yes/no about each covered IP separately, since 7 w always shared its question with a scanner covered by a trusted fact. Whether to ask the learner for the behaviour (a prompt change) needs its own measured run.
 - **The partner after the wrong fact's revocation.** Partner 4/11 on every run. A revocation ends the notes for the whole range, the partner's own two IPs included. The partner `/31` was never proposed after the `/28` was revoked, so no fact ever covered the partner again. A narrower fact needs fresh rejections and a learner that offers it.
 - **A fact's note in a decision line.** A report could quote the fact's note as an "Analyst decision". Grounding would cut that line, because no exempting outcome backs it, and the report would be marked unverified. That isn't seen yet; watch the lines `unsourced_decisions` cuts.
 - **Orders.** stream2's seeds are repeats; different batch orders on stream2 are untested. The old stream ran with the item 8 code on one order only (seed 1), not all five.
