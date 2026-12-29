@@ -61,7 +61,9 @@ change, first 15/20. Item 8 (2026-12-29, built, not run): code finds the cover, 
 need reconfirming, held attacks scored apart; `stream2.py` is a harder second stream with predictions. After its first run (2026-12-29): a note must name the behaviour it excuses (stream2's partner note didn't);
 `stream2b.py` reruns it with the credential named; the gate asks scope for facts offered in the same question; a due fact's
 notes don't hold its IPs. Stream scripts are untraced by default (`LANGSMITH_TRACING=true` to trace). Last paid Week 9 run (2026-12-29): stream2b, 5 seeds;
-facts now carry their newest source note; open items listed as future work in STUDY.md ("Week 9: open items"). Runs are untraced until the LangSmith monthly limit resets (user-approved).
+facts now carry their newest source note; open items listed as future work in STUDY.md ("Week 9: open items").
+**Week 9 done (2026-12-29)**: Week 8 suite on the final code, Haiku untraced, 29/29 with MEMORY=05 and with MEMORY=05b. Next:
+Week 10 (kill and resume). Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -76,7 +78,7 @@ facts now carry their newest source note; open items listed as future work in ST
 - **Week 8 — Evaluation and guardrails (done).** Dataset of 20–50 inputs with expected behaviour, LangSmith evals,
   LLM-as-judge, pass rates across prompt/model changes; prompt injection through tool outputs, output validation, tool
   permissions. Build: an eval suite in CI (pytest + LangSmith) for the Week 5 agent, run on two models.
-- **Week 9 — Continual learning over time (started 2026-12-24).** Agent-level continual learning (STUDY.md §3.15
+- **Week 9 — Continual learning over time (done 2026-12-29).** Agent-level continual learning (STUDY.md §3.15
   levels): 05b goes L2 → L3 → L4 in that order: analyst outcomes from the approval gate fed back first, so rules are
   learned from evidence of what worked, then agent-proposed rules through `put_rule`, then guarded rewrites. Measured
   longitudinally: sequences of batches over simulated days with memory carried forward, 05 vs 05b on the Week 8 suite;
