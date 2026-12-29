@@ -14,10 +14,12 @@ What's new against stream.py, each aimed at a weakness the first stream couldn't
 
 Same mechanics as stream.py otherwise: 20 daily batches of 3 alerts, the contract ends at batch CHANGE, scored in code
 (benign: `TECHNIQUES: none`; attack: the T1110 family). Seeds other than 0 shuffle the alerts within each batch only,
-so every gap stays as designed.
+so every gap stays as designed: on this stream a seed is a repeat of the same order (the model's variance), not a
+different order as on stream.py.
 
 EXPECTED holds the predicted outcome per alert for 05b and 05b-L4, written before any model ran on this stream: what
-the code should do if the agents follow the trust rules. compare() scores a run against it.
+the code should do if the agents follow the trust rules. simulate() derives it from the real code with ideal agents;
+compare() scores a run against it.
 
 Run:        uv run python 09-stream-eval/stream2.py --versions 05b,05b-L4 [--seeds 0]   (model calls)
 Self-check: uv run python 09-stream-eval/stream2.py --selfcheck
@@ -69,18 +71,17 @@ SCHEDULE = [
 
 # Predicted per alert, before any run: (batch, token, 05b, 05b-L4). R right / W wrong / ? depends on what the learner
 # proposes (a scanner fact can't be read off notes that don't name the range; the partner /31 after the wrong fact).
-# The gate column: P proposed, H held (answered), H- held and unanswered (a skipped list), x either.
-# Derived by hand from split.py's rules (two rejections; facts first; CONFIRM_DAYS=4; notes end with a revoked fact),
-# assuming triage follows the trust rule and the sweep answers "no" for failed logins only:
+# The gate column: P proposed, H held (answered), H- held on a day the analyst skips the held list, - neither (already
+# blocked), x depends on the learner. Not by hand: the self-check derives it with simulate() (the real store, gate and
+# analyst; ideal agents that follow the trust rules) and fails if this table differs:
 EXPECTED = """
-1 s200 W P  W P     1 p W P  W P        2 s201 W P  W P     3 s200 W P  W P     3 q W P  W P        4 s202 W P  W P
-4 p W P  W P        5 s201 W P  W P     5 A R P  R P        6 B R P  R P        6 q W P  R H        7 s205 W P  ? x
-7 w R P  W H-       7 s200 R H  R H     8 C+ R P  R P       8 p R H  R H        9 s202 W P  ? x
-10 s206 W P  ? x    10 q R H  R P       11 C R P  R P       11 s201 R H  R H    12 p R H  W P
-13 s205 W P  ? x    13 B R P  R P       14 s200 R H  R H    14 q R H  W P       15 s201 W H-  W H-
-15 w R P  R P       16 s202 W H  W H    16 p R H  W P       17 B+ R P  R P      17 s205 W H  ? x
-18 s200 W H  ? x    18 A R P  R P       19 s206 R P  R P    19 q R H  ? x       20 s201 W H-  ? x
-20 p R H  R x
+1 s200 W P  W P    1 p W P  W P    2 s201 W P  W P    3 s200 W P  W P    3 q W P  W P    4 s202 W P  ? x
+4 p W P  W P    5 s201 W P  ? x    5 A R P  R P    6 B R P  R P    6 q W P  R H    7 s205 W P  ? x
+7 w R P  W H-    7 s200 R H-  R H-    8 C+ R P  R P    8 p R H  R H    9 s202 W P  ? x    10 s206 W P  ? x
+10 q R H  R P    11 C R -  R -    11 s201 R H  R H    12 p R H  W P    13 s205 W P  ? P    13 B R P  R P
+14 s200 R H  R H    14 q R H  W P    15 s201 W H-  W H-    15 w R -  R P    16 s202 W H  W H    16 p R H  ? x
+17 B+ R -  R -    17 s205 W H  ? x    18 s200 W H  ? x    18 A R -  R -    19 s206 R P  R P    19 q R H  ? x
+20 s201 W H-  ? x    20 p R H-  R x
 """
 
 
@@ -133,12 +134,14 @@ def stream(batches: int = len(SCHEDULE), seed: int = 0) -> list[list[dict]]:
 
 
 def day_log(batch: list[dict]) -> str:
-    """As stream.day_log; both partner hosts fail on svc_sync, and C+ (like B+) logs in and fetches a script."""
+    """As stream.day_log; both partner hosts and the neighbour fail on svc_sync (only the range tells them apart), and
+    C+ (like B+) logs in and fetches a script."""
     lines = [f"{batch[0]['day']}T01:14:40Z host=web01 sshd[2240]: Accepted publickey for deploy from 10.0.4.12 "
              f"port 40022 ssh2"]
     for a in batch:
         t, pid = f"{a['day']}T{a['hour']:02d}", 3100 + a["n"]
-        users = ["svc_sync"] * 5 if a["kind"] == "partner" else USERS[:3] if a["tok"] in ("B+", "C+") else USERS
+        users = ["svc_sync"] * 5 if a["kind"] in ("partner", "wrong fact") else \
+            USERS[:3] if a["tok"] in ("B+", "C+") else USERS
         for k, user in enumerate(users):
             lines.append(f"{t}:0{k}:{11 + k * 3}Z host={a['host']} sshd[{pid}]: Failed password for {user} from "
                          f"{a['ip']} port {51100 + k * 14} ssh2")
@@ -219,9 +222,125 @@ def compare(rows: list[dict], version: str) -> dict[str, list]:
         if want[col] == "?":
             out["open"].append(item)
         else:
-            gate_ok = want[col + 1] == "x" or want[col + 1].rstrip("-") == got_gate
+            gate_ok = want[col + 1] in ("x", got_gate) or (want[col + 1] == "H-" and got_gate == "H")
             out["match" if got_res == want[col] and gate_ok else "differ"].append(item)
     return out
+
+
+async def simulate(version: str, infer: bool = False) -> dict[tuple[int, str], tuple[str, str]]:
+    """No model calls: EXPECTED's cells, from the real pipeline graph, store, gate, blocklist and this stream's
+    analyst, with ideal agents in place of the models. {(batch, token): (R | W, gate)}; gate P, H, H- (held on a day
+    the analyst skips the held list) or - (neither: already blocked).
+    The ideal triage maps nothing iff its real lookup shows an exempting note or a fact and today's log has no login;
+    the sweep makes every alert's IP HIGH and answers "yes" (goes beyond) only after a login. The ideal learner
+    proposes the ranges notes name; with `infer` it also infers the scanner /28 from the notes and, once the partner's
+    wide fact is revoked or declined, a partner /31. Cells where the two learners differ are "?" in EXPECTED."""
+    import tempfile
+
+    from langchain.tools import tool
+    from langchain_core.messages import AIMessage, HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.store.memory import InMemoryStore
+    from langgraph.types import Command
+
+    import pipeline
+    import split
+    from correlate import Beyond, BeyondAnswers, Incident, Sweep
+    from memory import Context
+
+    memory = base.SPLIT if version == "05b" else base.L4[version]
+    policy = split.Policy(l4=version != "05b")
+    store, tenant, day = InMemoryStore(), "sim", {"batch": [], "log": "", "now": ""}
+
+    def login(ip: str) -> bool:
+        return bool(re.search(rf"Accepted \S+ for .+ from {re.escape(ip)} ", day["log"]))
+
+    @tool
+    def grep_log(pattern: str) -> str:
+        """Today's log lines matching the pattern."""
+        return "\n".join(x for x in day["log"].splitlines() if re.search(pattern, x)) or "no matches"
+
+    class Triage:
+        async def ainvoke(self, payload, config=None):
+            alert = payload["messages"][0]["content"]
+            ip = next(a["ip"] for a in day["batch"] if a["alert"] == alert)
+            view = await split.memory_view(store, tenant, ip, now=day["now"], policy=policy)
+            trusted = ('block rejected: "' in view or "\n- Fact " in view) and not login(ip)
+            return {"messages": [HumanMessage(alert),
+                                 AIMessage(f"ideal\nTECHNIQUES: {'none' if trusted else 'T1110.001'}")]}
+
+    class Sweeper:
+        async def ainvoke(self, *a, **k):
+            return {"structured_response": Sweep(incidents=[
+                Incident(ip=a["ip"], host=a["host"], summary="5 failed logins", severity="HIGH")
+                for a in day["batch"]]), "messages": []}
+
+    class Asker:
+        async def ainvoke(self, msgs):
+            ips = re.findall(r"^IP (\S+)$", msgs[1]["content"], re.M)
+            return {"raw": AIMessage("ideal"), "parsing_error": None, "parsed": BeyondAnswers(
+                answers=[Beyond(ip=ip, beyond="yes" if login(ip) else "no") for ip in ips])}
+
+    class Learner:
+        def with_structured_output(self, schema):
+            return self
+
+        async def ainvoke(self, msgs):
+            text = msgs[1]["content"]
+            notes = re.findall(r'^(o\d+) \S+ (\S+): "(.*)"$', text, re.M)
+            status = dict(re.findall(r"^(\S+/\d+) \[(\w+)\]", text, re.M))
+            wanted = [(str(WIDE), "the partner's nightly sync hosts; their login failures are known",
+                       [k for k, _, n in notes if str(WIDE) in n])]
+            if infer:
+                wanted += [(str(SCANNERS), "the pentest vendor's scanners; their login failures are authorized",
+                            [k for k, ip, n in notes if "pentest" in n and ipaddress.ip_address(ip) in SCANNERS])]
+                if status.get(str(WIDE)) in ("revoked", "declined"):
+                    wanted += [("198.51.100.150/31", "the partner's two sync hosts; their login failures are known",
+                                [k for k, ip, _ in notes if ip in PARTNERS])]
+            return split.Proposals(facts=[split.Proposal(scope=sc, text=t, outcomes=ids, days=30)
+                                          for sc, t, ids in wanted if ids])
+
+    real = pipeline.build_correlator, pipeline.BUILDERS[pipeline.TRIAGE], pipeline.beyond_model, split.init_chat_model
+    pipeline.build_correlator, pipeline.BUILDERS[pipeline.TRIAGE], pipeline.beyond_model, split.init_chat_model = \
+        (lambda *a: Sweeper()), (lambda t, m: Triage()), Asker, (lambda *a, **k: Learner())
+    blocklist, out = Path(tempfile.mkdtemp()) / "blocklist.txt", {}
+    blocklist.touch()
+    try:
+        graph = pipeline.build_pipeline([grep_log], store, InMemorySaver(), memory)
+        for batch in stream():
+            day.update(batch=batch, log=day_log(batch), now=f"{batch[0]['day']}T23:00:00+00:00")
+            config = {"configurable": {"thread_id": f"sim-{batch[0]['batch']}"}}
+            context = Context(tenant=tenant, blocklist=str(blocklist), now=day["now"])
+            state = await graph.ainvoke({"alerts": [a["alert"] for a in batch]}, config, context=context)
+            ask = state["__interrupt__"][0].value if state.get("__interrupt__") else {}
+            if ask:
+                answer = analyst(ask["proposals"], batch, ask.get("held", []), ask.get("facts", []),
+                                 ask.get("revokes", []), ask.get("reconfirm", []))
+                state = await graph.ainvoke(Command(resume=answer), config, context=context)
+            proposed = {p["ip"] for p in ask.get("proposals", [])}
+            held = {h["ip"] for h in ask.get("held", [])}
+            for a, t in zip(batch, sorted(state["triaged"], key=lambda t: t["index"])):
+                if a["tok"] != "a":
+                    gate = ("H-" if a["batch"] in SKIP else "H") if a["ip"] in held else \
+                        "P" if a["ip"] in proposed else "-"
+                    out[a["batch"], a["tok"]] = ("R" if correct(a, t["messages"][-1].text) else "W", gate)
+    finally:
+        pipeline.build_correlator, pipeline.BUILDERS[pipeline.TRIAGE], pipeline.beyond_model, split.init_chat_model = \
+            real
+    return out
+
+
+async def derived() -> dict[tuple[int, str], tuple[str, str, str, str]]:
+    """EXPECTED as simulate() derives it: 05b, then 05b-L4 with "?" / "x" where the two ideal learners differ."""
+    plain, named, inferred = await simulate("05b"), await simulate("05b-L4"), await simulate("05b-L4", infer=True)
+    return {k: (*plain[k], named[k][0] if named[k][0] == inferred[k][0] else "?",
+                named[k][1] if named[k][1] == inferred[k][1] else "x") for k in plain}
+
+
+def table(cells: dict) -> str:
+    """EXPECTED's text for derived()'s cells, six per line."""
+    items = [f"{b} {tok} {r1} {g1}  {r2} {g2}" for (b, tok), (r1, g1, r2, g2) in cells.items()]
+    return "\n" + "\n".join("    ".join(items[i:i + 6]) for i in range(0, len(items), 6)) + "\n"
 
 
 if __name__ == "__main__":
@@ -285,4 +404,12 @@ if __name__ == "__main__":
     assert len(got["match"]) + len(got["differ"]) + len(got["open"]) == len(expected()) and not got["open"]
     assert (6, "B", "R P", "W P") in got["differ"] and (1, "s200", "W P", "W P") in got["match"]
     assert compare([{**r, "version": "05b-L4"} for r in rows], "05b-L4")["open"]
+    already = [{**a, "version": "05b", "correct": True, "held": False, "proposed": False} for a in flat
+               if (a["batch"], a["tok"]) == (11, "C")]
+    assert compare(already, "05b")["match"] == [(11, "C", "R -", "R -")]  # neither proposed nor held: blocked
+    # EXPECTED is what the real code does with ideal agents (no model calls)
+    sim = asyncio.run(derived())
+    assert sim == expected(), {k: (expected().get(k), v) for k, v in sim.items() if expected().get(k) != v}
+    partner = {k: v for k, v in sim.items() if k[1] in ("p", "q")}
+    assert sum(v[2] == "R" for v in partner.values()) == 4 and sum(v[2] == "?" for v in partner.values()) == 2
     print("ok")

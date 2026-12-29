@@ -294,7 +294,8 @@ async def notes_ended(store: BaseStore, tenant: str, ip: str) -> tuple[str, str]
     """(recorded_at, range): the IP's rejections recorded before this no longer exempt it, because a fact covering it
     was revoked; ("", "") if none was. Derived at read time from the fact's status and the outcomes, never written:
     rollback_fact (a mistaken revocation undone) brings the per-IP notes back with the fact."""
-    ended = [(await contradiction(store, tenant, f.value) or f.value.get("ended_before", ""), f.value["scope"])
+    # The analyst's "no longer valid" cut-off wins: a later approval in range must not move it and erase newer rejections.
+    ended = [(f.value.get("ended_before") or await contradiction(store, tenant, f.value) or "", f.value["scope"])
              for f in await all_facts(store, tenant)
              if f.value["status"] == "revoked" and in_range(ip, f.value["scope"])]
     return max(ended, default=("", ""))
@@ -861,6 +862,23 @@ if __name__ == "__main__":
         assert (await coverage(s8, t8, ["203.0.113.200"], day(9), l4_one))[0] == {}  # note ended too
         await rollback_fact(s8, t8, k8)
         assert await notes_ended(s8, t8, "203.0.113.200") == ("", "")
+        # the analyst's cut-off holds: two rejections after it, then an approval of a neighbour in the range (which
+        # would be a later contradiction), and the IP is still covered by its new notes
+        t9, s9 = "t9", InMemoryStore()
+        for ip, b, d in [("203.0.113.200", "b1", 1), ("203.0.113.201", "b2", 2)]:
+            await record_outcomes(s9, t9, [{"ip": ip, "host": "h", "reason": "x", "decision": "rejected",
+                                            "note": scanner}], b, day(d))
+        k9 = await put_fact(s9, t9, "the vendor's scanner range", scope,
+                            [outcome_id("203.0.113.200", "b1"), outcome_id("203.0.113.201", "b2")], 30, day(2))
+        await apply_fact_decisions(s9, t9, [{"id": k9, "decision": "approved", "note": ""}], day(2))
+        await apply_fact_decisions(s9, t9, [{"id": k9, "kind": "valid", "decision": "declined", "note": ""}], day(7))
+        for b, d in [("b8", 8), ("b9", 9)]:
+            await record_outcomes(s9, t9, [{"ip": "203.0.113.200", "host": "h", "reason": "x", "decision": "rejected",
+                                            "note": scanner}], b, day(d))
+        await record_outcomes(s9, t9, [{"ip": "203.0.113.202", "host": "h", "reason": "x", "decision": "approved",
+                                        "note": "", "scope": "range"}], "b10", day(10))
+        assert await contradiction(s9, t9, await store_get(s9, t9, k9))  # would move the cut-off past b8, b9
+        assert (await coverage(s9, t9, ["203.0.113.200"], day(10), Policy(l4=True)))[0]["203.0.113.200"]["by"] == "note"
         # a candidate range with an approval in it after its first source is never offered for promotion
         w = await put_fact(store, t, "monitoring hosts", "198.51.100.0/24", [bad], 30, day(6))
         await gate("198.51.100.67", "b6", "rejected", "monitoring", 6)

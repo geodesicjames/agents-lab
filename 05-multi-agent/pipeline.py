@@ -223,7 +223,8 @@ async def stream(graph, payload, config) -> dict | None:
 
 
 def ask_analyst(paused: dict, ask=input) -> dict | str:
-    """The gate's question at the terminal, one prompt per proposal, held IP, scope (item 7b) and fact."""
+    """The gate's question at the terminal, one prompt per proposal, held IP, scope (item 7b), fact, and fact due for
+    reconfirmation (item 8)."""
     answer = {p["ip"]: ask(f"  {p['ip']}  {p['reason']}\n  approve / reject? > ").strip() for p in paused["proposals"]}
     for h in paused.get("held", []):  # 05b: held back by an analyst decision; Enter keeps it held
         answer[h["ip"]] = ask(f"  held: {h['ip']}  {h['reason']}  (analyst decision: \"{h['decision']}\")\n"
@@ -235,6 +236,9 @@ def ask_analyst(paused: dict, ask=input) -> dict | str:
     for f in paused.get("facts", []):  # 05b L4: a fact learned from several decisions, offered for promotion
         answer[f["id"]] = ask(f"  promote fact {f['scope']}: {f['text']}\n"
                               f"  (from {len(f['sources'])} decisions)  approve / reject / Enter to ask later > ").strip()
+    for f in paused.get("reconfirm", []):  # 05b L4 (item 8): not confirmed for CONFIRM_DAYS, it holds nothing meanwhile
+        answer[f"valid {f['id']}"] = ask(f"  still valid? fact {f['scope']}: {f['text']} (last confirmed {f['confirmed']})\n"
+                                         f"  approve / reject (revokes it) / Enter to ask later > ").strip()
     # Command(resume={}) wouldn't resume (an empty dict reads as a map of interrupt ids): send a non-dict
     return {k: v for k, v in answer.items() if v} or "no answers"
 
@@ -354,6 +358,15 @@ async def selfcheck() -> None:
     assert got == {"203.0.113.201": "approve: contract ended", "198.51.100.9": "reject", "scope 203.0.113.201": "ip"}
     assert len(asked) == 3 and "whole range or this IP only" in asked[2]  # no scope question for the rejection
     assert ask_analyst({"proposals": []}, None) == "no answers"
+    # item 8: "still valid?" for a fact due for reconfirmation; keyed as gate.validity_decisions reads it
+    due = {"proposals": [], "reconfirm": [{"id": "fact:203.0.113.192/28", "scope": "203.0.113.192/28",
+                                           "text": "vendor scanner", "confirmed": "2026-12-03"}]}
+    asked.clear()
+    assert ask_analyst(due, lambda prompt: asked.append(prompt) or "approve") == {"valid fact:203.0.113.192/28": "approve"}
+    assert "still valid?" in asked[0] and "2026-12-03" in asked[0]
+    from gate import validity_decisions
+    assert validity_decisions(due["reconfirm"], ask_analyst(due, lambda _: "approve"))[0]["decision"] == "approved"
+    assert ask_analyst(due, lambda _: "") == "no answers"  # Enter: asked again next batch
     print("ok")
 
 
