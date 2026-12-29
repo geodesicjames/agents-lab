@@ -183,11 +183,10 @@ class Memory:
     # store, tenant, outcomes, batch, now, prompts (notes are scrubbed of them)
     record: Callable[[BaseStore, str, list[dict], str, str, list[str]], Awaitable[None]] | None = None
     system: str | None = None  # the triage prompt for this memory (None: agent.SYSTEM); 05b adds its trust rule
-    # the sweep's prompt addition (None: the sweep reads no memory, as in 05); with it the sweep gets `tool` too
-    sweep: str | None = None
-    # store, tenant, incidents, now -> {ip: note}: the incidents whose analyst_decision quotes that IP's newest
-    # rejection, or a trusted fact covering it (checked in code against the store); the gate holds those blocks back
-    exempt: Callable[[BaseStore, str, list, str], Awaitable[dict[str, str]]] | None = None
+    # store, tenant, ips, now -> ({ip: {"by": "note" | "fact", "id", "text"}}, stale facts to reconfirm): what in
+    # memory covers each of the sweep's HIGH IPs, looked up by code (Week 9 item 8; None: nothing is ever held, as in
+    # 05). The sweep then answers whether today's activity goes beyond it; only "no" holds the block back
+    cover: Callable[[BaseStore, str, list[str], str], Awaitable[tuple[dict[str, dict], list[dict]]]] | None = None
     facts: Facts | None = None  # L4: the gate asks to promote facts, and a learn node after it proposes them
 
 

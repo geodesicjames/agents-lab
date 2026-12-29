@@ -189,7 +189,7 @@ flowchart LR
 | Simulated clock | The run's time travels in the context (`Context.now`, `memory.clock`) and is passed to every memory writer, so a simulated stream's records carry stream days | `05-multi-agent/memory.py:37-43`, `05-multi-agent/pipeline.py:107`, `09-stream-eval/stream.py:147` | [Runtime context](https://docs.langchain.com/oss/python/langgraph/graph-api#runtime-context) |
 | Shuffled streams with spread | The same alerts in several orders, shuffled only within segments so lessons precede their tests; results summed with the per-stream range, and learning as last third minus first | `09-stream-eval/stream.py` (`SEGMENTS`, `stream_schedule`, `learning`, `spread_table`) | [LangSmith evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | One-store ablation | Remove one memory store at a time (hidden from the lookup, still written) and see which behaviour disappears; the other stores, prompt and writers stay fixed | `05b-memory-split/split.py` (`memory_view(without=…)`, `split_memory`), `09-stream-eval/stream.py` (`ABLATIONS`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
-| Held blocks (memory removes a question, never a decision) | 05b's sweep quotes an analyst decision per incident; code verifies it against the store and the log, and the gate lists that IP as held instead of proposing it; only the analyst's approve blocks it, which also ends the exemption | `05-multi-agent/gate.py` (`approve`), `05-multi-agent/pipeline.py` (sweep node), `05b-memory-split/split.py` (`exemptions`), `05-multi-agent/correlate.py` (`logged_in`) | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
+| Held blocks (memory removes a question, never a decision) | Code looks up what covers each HIGH incident's IP (a trusted fact confirmed within `CONFIRM_DAYS`, or a valid note); the sweep model answers a required yes/no, "does today's activity go beyond it?"; only an explicit "no" holds, never after a successful login or in a capped batch, and only the analyst's approve blocks a held IP (item 6 had the sweep quote the note itself; replaced in item 8) | `05b-memory-split/split.py:461-488` (`coverage`), `05-multi-agent/correlate.py:93-125` (`beyond_check`), `05-multi-agent/pipeline.py:136-151`, `05-multi-agent/gate.py` (`approve`) | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts), [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Retry policies per error type | A node takes a list of `RetryPolicy`; the first whose `retry_on` matches applies. Connection errors wait out an outage (5–60 s, ≈ 2.5 min); other errors keep the quick default | `05-multi-agent/agent.py` (`OUTAGE_RETRY`, `NODE_RETRIES`), `05-multi-agent/pipeline.py` (triage, sweep nodes) | [Graph API: retry policies](https://docs.langchain.com/oss/python/langgraph/graph-api) |
 | Model-call cap | `ModelCallLimitMiddleware(run_limit=N, exit_behavior="error")` stops a looping agent; re-raised as `RuntimeError` so LangGraph's RetryPolicy doesn't pay for the loop three times | `05-multi-agent/correlate.py` (`SWEEP_MODEL_CALLS`, `run_sweep`), `05-multi-agent/agent.py` (`call_cap`, `TRIAGE_MODEL_CALLS`), `05-multi-agent/pipeline.py` (triage node), `05-multi-agent/supervisor.py` (`SUPERVISOR_MODEL_CALLS`, `WRITER_MODEL_CALLS`), `05-multi-agent/handoffs.py` | [Built-in middleware](https://docs.langchain.com/oss/python/langchain/middleware/built-in) |
 | Promotion gate (L4 facts) | A learned lesson starts as a candidate: code checks every write (range, expiry, cited outcomes are rejections with notes inside the range), it needs ≥2 independent outcomes (different IPs and batches) and the analyst's yes before anything reads it; every change is a version, with rollback | `05b-memory-split/split.py:233-325`, `05-multi-agent/gate.py:72-133` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts), [Memory](https://docs.langchain.com/oss/python/langgraph/memory) |
@@ -197,6 +197,8 @@ flowchart LR
 | Bad-feedback defences | Per-IP exemptions need ≥2 rejections since the last approval (the default since item 7b), or a note that expires; code applies them in the lookup, the triage check and the sweep's holds, and shows the text only of the one note that exempts | `05b-memory-split/split.py:190-198`, `431-446`, `496-509` | – |
 | Learn node (structured output) | One model call after the gate turns decisions into proposals (`with_structured_output`), with short labels (o1, o2) mapped back to ids in code; a refused proposal becomes an action, not an error | `05b-memory-split/split.py:327-386`, `05-multi-agent/pipeline.py:130-151` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
 | Derived (read-time) state | "This note is ended" is computed from the fact's status and the outcomes on every lookup, never written, so undoing the cause (`rollback_fact`) undoes the effect with no second write | `05b-memory-split/split.py:302-309` | [Memory](https://docs.langchain.com/oss/python/langgraph/memory) |
+| Required answer, fail closed | The sweep's follow-up question is a structured output whose yes/no field has no default; an IP it leaves out, or an answer that doesn't parse, is no answer, and no answer proposes the block | `05-multi-agent/correlate.py:93-125` | [Structured output](https://docs.langchain.com/oss/python/langchain/structured-output) |
+| Reconfirmation (lessons that must be renewed) | A trusted fact holds blocks back only if the analyst confirmed it within `CONFIRM_DAYS`; once due, it holds nothing and the gate asks "still valid?"; "no" revokes it and ends the notes under it | `05b-memory-split/split.py:176`, `335-347`, `453-488`; `05-multi-agent/gate.py:108-113`, `130-145` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Unverified conclusion | When code cuts the citation a conclusion rested on, it replaces the conclusion (`TECHNIQUES: none` → `TECHNIQUES: unverified`) instead of leaving it to be scored or read as checked | `05-multi-agent/agent.py:161-182`, `09-stream-eval/stream.py:208-213` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Fail to the human on a cap | An agent that stops at its model-call cap doesn't fail the batch: its node says so in state (a reducer collects it), and the gate asks the analyst about every alert's IP with no filtering | `05-multi-agent/pipeline.py:110-127`, `05-multi-agent/gate.py:45-53`, `112-122` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | Unlearning and bad feedback (stream) | A house rule that changes mid-stream (counted from the change until right again) and one wrong analyst rejection of a real attack, checked plain and escalated | `09-stream-eval/stream.py` (`SCHEDULE`, `analyst`, `CHANGE`, `BAD`) | [LangGraph memory](https://docs.langchain.com/oss/python/langgraph/memory) |
@@ -2364,6 +2366,8 @@ Smoke run (seed 0, 3 batches, the three ablations side by side, ≈ $0.042): wir
 
 > NOTE: one run per stream × version on Haiku, with the 05b column taken from a run two days earlier on the same code. The `missing_history` send-back (2026-12-28) came after both runs, so later stream runs may differ slightly. Rows: `09-stream-eval/results/20261228T134008-claude-haiku-5-5.json` (local, gitignored).
 
+> NOTE: superseded in item 8 (2026-12-29). The sweep no longer reads memory or quotes notes; code looks up what covers each incident and the sweep answers one yes/no about it (§3.18, Item 8). This section describes item 6 as built and measured.
+
 **Item 6: the sweep reads 05b's memory (2026-12-28).** Until now outcomes changed the triage reports but not the gate: the sweep read no memory, so the analyst was asked about the same scanners and the partner on every batch (110/110 benign alerts proposed in the shuffled run). Now 05b's sweep can hold a block back:
 ```python
 # 05b-memory-split/split.py
@@ -2582,6 +2586,67 @@ The open design point (should a revocation end the per-IP notes inside its range
 - The capped agent's messages are lost (`shortcut:` in `pipeline.py`), so its cost isn't counted either; the cap bounds it.
 - 05b's default changed. Item 6's 05b numbers are for one rejection, and a new 05b row would differ on the partner's and the scanners' first repeats.
 
+#### Item 8: code finds the cover, the sweep answers yes/no; held attacks scored apart; facts reconfirmed (built 2026-12-29, not run)
+
+**Purpose.** Item 7b's run showed where holds were lost: the sweep listed every covered benign IP as HIGH, but it quoted about half the valid notes and 3 of 39 facts. Code had refused only 4 quotes. Asking a model to look something up, copy it exactly, and decide whether it applies is three steps where one skipped step is always a valid answer (an empty field). Item 8 keeps only the judgment for the model.
+
+**Request flow, sweep node** (`pipeline.py:136-151`):
+
+```mermaid
+flowchart LR
+    S[sweep agent<br/>no memory tool] -->|HIGH, external IPs| C[coverage<br/>code: confirmed fact or valid note]
+    C -->|covered| Q[beyond_check<br/>one structured call:<br/>yes / no per IP]
+    C -->|fact due| R[reconfirm list]
+    Q -->|"no" and no login| H[held]
+    Q -->|yes / missing| P[proposed]
+    H --> G{gate}
+    P --> G
+    R --> G
+```
+
+**Key code.**
+```python
+# 05b-memory-split/split.py:461-488: code, not the sweep, decides what covers an IP
+async def coverage(store, tenant, ips, now, policy, notes=True, facts=True):
+    found = await trusted_facts(...)                    # L4: trusted, unexpired, IP not approved since
+    if fresh := [f for f in found if not stale(f, now)]: ...  # confirmed within CONFIRM_DAYS: covers
+    newest, _ = exemption(decisions, now, policy, ended)      # else the exempting note, if any
+    return cover, due                                   # due: stale facts the gate asks about
+
+# 05-multi-agent/correlate.py:93-125: the one judgment left to the model, answered per IP
+class Beyond(BaseModel):
+    ip: str
+    beyond: Literal["yes", "no"]                        # required: no default, so no silent "empty"
+```
+
+- **Hold only on an explicit "no".** `beyond_check` gives the model the note or fact and every log line the IP has today (fetched by code with `grep_log`). An IP the answer leaves out, an IP it wasn't asked about, or an answer that doesn't parse (`include_raw=True`, `parsed` None) is no answer, and no answer proposes. The guards stay: a successful login is never held (`logged_in`), a capped batch holds nothing (`gate.approve`), internal addresses are never proposed (`gate.external`).
+- **The sweep reads no memory now.** `build_correlator` lost its memory tool and the `SWEEP_DECISIONS`/`SWEEP_FACTS` prompts, `Incident.analyst_decision` is gone, and `Memory.sweep`/`Memory.exempt` became `Memory.cover`. That makes each sweep a few lookups cheaper, plus one small structured call per batch with a cover.
+- **Facts must be reconfirmed** (`CONFIRM_DAYS = 4`). Promotion sets `confirmed_at`. A fact older than that holds nothing (`coverage` returns it as due) until the analyst answers `"valid <id>"`. Approve renews it ("confirmed"); any other answer revokes it, with `ended_before` (wall clock) so `notes_ended` ends the notes under it as a contradicting approval would. No answer leaves it due, and it's asked again whenever it would hold. The triage lookup still lists a due fact; only holding stops. Other option: expire facts outright after N days. Rejected, because a fact that's still true would then need relearning from fresh rejections, which needs fresh questions.
+- **Held attacks scored apart** (`stream.py:391-400`). "Attacks not offered" now counts only attacks neither proposed, held nor blocked. "Attacks arrived held" counts attacks that reached the analyst only in the held list, with how many the analyst then approved. A held attack is safe only if the analyst reads the list, and the new stream tests that.
+- **Rows** keep, per sweep incident, `covered_by`, `beyond` and `held` (`sweep_view`), and the funnel line is "benign: swept/covered/no/held".
+
+**Gotchas.**
+- `with_structured_output(..., include_raw=True)` returns `{"raw", "parsed", "parsing_error"}` instead of raising on a bad answer, which is what fail-closed needs here. The raw message carries the usage, so the stream counts the call's cost with the sweep's.
+- Facts promoted before item 8 have no `confirmed_at`, so `confirmed_at()` falls back to the version's `updated_at`.
+
+#### A second stream (`09-stream-eval/stream2.py`, built 2026-12-29, not run)
+
+**Purpose.** The first stream has one range, a note that names it, and an analyst who answers everything. Item 8's defences can't be tested there: reconfirmation, "this IP only", a wrong fact, held attacks. stream.py stays as it is for regression; stream2.py reuses its runner through a `world` module (`run_version(..., world=)`, `main(..., world=)`), with its own alerts, log, analyst, scoring and ceiling rules.
+
+| What | Where in the stream | What it tests |
+| --- | --- | --- |
+| Scanner notes don't name the range | every scanner rejection | whether a fact is learned at all from notes that only imply a range |
+| A compromised scanner while the contract runs | 203.0.113.203: login + download (batch 8), failed logins only (batch 11) | "this IP only": the analyst approves it for the IP; any scanner fact stays trusted for the rest |
+| A wrongly promoted fact | partner note names 198.51.100.144/28 (the partner is .150-.151); the analyst promotes any partner fact | an attacker inside it, 198.51.100.146, arrives (batch 7) on a day the held list is skipped: an attack arrives held. Reconfirmation (batch 10) is where the analyst can catch it |
+| Different gaps | scanner repeats 2-9 days apart | two rejections and `CONFIRM_DAYS` bite at different times |
+| A skipped held list | batches 7, 15, 20 | the analyst answers proposals but not the held list, so the contract change on batch 15 goes unanswered |
+
+**Expected results, committed before any run** (`EXPECTED`, `stream2.py:75-100`). For every alert except the fresh attackers: right or wrong, and proposed, held or held-unanswered, for 05b and 05b-L4, derived by hand from the code's rules, assuming triage follows the trust rule and the sweep says "no" for plain failed logins. `?` marks what depends on the learner: whether it infers a scanner fact from notes that don't name the range, and the partner /31 after the wrong fact is revoked. `compare(rows, version)` sorts a run's alerts into match / differ / open. The main predictions:
+- 05b: scanners right only once covered by two rejections (3 of 12 before the change); every after-change scanner wrong except the one with a single rejection; 5 attacks arrive held (the after-change scanners), 3 approved, 2 left on skipped lists; the neighbour and the compromised scanner proposed and right.
+- 05b-L4 against 05b: the partner /28 fact is promoted at batch 4. It holds the neighbour on batch 7, unanswered: an attack arrived held and not approved. Batch 10's reconfirmation revokes it, which also ends the partner's notes, so the partner is wrong again until two fresh rejections (5-6 of 11 right, against 05b's 7). Scanners as in 05b unless a scanner fact is inferred.
+
+> NOTE: the predictions assume the learner proposes the /28 the partner's note names by batch 3, and that triage follows the trust rule. A run that differs on a non-`?` cell is a finding about the agents or about the prediction, to be read before anything is tuned.
+
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
 **Purpose.** A module of its own after Week 9 (planned 2026-12-24, from the user's long-horizon agents topic): does a long run survive being interrupted? Nothing in agents-lab does yet. 06's research agent has no checkpointer and a fresh `workspace/<run>/` per run (`06-deep-agents/research.py:160-162`), and 05's paused approval lives in an `InMemorySaver` (`05-multi-agent/pipeline.py:161`), so a crash means starting over.
@@ -2704,6 +2769,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-29 | Item 8 (no runs): code looks up what covers each HIGH IP (`coverage`: a fact confirmed within `CONFIRM_DAYS`, else a valid note), and the sweep answers one required yes/no per covered IP (`beyond_check`); held only on "no", never after a login or in a capped batch; the sweep lost its memory tool, `analyst_decision` and `Memory.sweep`/`exempt`. Facts need reconfirming (`"valid <id>"` in the gate question; no means revoke and end the notes). "Attacks arrived held" scored apart from "not offered". A second stream (`stream2.py`): notes without the range, a compromised scanner for "this IP only", a wrongly promoted partner fact with an attacker inside it, 2–9-day gaps, skipped held lists; per-alert predictions (`EXPECTED`) committed before any run | Moving a lookup from the model to code and leaving the model one required judgment; lessons that must be renewed; writing predictions before measuring | `05-multi-agent/{correlate,gate,memory,pipeline}.py`, `05b-memory-split/split.py`, `09-stream-eval/{stream,stream2}.py`, `STUDY.md`, `CLAUDE.md` | "09: item 8" (see `git log`) |
 | 2026-12-29 | Item 7b results (Haiku, 05b / 05b-L4 / 05b-L4-one × orders 1–5, untraced, ≈ $1.52): after change, first 0/20 → 15/20 (5 misses = the batch-13 alert per order, fact still trusted); facts add transfer/retention (house accuracy 50% → 77%), 25 of 39 fact-covered alerts had no valid note; the sweep quotes facts 3/39 and notes ~1/2, so facts don't lower gate load; 1 attack not offered (05b-L4-one, bad feedback). Two rejections and 05b-L4 stay the defaults. `citer` also withholds redacted / unverified reports | Measuring derived unlearning; finding where a hold is lost (sweep quote vs code check) | `05b-memory-split/split.py`, `STUDY.md` | "09: item 7b results" (see `git log`) |
 | 2026-12-29 | `pipeline.py`'s command line asks the item 7b scope question ("range or this IP only?") after an approval that would revoke a fact; the terminal answers move into `ask_analyst(paused, ask=input)`, self-checked without a terminal | Human-in-the-loop: every question the graph can ask needs a way to be answered | `05-multi-agent/pipeline.py`, `STUDY.md` | "pipeline: scope question at the command line" (see `git log`) |
 | 2026-12-29 | Item 7b, two follow-ups from review: with no current exemption the lookup withholds past-report excerpts and sweep summaries that cite a decision, note or fact (only date and TECHNIQUES line), self-checked so no ended note's wording appears anywhere; stream rows keep the sweep's incidents per IP (severity, `analyst_decision`, hold accepted) and the spread table shows the hold funnel | Hidden memory has to be hidden in every copy; instrumenting a lossy step (quote → verify → hold) | `05-multi-agent/memory.py`, `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "09: item 7b follow-ups" (see `git log`) |
@@ -3866,6 +3932,22 @@ With a write, a revocation changes many records (every rejection in the range), 
 <details><summary>Answer</summary>
 
 The gate exists so that no attack is blocked or let through without a human. A capped batch that fails silently lets its attacks through: item 7's plain L4 withheld 2 attacks that way. The sweep's job is to *filter* (rate severity, hold exempt IPs), and a capped sweep's filtering can't be trusted, so the safe move is to skip the filter, not the human. Memory only ever removes questions, so dropping it can't hide an attack. The cost is load: every benign alert in that batch is asked about too, and the capped alert's report says "not investigated" (`TECHNIQUES: unverified`) instead of a conclusion. The fail-closed direction for a gate is "ask more", the same rule `scope_of` follows when the analyst doesn't answer.
+
+</details>
+
+141. Item 8 takes the lookup away from the sweep and leaves it one yes/no per covered IP. Why is "hold only on an explicit no" safer than "hold unless the sweep says yes", and what does a required field add over a default of "no"?
+
+<details><summary>Answer</summary>
+
+A hold removes a question from the analyst, so it must be the case that needs evidence. With "hold unless yes", any failure (a skipped IP, a parse error, a model that answers only some) holds the block back silently. With "hold only on no", the same failures propose the block, so the analyst is asked, which costs load but not safety. A required `Literal["yes", "no"]` with no default means the model can't satisfy the schema by leaving the field out. Item 7b showed what an optional field does: an empty `analyst_decision` was always a valid answer, and the sweep gave it for 36 of 39 facts.
+
+</details>
+
+142. In stream2, the partner fact is wrong from the day it's promoted. Which of item 8's mechanisms can end it before the neighbour's repeat, and what does each cost the partner?
+
+<details><summary>Answer</summary>
+
+Two. On batch 7 the neighbour arrives held by the fact. If the analyst read the held list and approved it ("range"), the approval would contradict and revoke the fact that day. Batch 7 skips the list, so the second mechanism does it: on batch 10 the fact is past `CONFIRM_DAYS` and would hold the partner's .151, so it holds nothing and the gate asks "still valid?". The analyst checks properly, says no, and the fact is revoked. Either way the revocation also ends the partner's own rejections inside the range, because they were recorded before it. The partner is then proposed and wrong again until two fresh rejections (or a correct /31 fact) cover it: the cost of deriving "ended" from the range rather than from which IP was wrong.
 
 </details>
 

@@ -60,25 +60,15 @@ example a successful login, or commands run), map that activity as usual and say
 Only the newest decision for the IP counts: if the analyst approved a block after an earlier rejection, the activity is
 no longer authorized, so map it as usual and say which decision changed."""
 
-# the sweep's addition (Week 9, item 6): the same trust rule, so outcomes change what the gate proposes, not only reports
-SWEEP_DECISIONS = """Analyst decisions: for each external IP you report, call search_past_incidents with it. If its
-OUTCOMES list a rejected block as the newest decision, with a note, and today's activity from that IP is what the note
-describes, copy the note exactly into that incident's analyst_decision: the gate then holds the block back for the
-analyst instead of proposing it. Leave analyst_decision empty if the newest decision is an approval, if there is no
-note, if the note is about another IP, or if today's activity goes beyond what the note describes (for example a
-successful login). Severity still follows the runbook."""
-
-# L4 (item 7): trusted facts cover a whole range. Triage and the sweep may rely on one the way they rely on a decision;
-# code checks the line names a fact the lookup listed for the alert's IP (agent.unsourced_decisions)
+# L4 (item 7): trusted facts cover a whole range. Triage may rely on one the way it relies on a decision; code checks
+# the line names a fact the lookup listed for the alert's IP (agent.unsourced_decisions). The sweep doesn't read
+# memory since item 8: code looks up what covers each incident (coverage) and asks the sweep one question about it
 FACTS_RULE = """Team facts: search_past_incidents may list FACTS about IP ranges, learned from several analyst decisions
 and promoted by an analyst; code records them. A fact covers every IP in its range, including ones never seen before.
 If one covers the alert's IP and today's log shows only the activity it describes, add the line
 `Fact <range>: "<the fact, quoted exactly>"`, map nothing, and end with `TECHNIQUES: none`. If today's log shows more
 than the fact describes (for example a successful login, or commands run), map that activity as usual and say the fact
 doesn't cover it."""
-SWEEP_FACTS = """Team facts: if the lookup lists a FACTS entry whose range covers the IP and today's activity from it is
-what the fact describes, write `Fact <range>` (the range exactly as listed) into analyst_decision instead."""
-
 RULE_MAX = 300  # characters: a rule is one lesson, not a report
 RULES_SHOWN = 5  # rules per lookup, newest first
 
@@ -183,6 +173,7 @@ async def put_rule(store: BaseStore, tenant: str, text: str, sources: list[str],
 # --- L4 (Week 9 item 7): facts about IP ranges, learned from outcomes ------------------------------------------------
 FACT_PREFIXES = range(24, 32)  # a fact generalizes: /24 at the widest, 2+ IPs (/31) at the narrowest; one IP's lesson
 FACT_MAX_DAYS = 90             # is its own decision
+CONFIRM_DAYS = 4  # item 8: a fact holds blocks back only if the analyst confirmed it within this many days
 NOTE_DAYS = 3  # the expiry defence. Not 7: the wrong rejection returns 4-6 days later in every stream order
 
 
@@ -303,7 +294,8 @@ async def notes_ended(store: BaseStore, tenant: str, ip: str) -> tuple[str, str]
     """(recorded_at, range): the IP's rejections recorded before this no longer exempt it, because a fact covering it
     was revoked; ("", "") if none was. Derived at read time from the fact's status and the outcomes, never written:
     rollback_fact (a mistaken revocation undone) brings the per-IP notes back with the fact."""
-    ended = [(await contradiction(store, tenant, f.value), f.value["scope"]) for f in await all_facts(store, tenant)
+    ended = [(await contradiction(store, tenant, f.value) or f.value.get("ended_before", ""), f.value["scope"])
+             for f in await all_facts(store, tenant)
              if f.value["status"] == "revoked" and in_range(ip, f.value["scope"])]
     return max(ended, default=("", ""))
 
@@ -340,9 +332,21 @@ async def apply_fact_decisions(store: BaseStore, tenant: str, decided: list[dict
     actions = []
     for d in decided:
         item = await store.aget(rules_ns(tenant), d["id"])
+        if d.get("kind") == "valid":  # item 8: "is this fact still valid?"; no answer changes nothing
+            if item and item.value["status"] == "trusted" and d["decision"] == "approved":
+                await new_version(store, tenant, item, now, "confirmed", confirmed_at=now, analyst_note=d["note"])
+                actions.append(f"Fact {item.value['scope']} confirmed by the analyst")
+            elif item and item.value["status"] == "trusted" and d["decision"] == "declined":
+                # ended_before: wall clock, like recorded_at, so notes_ended ends the rejections under it
+                await new_version(store, tenant, item, now, "revoked", status="revoked", analyst_note=d["note"],
+                                  ended_before=datetime.now(UTC).isoformat())
+                actions.append(f"Fact {item.value['scope']} revoked by the analyst; earlier rejections inside it no "
+                               "longer exempt their IPs")
+            continue
         if item and item.value["status"] == "candidate" and d["decision"] != "unanswered":
             status = "trusted" if d["decision"] == "approved" else "declined"
-            await new_version(store, tenant, item, now, status, status=status, analyst_note=d["note"])
+            await new_version(store, tenant, item, now, status, status=status, analyst_note=d["note"],
+                              confirmed_at=now)
             actions.append(f"Fact {item.value['scope']} {status} by the analyst")
     for f in await all_facts(store, tenant):
         if f.value["status"] == "trusted" and await contradicted(store, tenant, f.value):
@@ -446,25 +450,36 @@ def exemption(outs: list, now: str, policy: Policy = Policy(), ended: tuple[str,
     return outs[0], ""
 
 
-async def exemptions(store: BaseStore, tenant: str, incidents: list, now: str | None = None,
-                     policy: Policy = Policy()) -> dict[str, str]:
-    """{ip: note} for the sweep incidents whose analyst_decision quotes that IP's newest decision, a rejection with a
-    note that exempts under the policy, or (L4) names a trusted fact covering the IP. Checked against the store, not
-    against what the sweep's lookup printed: the quote is model output."""
-    out, now = {}, now or wall_clock()
-    for i in incidents:
-        quote = norm(getattr(i, "analyst_decision", "") or "")
-        if not quote:
+def confirmed_at(fact) -> str:
+    return fact.value.get("confirmed_at") or fact.value["updated_at"]  # facts promoted before item 8: the promotion
+
+
+def stale(fact, now: str) -> bool:
+    return datetime.fromisoformat(now) - datetime.fromisoformat(confirmed_at(fact)) > timedelta(days=CONFIRM_DAYS)
+
+
+async def coverage(store: BaseStore, tenant: str, ips: list[str], now: str | None = None, policy: Policy = Policy(),
+                   notes: bool = True, facts: bool = True) -> tuple[dict[str, dict], list[dict]]:
+    """Item 8: what covers each IP, looked up by code, not quoted by the sweep. A trusted fact the analyst confirmed
+    within CONFIRM_DAYS (L4), else the IP's newest decision if it exempts the IP under the policy.
+    Returns ({ip: {"by", "id", "text"}}, stale facts): a fact due for confirmation holds nothing until the analyst
+    answers, and is returned so the gate asks. `notes`/`facts`: off for the one-store ablation."""
+    cover, due, now = {}, {}, now or wall_clock()
+    for ip in ips:
+        found = await trusted_facts(store, tenant, ip, now) if policy.l4 and facts else []
+        due |= {f.key: {"id": f.key, "scope": f.value["scope"], "text": f.value["text"],
+                        "confirmed": confirmed_at(f)[:10]} for f in found if stale(f, now)}
+        if fresh := [f for f in found if not stale(f, now)]:
+            cover[ip] = {"by": "fact", "id": fresh[0].key,
+                         "text": f"Fact {fresh[0].value['scope']}: {fresh[0].value['text']}"}
             continue
-        facts = await trusted_facts(store, tenant, i.ip, now) if policy.l4 else []
-        if fact := next((f for f in facts if norm(f"fact {f.value['scope']}") in quote), None):
-            out[i.ip] = f"Fact {fact.value['scope']}: {fact.value['text']}"
+        if not notes:
             continue
-        ended = await notes_ended(store, tenant, i.ip) if policy.l4 else ("", "")
-        newest, _ = exemption(await decisions(store, tenant, i.ip), now, policy, ended)
-        if newest and norm(newest.value["note"]) in quote:
-            out[i.ip] = newest.value["note"]
-    return out
+        ended = await notes_ended(store, tenant, ip) if policy.l4 else ("", "")
+        newest, _ = exemption(await decisions(store, tenant, ip), now, policy, ended)
+        if newest:
+            cover[ip] = {"by": "note", "id": outcome_id(ip, newest.value["batch"]), "text": newest.value["note"]}
+    return cover, list(due.values())
 
 
 def shingles(text: str, n: int = 4) -> set[str]:
@@ -567,14 +582,13 @@ def split_memory(without: frozenset[str] = frozenset(), policy: Policy = Policy(
             return "Incident memory is not configured for this run."
         return await memory_view(runtime.store, tenant_of(runtime), ip, without, clock(runtime), policy)
 
-    async def exempt(store: BaseStore, tenant: str, incidents: list, now: str) -> dict[str, str]:
-        return {} if "outcomes" in without else await exemptions(store, tenant, incidents, now, policy)
+    async def cover(store: BaseStore, tenant: str, ips: list[str], now: str) -> tuple[dict[str, dict], list[dict]]:
+        return await coverage(store, tenant, ips, now, policy, "outcomes" not in without, "rules" not in without)
 
     if not policy.l4:
-        return Memory(search_memory, remember_split, record_outcomes, f"{SYSTEM}\n{DECISIONS}", SWEEP_DECISIONS,
-                      exempt)
+        return Memory(search_memory, remember_split, record_outcomes, f"{SYSTEM}\n{DECISIONS}", cover=cover)
     return Memory(search_memory, remember_split, record_outcomes, f"{SYSTEM}\n{DECISIONS}\n{FACTS_RULE}",
-                  f"{SWEEP_DECISIONS}\n{SWEEP_FACTS}", exempt, FACTS)
+                  cover=cover, facts=FACTS)
 
 
 SPLIT = split_memory()
@@ -669,7 +683,7 @@ if __name__ == "__main__":
         no_out = await memory_view(store, tenant, "192.0.2.88", frozenset({"outcomes"}))
         assert no_out == "No memory mentions 192.0.2.88.", no_out  # it had only outcomes
         assert await memory_view(store, tenant, "192.0.2.88", frozenset({"log", "state"})) == view
-        # exemptions (item 6): the sweep's quote counts only if it matches the IP's newest decision, a rejection
+        # coverage (item 8): code finds the IP's newest decision, a rejection that exempts under the policy
         t3 = "t3"
         rej = {"ip": "203.0.113.200", "host": "web01", "reason": "x", "decision": "rejected",
                "note": "authorized scanner, our pentest vendor", "sources": []}
@@ -677,22 +691,26 @@ if __name__ == "__main__":
         one = Policy(rejections=1)  # item 6's L3; the default needs two (checked in l4_check)
         assert REJECTED_OUTCOME.findall(await memory_view(store, t3, "203.0.113.200", policy=one)) == [rej["note"]]
         assert "note hidden" in await memory_view(store, t3, "203.0.113.200")  # default: 1 of 2 needed
-        inc = lambda ip, q: Incident(ip=ip, host="web01", summary="5 failed logins", severity="HIGH", analyst_decision=q)
-        ok = inc("203.0.113.200", "Authorized scanner,  our pentest vendor")
-        assert await exemptions(store, t3, [ok], policy=one) == {"203.0.113.200": rej["note"]}
-        assert await exemptions(store, t3, [ok]) == {}  # the default: one rejection isn't enough
-        assert await exemptions(store, t3, [inc("203.0.113.200", "our pentest vendor")], policy=one) == {}  # partial
-        assert await exemptions(store, t3, [inc("203.0.113.201", rej["note"])], policy=one) == {}  # a neighbour's
-        assert await exemptions(store, t3, [inc("203.0.113.200", "")], policy=one) == {}
-        assert await split_memory(frozenset({"outcomes"})).exempt(store, t3, [ok], "2026-12-02T12:00:00+00:00") == {}
+        both = ["203.0.113.200", "203.0.113.201"]
+        assert (await coverage(store, t3, both, policy=one))[0] == \
+            {"203.0.113.200": {"by": "note", "id": "203.0.113.200#b1", "text": rej["note"]}}  # not the neighbour
+        assert await coverage(store, t3, both) == ({}, [])  # the default: one rejection isn't enough
+        assert (await split_memory(frozenset({"outcomes"})).cover(store, t3, both, "2026-12-02T12:00:00+00:00")) == \
+            ({}, [])  # ablation: no outcomes, no notes
         await record_outcomes(store, t3, [{**rej, "decision": "approved", "note": "contract ended"}], "b2",
                               "2026-12-13T12:00:00+00:00")
-        assert await exemptions(store, t3, [ok], policy=one) == {}  # a later approval ends it
-        assert SPLIT.sweep == SWEEP_DECISIONS and SPLIT.exempt is not None
+        assert (await coverage(store, t3, both, policy=one))[0] == {}  # a later approval ends it
+        assert SPLIT.cover is not None and SPLIT.facts is None
         assert SPLIT.system.startswith(SYSTEM) and "Analyst decision:" in SPLIT.system
         assert search_memory.name == "search_past_incidents"
         await l4_check()
         print("ok")
+
+    async def _first(c):
+        return (await c)[0]
+
+    async def store_get(st, tn, key):
+        return (await st.aget(rules_ns(tn), key)).value
 
     async def l4_check():
         """Item 7: put_fact's checks, promotion, the lookup, holds, revocation, versions, the learner, the defences."""
@@ -738,11 +756,23 @@ if __name__ == "__main__":
         assert "- none" in (await memory_view(store, t, "198.51.100.66", now=day(4), policy=l4)).split("RULES")[0]
         assert await memory_view(store, t, "203.0.113.205", now="2027-01-02T23:00:00+00:00", policy=l4) == \
             "No memory mentions 203.0.113.205."  # expired: gone, no write needed
-        inc = lambda ip, q: Incident(ip=ip, host="web01", summary="5 failed", severity="HIGH", analyst_decision=q)
-        held = await exemptions(store, t, [inc("203.0.113.205", f"Fact {scope}"), inc("203.0.113.206", "scanner"),
-                                           inc("198.51.100.20", f"Fact {scope}")], day(4), l4)
-        assert list(held) == ["203.0.113.205"] and held["203.0.113.205"].startswith(f"Fact {scope}: "), held
-        assert await exemptions(store, t, [inc("203.0.113.205", f"Fact {scope}")], day(4)) == {}  # L3: no facts
+        cov = lambda ips, d, pol: coverage(store, t, ips, day(d) if isinstance(d, int) else d, pol)
+        held, due = await cov(["203.0.113.205", "198.51.100.20"], 4, l4)
+        assert list(held) == ["203.0.113.205"] and held["203.0.113.205"]["by"] == "fact" and due == [], held
+        assert held["203.0.113.205"]["text"].startswith(f"Fact {scope}: ")
+        assert (await cov(["203.0.113.205"], 4, Policy()))[0] == {}  # L3: no facts
+        # item 8: a fact not confirmed within CONFIRM_DAYS holds nothing and is returned to be asked about
+        late_day = day(3 + CONFIRM_DAYS + 1)
+        held, due = await cov(["203.0.113.205"], late_day, l4)
+        assert held == {} and [x["id"] for x in due] == [key], (held, due)
+        assert await apply_fact_decisions(store, t, [{"id": key, "kind": "valid", "decision": "unanswered",
+                                                       "note": ""}], late_day) == []  # no answer: still due
+        assert (await cov(["203.0.113.205"], late_day, l4))[1]
+        assert await apply_fact_decisions(store, t, [{"id": key, "kind": "valid", "decision": "approved",
+                                                       "note": ""}], late_day) == \
+            [f"Fact {scope} confirmed by the analyst"]
+        assert (await cov(["203.0.113.205"], late_day, l4))[0]["203.0.113.205"]["by"] == "fact"
+        await rollback_fact(store, t, key)  # back to the version confirmed on day 3, for the checks below
         # one approval inside the range revokes the fact for every IP in it (unlearning)
         await gate("203.0.113.207", "b5", "approved", "contract ended", 5)
         assert await apply_fact_decisions(store, t, [], day(5)) == \
@@ -753,9 +783,9 @@ if __name__ == "__main__":
         l4_one, approval = Policy(l4=True, rejections=1), (await store.aget(outcomes_ns(t, "203.0.113.207"), "b5"))
         assert await notes_ended(store, t, "203.0.113.200") == (approval.value["recorded_at"], scope)
         assert await notes_ended(store, t, "198.51.100.66") == ("", "")  # outside the range
-        scan200 = inc("203.0.113.200", scanner)
-        assert await exemptions(store, t, [scan200], day(5), Policy(rejections=1))  # without L4 the note stands
-        assert await exemptions(store, t, [scan200], day(5), l4_one) == {}
+        scan200 = ["203.0.113.200"]
+        assert (await cov(scan200, 5, Policy(rejections=1)))[0]  # without L4 the note stands
+        assert (await cov(scan200, 5, l4_one))[0] == {}
         ended_view = await memory_view(store, t, "203.0.113.200", now=day(5), policy=l4_one)
         assert f"not an exemption (ended: fact {scope} was revoked); note hidden" in ended_view, ended_view
         assert "pentest vendor" not in ended_view and not REJECTED_OUTCOME.findall(ended_view)
@@ -779,7 +809,7 @@ if __name__ == "__main__":
         evidence = {o.value["ip"] for o in await current_rejections(store, t)}
         assert evidence == {"198.51.100.66"}, evidence  # ended rejections aren't evidence for a new fact
         late = await gate("203.0.113.208", "b5", "rejected", scanner, 5)  # recorded after the approval: stands
-        assert await exemptions(store, t, [inc("203.0.113.208", scanner)], day(5), l4_one), late
+        assert (await cov(["203.0.113.208"], 5, l4_one))[0], late
         try:
             await put_fact(store, t, "the scanner again", scope, [o3], 30, day(6))
             raise AssertionError("relearned a revoked range from old decisions")
@@ -791,7 +821,8 @@ if __name__ == "__main__":
         assert (await store.aget(rules_ns(t), key)).value["status"] == "trusted"
         # ... and with it the per-IP notes: nothing was written when they ended, so nothing has to be restored
         assert await notes_ended(store, t, "203.0.113.200") == ("", "")
-        assert await exemptions(store, t, [scan200], day(5), l4_one) == {"203.0.113.200": scanner}
+        assert (await coverage(store, t, scan200, day(5), l4_one, facts=False))[0]["203.0.113.200"]["text"] == scanner
+        assert (await cov(scan200, 5, l4_one))[0]["203.0.113.200"]["by"] == "fact"  # a fact comes first
         restored = await memory_view(store, t, "203.0.113.200", now=day(5), policy=l4_one)
         assert REJECTED_OUTCOME.findall(restored) and "Again the authorized scanner" in restored  # exempt: in full
         # an approval for "this IP only" (gate.scope_of): the fact stays trusted, minus that IP
@@ -813,6 +844,23 @@ if __name__ == "__main__":
                                         "note": "contract ended", "scope": "range"}], "b4", day(4))
         assert "revoked" in (await apply_fact_decisions(s7, t7, [], day(4)))[0] and \
             await range_facts(s7, t7, day(4)) == []
+        # item 8: "still valid?" answered no: revoked by the analyst, and the notes under it end with it
+        t8, s8 = "t8", InMemoryStore()
+        for ip, b, d in [("203.0.113.200", "b1", 1), ("203.0.113.201", "b2", 2)]:
+            await record_outcomes(s8, t8, [{"ip": ip, "host": "h", "reason": "x", "decision": "rejected",
+                                            "note": scanner}], b, day(d))
+        k8 = await put_fact(s8, t8, "the vendor's scanner range", scope,
+                            [outcome_id("203.0.113.200", "b1"), outcome_id("203.0.113.201", "b2")], 30, day(2))
+        await apply_fact_decisions(s8, t8, [{"id": k8, "decision": "approved", "note": ""}], day(2))
+        assert (await store_get(s8, t8, k8))["confirmed_at"] == day(2)
+        acts = await apply_fact_decisions(s8, t8, [{"id": k8, "kind": "valid", "decision": "declined",
+                                                    "note": "contract ended"}], day(9))
+        assert acts[0].startswith(f"Fact {scope} revoked by the analyst"), acts
+        ended = await notes_ended(s8, t8, "203.0.113.200")
+        assert ended == ((await store_get(s8, t8, k8))["ended_before"], scope) and ended[0]
+        assert (await coverage(s8, t8, ["203.0.113.200"], day(9), l4_one))[0] == {}  # note ended too
+        await rollback_fact(s8, t8, k8)
+        assert await notes_ended(s8, t8, "203.0.113.200") == ("", "")
         # a candidate range with an approval in it after its first source is never offered for promotion
         w = await put_fact(store, t, "monitoring hosts", "198.51.100.0/24", [bad], 30, day(6))
         await gate("198.51.100.67", "b6", "rejected", "monitoring", 6)
@@ -853,7 +901,7 @@ if __name__ == "__main__":
         assert "rejected, not an exemption (1 decision(s), 2 needed)" in one and not REJECTED_OUTCOME.findall(one)
         assert REJECTED_OUTCOME.findall(await memory_view(store, t6, "198.51.100.66", now=day(2),
                                                           policy=Policy(rejections=1)))  # item 6's L3: exempts
-        held = lambda pol, d: exemptions(store, t6, [inc("198.51.100.66", "our new monitoring host")], day(d), pol)
+        held = lambda pol, d: _first(coverage(store, t6, ["198.51.100.66"], day(d), pol))
         assert await held(two, 2) == {} and await held(Policy(rejections=1), 2) and await held(short, 4) and \
             not await held(short, 5)
         aged = await memory_view(store, t6, "198.51.100.66", now=day(5), policy=short)

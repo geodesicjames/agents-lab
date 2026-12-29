@@ -56,7 +56,9 @@ decision (verified in code), and model-call caps on the sweep and triage; item 7
 about IP ranges behind a promotion gate fix transfer (10/10); defences (`split.Policy`) stop bad feedback; item 7b (2026-12-29):
 a revocation ends the per-IP notes in its range (read time; rollback restores), only the exempting note's text is shown,
 a cut decision/fact line turns `none` into `TECHNIQUES: unverified` (scored wrong), the gate asks "range or this IP" on
-an approval inside a fact, a capped batch goes to the analyst unfiltered, two rejections is the default. Runs are untraced until the LangSmith monthly limit resets (user-approved).
+an approval inside a fact, a capped batch goes to the analyst unfiltered, two rejections is the default; 7b run: after
+change, first 15/20. Item 8 (2026-12-29, built, not run): code finds the cover, the sweep answers a required yes/no, facts
+need reconfirming, held attacks scored apart; `stream2.py` is a harder second stream with predictions. Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -130,5 +132,6 @@ an approval inside a fact, a capped batch goes to the analyst unfiltered, two re
   `build_pipeline(memory=...)`; step 1: stores and checks, no rule writer yet; Week 9: gate outcomes via `Memory.record`,
   written by `gate.approver`; item 7: L4 facts via `put_fact`, `split_memory(policy=Policy(l4=True))`)
 - `09-stream-eval/` — Week 9: `stream.py` (ordered 60-alert stream, memory carried across batches, scripted analyst at the
-  gate; versions none / 05 / 05b / ceiling; `results/` gitignored)
+  gate; versions none / 05 / 05b / ceiling / L4; `results/` gitignored), `stream2.py` (item 8's harder stream, reusing
+  stream.py's runner; `EXPECTED` per-alert predictions)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

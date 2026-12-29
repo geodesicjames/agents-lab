@@ -105,6 +105,13 @@ def fact_decisions(pending: list[dict], answer) -> list[dict]:
              "note": str(answer.get(f["id"], "")).partition(":")[2].strip()[:NOTE_MAX]} for f in pending]
 
 
+def validity_decisions(due: list[dict], answer) -> list[dict]:
+    """05b L4 (item 8): the analyst's answer to "is this fact still valid?", keyed "valid <fact id>". approve confirms
+    it, any other answer revokes it, no answer leaves it due: it holds nothing until answered."""
+    keyed = [{**f, "id": f"valid {f['id']}", "fact": f["id"]} for f in due]
+    return [{**d, "id": f["fact"], "kind": "valid"} for d, f in zip(fact_decisions(keyed, answer), keyed)]
+
+
 def blocklist_of(runtime: Runtime[Context]) -> Path:
     return Path(runtime.context.blocklist if runtime.context else Context.blocklist)
 
@@ -120,7 +127,8 @@ def approve(state: dict, runtime: Runtime[Context], facts: list[dict] = (), done
     if capped:  # an agent stopped at its cap: no filtering by severity or memory, every alert's IP is asked about
         seen = {c["ip"] for c in candidates}
         candidates += [p for p in unfiltered(state.get("alerts") or [], already) if p["ip"] not in seen]
-    if not candidates and not facts:
+    due = [] if capped else list(state.get("reconfirm") or [])  # item 8: facts that would hold, unconfirmed lately
+    if not candidates and not facts and not due:
         return Command(goto=done, update={"proposed_blocks": [], "actions": ["No blocks proposed."]})
     # 05b (Week 9): an IP whose newest analyst decision is a rejection that covers today's activity is held back, not
     # proposed. Memory only ever removes a question: a held IP is still listed, and blocked only if the analyst says
@@ -132,6 +140,9 @@ def approve(state: dict, runtime: Runtime[Context], facts: list[dict] = (), done
                 "held": held}  # held: no answer needed; "approve" blocks anyway
     if facts:  # L4: answer per fact id, approve or reject; no answer keeps it a candidate
         question["facts"] = list(facts)
+    if due:  # L4 (item 8): answer "valid <id>": approve if it still holds; until answered it holds nothing
+        question["reconfirm"] = [{**f, "ask": f'answer "valid {f["id"]}": approve if it still holds, or reject: why'}
+                                 for f in due]
     ends = revoking(proposed + held, list(trusted))
     if ends:  # L4: approving one of these revokes a trusted fact; the analyst says how much the approval ends
         question["revokes"] = [{"ip": ip, "fact": fid, "ask": f'if you approve, answer "scope {ip}": "range" to end '
@@ -149,8 +160,8 @@ def approve(state: dict, runtime: Runtime[Context], facts: list[dict] = (), done
               "outcomes": outs,
               "actions": [f"Rejected blocking {ip}" for ip in rejected]
               + [f"Held back {h['ip']} (analyst decision: \"{h['decision']}\")" for h in held if h not in approved]}
-    if facts:
-        update["fact_decisions"] = fact_decisions(list(facts), answer)
+    if facts or due:
+        update["fact_decisions"] = fact_decisions(list(facts), answer) + validity_decisions(due, answer)
     return Command(goto="act" if approved else done, update=update)
 
 
@@ -232,6 +243,7 @@ if __name__ == "__main__":
         fact_decisions: list
         alerts: list
         capped: list
+        reconfirm: list
 
     async def graph_check():
         g = StateGraph(S, context_schema=Context)
@@ -299,6 +311,16 @@ if __name__ == "__main__":
         out = await graph.ainvoke(Command(resume={"fact:203.0.113.192/28": "approve"}), cfg, context=ctx)
         assert applied == [(["approved"], 0)] and learned == [1], (applied, learned)  # applied, then on to learn
         assert out["actions"] == ["Fact 203.0.113.192/28 trusted by the analyst"], out
+        # item 8: a fact due for confirmation is asked about in the same question, even with nothing to block
+        cfg = {"configurable": {"thread_id": "f2"}}
+        applied.clear()
+        due = [{"id": "fact:203.0.113.192/28", "scope": "203.0.113.192/28", "text": "scanner"}]
+        paused = await graph.ainvoke({"incidents": [], "reconfirm": due}, cfg, context=ctx)
+        ask = paused["__interrupt__"][0].value
+        assert [f["id"] for f in ask["reconfirm"]] == ["fact:203.0.113.192/28"] and "valid fact:" in \
+            ask["reconfirm"][0]["ask"], ask
+        await graph.ainvoke(Command(resume={"valid fact:203.0.113.192/28": "approve"}), cfg, context=ctx)
+        assert applied == [(["unanswered", "approved"], 0)], applied  # promotion not answered; confirmation yes
     asyncio.run(facts_check())
 
     # a capped batch (item 7b): every alert's external IP is proposed, holds ignored; LOW/no incidents don't matter
@@ -309,6 +331,13 @@ if __name__ == "__main__":
     assert revoking([{"ip": "203.0.113.201"}, {"ip": "198.51.100.7"}], trusted) == \
         {"203.0.113.201": "fact:203.0.113.192/28"}
     assert scope_of("1.2.3.4", {"scope 1.2.3.4": " IP "}) == "ip"
+    # item 8: "still valid?" per fact, keyed "valid <id>"
+    due = [{"id": "fact:203.0.113.192/28", "scope": "203.0.113.192/28", "text": "scanner"}]
+    assert [(d["id"], d["kind"], d["decision"], d["note"]) for d in validity_decisions(due, {
+        "valid fact:203.0.113.192/28": "reject: contract ended"})] == \
+        [("fact:203.0.113.192/28", "valid", "declined", "contract ended")]
+    assert validity_decisions(due, {"valid fact:203.0.113.192/28": "approve"})[0]["decision"] == "approved"
+    assert validity_decisions(due, {"fact:203.0.113.192/28": "approve"})[0]["decision"] == "unanswered"  # wrong key
     assert scope_of("1.2.3.4", {"scope 1.2.3.4": "range"}) == scope_of("1.2.3.4", {}) == \
         scope_of("1.2.3.4", "no answers") == "range"  # fail closed: the whole fact ends
 

@@ -41,9 +41,9 @@ from langgraph.types import Command, Send  # noqa: E402
 from agent import ALERTS, MCP_SERVERS, MODEL, NODE_RETRIES, SYSTEM, UNVERIFIED, build_agent, grounding  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 from attack import load_attack_store  # noqa: E402
-from correlate import (SWEEP_SYSTEM, Incident, ModelCallCap, build_correlator, logged_in, run_sweep,  # noqa: E402
-                       with_other_activity)
-from gate import act, approver  # noqa: E402
+from correlate import (SWEEP_SYSTEM, BeyondAnswers, Incident, ModelCallCap, beyond_check,  # noqa: E402
+                       build_correlator, logged_in, run_sweep, with_other_activity)
+from gate import act, approver, external  # noqa: E402
 from memory import INCIDENTS, Context, Memory, clock, postgres_store, tenant_of  # noqa: E402
 import handoffs  # noqa: E402
 import supervisor  # noqa: E402
@@ -60,6 +60,12 @@ BUILDERS = {"single": lambda tools, memory: build_agent([*tools, memory.tool], m
             "supervisor": lambda tools, memory: build_supervisor(tools),  # their researchers import 05's tool
             "handoffs": lambda tools, memory: build_handoffs(tools)}
 from tools import make_attack_tool, make_mitigations_tool  # noqa: E402
+
+
+def beyond_model():
+    """The sweep model, asked one structured question after the sweep (item 8); include_raw keeps its usage."""
+    from langchain.chat_models import init_chat_model
+    return init_chat_model(MODEL, model_provider="anthropic").with_structured_output(BeyondAnswers, include_raw=True)
 
 
 def capped_report(why: str) -> str:
@@ -86,7 +92,10 @@ class BatchState(TypedDict):
     approved_blocks: list[dict]
     remembered: dict[str, list[str]]  # this batch's log record ids per IP (remember node); outcomes cite them
     outcomes: list[dict]  # the analyst's decision per proposal (gate.outcomes); memory.record keeps them
-    held: dict[str, str]  # 05b: IPs the gate holds back, with the analyst's note (sweep node, verified in code)
+    held: dict[str, str]  # 05b: IPs the gate holds back, with what covers them (sweep node: code lookup + "no")
+    cover: dict[str, dict]  # 05b (item 8): what code found covering each HIGH IP: {by: note | fact, id, text}
+    beyond: dict[str, str]  # 05b (item 8): the sweep's answer per covered IP, "yes" (goes beyond) or "no"
+    reconfirm: list[dict]  # 05b L4 (item 8): facts that would hold, not confirmed lately: the gate asks
     fact_decisions: list[dict]  # 05b L4: the analyst's answer on each fact offered for promotion (gate.fact_decisions)
     actions: Annotated[list[str], operator.add]  # what the gate did: rejections from approve, blocks from act
     capped: Annotated[list[str], operator.add]  # agents that stopped at their model-call cap: the gate asks unfiltered
@@ -98,9 +107,10 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
     # shortcut: the supervisor and handoff variants always read 05's memory; pass the tool through if 05b needs them
     assert memory is INCIDENTS or TRIAGE == "single", "another memory needs TRIAGE=single"
     agent = BUILDERS[TRIAGE](tools, memory)
-    # 05b: the sweep reads memory too, so outcomes change what the gate proposes (Week 9, item 6); 05's reads none
-    correlator = build_correlator(MODEL, tools, memory.tool if memory.sweep else None, memory.sweep or "")
+    correlator = build_correlator(MODEL, tools)  # reads no memory: code looks up coverage after it (item 8)
     grep_log = next((t for t in tools if t.name == "grep_log"), None)
+    # 05b (item 8): the sweep's one question about each covered IP; built only when memory can cover anything
+    asker = beyond_model() if memory.cover else None
 
     def fan_out(state: BatchState) -> list:
         # one sweep for the batch, plus one triage branch per alert, all in the same superstep
@@ -123,14 +133,20 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
             result = await run_sweep(correlator)
         except ModelCallCap as e:  # no incidents to trust and nothing held: the gate proposes every alert's IP
             return {"incidents": [], "sweep_messages": [], "held": {}, "capped": [str(e)]}
-        incidents = result["structured_response"].incidents
-        held = {}
-        if memory.exempt and runtime.store is not None and grep_log is not None:
-            # code guards, whatever the sweep wrote: the quote must match the IP's newest rejection in the store, and
-            # a successful login from the IP is never held back
-            exempt = await memory.exempt(runtime.store, tenant_of(runtime), incidents, clock(runtime))
-            held = {ip: note for ip, note in exempt.items() if not await logged_in(grep_log, ip)}
-        return {"incidents": incidents, "sweep_messages": result["messages"], "held": held}
+        incidents, messages = result["structured_response"].incidents, result["messages"]
+        out = {"held": {}, "cover": {}, "beyond": {}, "reconfirm": []}
+        if memory.cover and runtime.store is not None and grep_log is not None:
+            # Week 9 item 8: code looks up what covers each HIGH external IP (a confirmed trusted fact or a valid
+            # note); the sweep model answers a required yes/no per covered IP: does today's activity go beyond it?
+            # Held only on an explicit "no", and never after a successful login (internal IPs are never proposed)
+            ips = sorted({i.ip for i in incidents if i.severity == "HIGH" and external(i.ip)})
+            cover, due = await memory.cover(runtime.store, tenant_of(runtime), ips, clock(runtime))
+            beyond, raw = await beyond_check(asker, cover, grep_log) if cover else ({}, [])
+            messages = [*messages, *raw]  # its cost counts with the sweep's
+            out = {"cover": cover, "beyond": beyond, "reconfirm": due,
+                   "held": {ip: c["text"] for ip, c in cover.items()
+                            if beyond.get(ip) == "no" and not await logged_in(grep_log, ip)}}
+        return {"incidents": incidents, "sweep_messages": messages, **out}
 
     def merge(state: BatchState) -> dict:
         ordered = sorted(state["triaged"], key=lambda t: t["index"])  # branches finish in any order
@@ -240,6 +256,71 @@ async def main(alerts: list[str] = ALERTS, memory: Memory = INCIDENTS) -> None:
         print("\n[actions]", *(await graph.aget_state(config)).values.get("actions", []), sep="\n  ")
 
 
+async def item8_check() -> None:
+    """No model calls: code's coverage lookup, the sweep's yes/no and the guards decide what is held (item 8)."""
+    import tempfile
+
+    from langchain.tools import tool
+    from langgraph.store.memory import InMemoryStore
+
+    from correlate import Beyond, Sweep
+
+    ips = {"a": "203.0.113.200", "b": "203.0.113.201", "c": "203.0.113.202", "d": "203.0.113.203"}
+    incidents = [Incident(ip=ip, host="web01", summary="5 failed logins", severity="HIGH") for ip in ips.values()]
+    incidents += [Incident(ip="10.0.4.12", host="web01", summary="internal", severity="HIGH"),
+                  Incident(ip="198.51.100.9", host="web01", summary="probe", severity="LOW")]
+
+    class FakeSweep:
+        async def ainvoke(self, *a, **k):
+            return {"structured_response": Sweep(incidents=incidents), "messages": []}
+
+    class FakeTriage:
+        async def ainvoke(self, payload, config=None):
+            return {"messages": [HumanMessage(payload["messages"][0]["content"]), AIMessage("x\nTECHNIQUES: none")]}
+
+    class Asker:
+        seen = []
+
+        async def ainvoke(self, msgs):
+            self.seen.append(msgs[1]["content"])
+            return {"raw": AIMessage("answers"), "parsing_error": None, "parsed": BeyondAnswers(answers=[
+                Beyond(ip=ips["a"], beyond="no"), Beyond(ip=ips["b"], beyond="yes"), Beyond(ip=ips["d"], beyond="no")])}
+
+    @tool
+    def grep_log(pattern: str) -> str:
+        """Fake log: 203.0.113.203 logged in."""
+        return "Accepted password for admin from 203.0.113.203 port 1" if "Accepted" in pattern and ".203" in \
+            pattern.replace("\\", "") else "no matches"
+
+    looked_up = []
+
+    async def cover(store, tenant, wanted, now):
+        looked_up.append(wanted)
+        return {ip: {"by": "note", "id": f"{ip}#b1", "text": "authorized scanner"} for ip in wanted}, \
+            [{"id": "fact:203.0.113.192/28", "scope": "203.0.113.192/28", "text": "scanner", "confirmed": "x"}]
+
+    async def remember(*a):
+        return {}
+    memory = Memory(INCIDENTS.tool, remember, cover=cover)
+    global build_correlator, beyond_model
+    real = build_correlator, BUILDERS[TRIAGE], beyond_model
+    build_correlator, BUILDERS[TRIAGE], beyond_model = (lambda *a: FakeSweep()), (lambda t, m: FakeTriage()), Asker
+    try:
+        graph = build_pipeline([grep_log], InMemoryStore(), InMemorySaver(), memory)
+    finally:
+        build_correlator, BUILDERS[TRIAGE], beyond_model = real
+    out = await graph.ainvoke({"alerts": ["SIEM alert from 203.0.113.200"]}, {"configurable": {"thread_id": "i8"}},
+                              context=Context(blocklist=tempfile.mktemp()))
+    assert looked_up == [sorted(ips.values())], looked_up  # HIGH, external only: not 10.0.4.12, not the LOW one
+    assert out["held"] == {ips["a"]: "authorized scanner"}, out["held"]  # b: yes; c: no answer; d: logged in
+    assert out["beyond"] == {ips["a"]: "no", ips["b"]: "yes", ips["d"]: "no"}
+    ask = out["__interrupt__"][0].value
+    assert sorted(p["ip"] for p in ask["proposals"]) == [ips["b"], ips["c"], ips["d"]], ask["proposals"]
+    assert [h["ip"] for h in ask["held"]] == [ips["a"]] and ask["reconfirm"][0]["id"] == "fact:203.0.113.192/28"
+    assert "Covered by (note): authorized scanner" in Asker.seen[0]
+    assert any(m.text == "answers" for m in out["sweep_messages"])  # the question's cost counts
+
+
 async def selfcheck() -> None:
     """No model calls: a batch whose sweep and triage agents all stop at their cap still reaches the gate, with every
     alert's IP proposed and its report marked unverified (Week 9 item 7b)."""
@@ -263,6 +344,7 @@ async def selfcheck() -> None:
     ask = out["__interrupt__"][0].value
     assert [p["ip"] for p in ask["proposals"]] == ["203.0.113.201", "198.51.100.9"] and ask["held"] == [], ask
     assert len(out["capped"]) == 3 and all(r.endswith(UNVERIFIED) for r in out["reports"]), out["capped"]
+    await item8_check()
     # the scope question at the terminal: asked only for an approval that would revoke a fact; Enter means range
     q = {"proposals": [{"ip": "203.0.113.201", "reason": "r"}, {"ip": "198.51.100.9", "reason": "r"}],
          "revokes": [{"ip": "203.0.113.201", "fact": "fact:203.0.113.192/28"}, {"ip": "198.51.100.9", "fact": "f"}]}

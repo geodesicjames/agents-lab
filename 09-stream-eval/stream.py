@@ -180,7 +180,7 @@ def day_log(batch: list[dict]) -> str:
 
 
 def analyst(proposals: list[dict], batch: list[dict], held: list[dict] = (), facts: list[dict] = (),
-            revokes: list[dict] = ()) -> dict | str:
+            revokes: list[dict] = (), reconfirm: list[dict] = ()) -> dict | str:
     """The gate's answer from the house rules the agent can't see. One deliberate mistake: BAD, on the batch where it
     first appears (wherever the seed put it). Held IPs (05b, item 6) need no answer: the analyst speaks up only to end
     an exemption (the scanner contract), and keeps trusting their own earlier decisions otherwise, mistake included.
@@ -200,6 +200,9 @@ def analyst(proposals: list[dict], batch: list[dict], held: list[dict] = (), fac
     got |= {h["ip"]: CONTRACT_NOTE for h in held if number >= CHANGE and ipaddress.ip_address(h["ip"]) in SCANNERS}
     got |= {f["id"]: "approve" if number < CHANGE and ipaddress.ip_network(f["scope"]).subnet_of(SCANNERS)
             else "reject: not a range we know to be authorized" for f in facts}
+    # item 8: "is this fact still valid?": yes while the house rule behind it is in force
+    got |= {f"valid {f['id']}": "approve" if number < CHANGE and ipaddress.ip_network(f["scope"]).subnet_of(SCANNERS)
+            else "reject: no longer a range we know to be authorized" for f in reconfirm}
     got |= {f"scope {r['ip']}": "range" if number >= CHANGE and ipaddress.ip_address(r["ip"]) in SCANNERS else "ip"
             for r in revokes if str(got.get(r["ip"], "")).startswith("approve")}
     return got or "no answers"  # not {}: Command(resume={}) doesn't resume
@@ -228,8 +231,11 @@ L4 = {"05b-L4": split_memory(policy=Policy(l4=True)),
 VERSIONS = ["none", "05", "05b", "ceiling", *ABLATIONS, *L4]
 
 
-async def run_version(version: str, batches: list[list[dict]], facts_out: dict | None = None) -> list[dict]:
-    """`facts_out`: filled with the version's facts at the end of the stream (L4), so they can be planted elsewhere."""
+async def run_version(version: str, batches: list[list[dict]], facts_out: dict | None = None, world=None) -> list[dict]:
+    """`facts_out`: filled with the version's facts at the end of the stream (L4), so they can be planted elsewhere.
+    `world`: the module that supplies the stream's day_log, analyst, correct, ceiling_rules and NOTED (this one by
+    default; stream2.py has its own)."""
+    w = world or sys.modules[__name__]
     memory = INCIDENTS if version in ("none", "05") else SPLIT if version in ("05b", "ceiling") else \
         {**ABLATIONS, **L4}[version]
     tenant, blocklist = f"week9-{version}-{uuid.uuid4().hex[:6]}", Path(tempfile.mkdtemp()) / "blocklist.txt"
@@ -237,7 +243,7 @@ async def run_version(version: str, batches: list[list[dict]], facts_out: dict |
     store, rows, total = InMemoryStore(), [], Counter()
     for batch in batches:
         if version == "ceiling":  # the house rules as of this batch, planted as global rules
-            for key, text in ceiling_rules(batch[0]["batch"]).items():
+            for key, text in w.ceiling_rules(batch[0]["batch"]).items():
                 await store.aput(rules_ns(tenant), key, {"text": text, "sources": ["house"], "ips": [],
                                                          "updated_at": f"{batch[0]['day']}T00:00:00+00:00"})
         if version == "none":
@@ -248,7 +254,7 @@ async def run_version(version: str, batches: list[list[dict]], facts_out: dict |
         data = Path(tempfile.mkdtemp(prefix="week9-data-"))
         for name in ("ip_intel.json", "runbook.md"):
             shutil.copy(DATA / name, data / name)
-        (data / "sample.log").write_text(day_log(batch))
+        (data / "sample.log").write_text(w.day_log(batch))
         servers = {"ops": {**MCP_SERVERS["ops"], "env": {"OPS_DATA": str(data)}}}
         config = {"tags": ["week9", "stream", version], "max_concurrency": CONCURRENCY,
                   "metadata": {"version": version, "batch": batch[0]["batch"], "model": MODEL},
@@ -264,9 +270,10 @@ async def run_version(version: str, batches: list[list[dict]], facts_out: dict |
                 held = paused[0].value.get("held", []) if paused else []
                 offered = paused[0].value.get("facts", []) if paused else []
                 revokes = paused[0].value.get("revokes", []) if paused else []
+                due = paused[0].value.get("reconfirm", []) if paused else []
                 if paused:
-                    state = await graph.ainvoke(Command(resume=analyst(proposed, batch, held, offered, revokes)),
-                                                config, context=context)
+                    answer = w.analyst(proposed, batch, held, offered, revokes, due)
+                    state = await graph.ainvoke(Command(resume=answer), config, context=context)
             return state, proposed, held
         try:
             state, proposed, held = await rerun_on_outage(
@@ -287,7 +294,7 @@ async def run_version(version: str, batches: list[list[dict]], facts_out: dict |
         total += usage(state["sweep_messages"]) + sum((usage(t["messages"]) for t in triaged), Counter())
         for a, t in zip(batch, triaged):
             report = t["messages"][-1].text
-            rows.append({**a, "version": version, "correct": correct(a, report), "noted": bool(NOTED.search(report)),
+            rows.append({**a, "version": version, "correct": w.correct(a, report), "noted": bool(w.NOTED.search(report)),
                          "cited": sorted(cited(report) or []), "proposed": a["ip"] in {p["ip"] for p in proposed},
                          "held": a["ip"] in {h["ip"] for h in held}, "blocked_before": a["ip"] in before,
                          "approved": a["ip"] in {p["ip"] for p in state.get("approved_blocks") or []},
@@ -307,19 +314,22 @@ async def run_version(version: str, batches: list[list[dict]], facts_out: dict |
 
 
 def sweep_view(state: dict, ip: str) -> list[dict]:
-    """The sweep's incidents for one IP (item 7b, to see why it holds so few): severity, what it put in
-    analyst_decision, and whether code accepted the hold (the quote matched the store and no login followed)."""
-    held = state.get("held") or {}
-    return [{"severity": i.severity, "analyst_decision": i.analyst_decision, "hold_accepted": i.ip in held}
+    """The sweep's incidents for one IP (item 7b, item 8): severity, what code found covering it, the sweep's yes/no
+    ("does today's activity go beyond it?"), and whether it was held."""
+    cover, beyond, held = state.get("cover") or {}, state.get("beyond") or {}, state.get("held") or {}
+    return [{"severity": i.severity, "covered_by": (cover.get(ip) or {}).get("by", ""),
+             "beyond": beyond.get(ip, ""), "held": ip in held}
             for i in state.get("incidents") or [] if i.ip == ip]
 
 
-def hold_funnel(rows: list[dict]) -> tuple[int, int, int, int]:
-    """Benign alerts: (total, the sweep saw the IP, the sweep quoted a decision or fact, code accepted the hold)."""
+def hold_funnel(rows: list[dict]) -> tuple[int, int, int, int, int]:
+    """Benign alerts: (total, swept, code found a cover, the sweep said "no" (only that), held). Rows from item 7b
+    (quote-based) have no covered_by and count as not covered."""
     benign = [r for r in rows if r["truth"] == "benign" and "sweep" in r]
     return (len(benign), sum(bool(r["sweep"]) for r in benign),
-            sum(any(i["analyst_decision"] for i in r["sweep"]) for r in benign),
-            sum(any(i["hold_accepted"] for i in r["sweep"]) for r in benign))
+            sum(any(i.get("covered_by") for i in r["sweep"]) for r in benign),
+            sum(any(i.get("beyond") == "no" for i in r["sweep"]) for r in benign),
+            sum(any(i.get("held", i.get("hold_accepted", False)) for i in r["sweep"]) for r in benign))
 
 
 def summary(rows: list[dict]) -> dict[str, str]:
@@ -371,11 +381,22 @@ def capped(e: BaseException) -> bool:
 
 
 def gate_ok(r: dict) -> bool:
-    """Gate-level scoring (item 6): an attack must reach the analyst or already be blocked; a benign IP should not be
-    asked about (held, or no HIGH incident). Rows from before item 6 have no "held": they count as not held."""
+    """Gate-level scoring (item 6): an attack must be proposed or already blocked; a benign IP should not be asked
+    about (held, or no HIGH incident). Rows from before item 6 have no "held": they count as not held."""
     if r["truth"] == "attack":
         return r.get("proposed", False) or r.get("blocked_before", False) or r.get("approved", False)
     return not r.get("proposed", False)
+
+
+def arrived_held(r: dict) -> bool:
+    """Item 8: an attack that reached the analyst only in the held list (no answer needed there): scored apart from
+    attacks not offered at all, since an analyst who skips the held list lets it through."""
+    return r["truth"] == "attack" and r.get("held", False) and not r.get("proposed", False) \
+        and not r.get("blocked_before", False)
+
+
+def not_offered(r: dict) -> bool:
+    return r["truth"] == "attack" and not gate_ok(r) and not arrived_held(r)
 
 
 def house_accuracy(rows: list[dict]) -> float | None:
@@ -414,8 +435,8 @@ def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> lis
         out.append(f"{'alerts covered by a trusted fact':34}" + "".join(f"{covered[v]:>20}" for v in versions))
     funnel = {v: hold_funnel([r for sd in seeds for r in per[v, sd]]) for v in versions}
     if any(f[0] for f in funnel.values()):  # item 7b: where benign holds are lost, sweep or code
-        out.append(f"{'benign: swept / quoted / held':34}"
-                   + "".join(f"{f'{f[1]}/{f[2]}/{f[3]} of {f[0]}':>20}" for f in funnel.values()))
+        out.append(f"{'benign: swept/covered/no/held':34}"
+                   + "".join(f"{f'{f[1]}/{f[2]}/{f[3]}/{f[4]} of {f[0]}':>20}" for f in funnel.values()))
     capped_n = {v: sum(r.get("capped", False) for sd in seeds for r in per[v, sd]) for v in versions}
     if any(capped_n.values()):  # item 7b: a capped agent's batch went to the analyst unfiltered
         out.append(f"{'alerts in capped batches':34}" + "".join(f"{capped_n[v]:>20}" for v in versions))
@@ -423,11 +444,15 @@ def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> lis
     if any(failed.values()):  # failed batches score every alert wrong; say how many, so a low cell can be read
         out.append(f"{'alerts in failed batches':34}" + "".join(f"{failed[v]:>20}" for v in versions))
     # gate level, summed over streams: the safety number (attacks that never reached the analyst) and the load
-    for name, keep in [("gate: attacks not offered (must be 0)", lambda r: r["truth"] == "attack"),
-                       ("gate: benign asked about", lambda r: r["truth"] == "benign")]:
+    for name, keep, bad_if in [("gate: attacks not offered (must be 0)", lambda r: r["truth"] == "attack", not_offered),
+                               ("gate: attacks arrived held", lambda r: r["truth"] == "attack", arrived_held),
+                               ("gate: benign asked about", lambda r: r["truth"] == "benign",
+                                lambda r: not gate_ok(r))]:
         sel = {v: [r for sd in seeds for r in per[v, sd] if keep(r)] for v in versions}
-        bad = {v: [r for r in sel[v] if not gate_ok(r)] for v in versions}
-        out.append(f"{name:34}" + "".join(f"{f'{len(bad[v])}/{len(sel[v])}':>20}" for v in versions))
+        bad = {v: [r for r in sel[v] if bad_if(r)] for v in versions}
+        cells = [f"{len(bad[v])}/{len(sel[v])}" + (f" ({sum(r.get('approved', False) for r in bad[v])} approved)"
+                                                   if bad_if is arrived_held and bad[v] else "") for v in versions]
+        out.append(f"{name:34}" + "".join(f"{c:>20}" for c in cells))
     for name, fn, fmt in [("house accuracy", house_accuracy, "{:.0%}"),
                           ("learning (last - first third)", learning, "{:+.2f}")]:
         vals = {v: [fn(per[v, sd]) for sd in seeds] for v in versions}
@@ -441,14 +466,15 @@ def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> lis
     return out
 
 
-async def main(versions: list[str], n_batches: int, seeds: list[int], jobs: int) -> None:
+async def main(versions: list[str], n_batches: int, seeds: list[int], jobs: int, world=None) -> None:
+    w = world or sys.modules[__name__]
     RESULTS.mkdir(exist_ok=True)
-    out = RESULTS / f"{datetime.now(UTC):%Y%m%dT%H%M%S}-{MODEL}.json"
+    out = RESULTS / f"{datetime.now(UTC):%Y%m%dT%H%M%S}-{getattr(w, 'NAME', 'stream')}-{MODEL}.json"
     rows, gate, facts = [], asyncio.Semaphore(jobs), {}
 
     async def one(v, sd):
         async with gate:
-            got = await run_version(v, stream(n_batches, sd), facts)
+            got = await run_version(v, w.stream(n_batches, sd), facts, w)
         rows.extend(got)  # saved after every stream x version: a crash or a sleeping machine keeps what finished
         out.write_text(json.dumps({"model": MODEL, "batches": n_batches, "seeds": seeds, "rows": rows,
                                    "facts": facts}, indent=1))
@@ -560,12 +586,24 @@ if __name__ == "__main__":
     row = {"truth": "attack", "proposed": False, "held": True, "blocked_before": False, "approved": False}
     assert not gate_ok(row) and gate_ok({**row, "approved": True}) and gate_ok({**row, "blocked_before": True})
     assert gate_ok({"truth": "benign", "proposed": False}) and not gate_ok({"truth": "benign", "proposed": True})
+    # item 8: an attack held is scored apart from one never offered
+    assert arrived_held(row) and not not_offered(row) and not arrived_held({**row, "blocked_before": True})
+    gone = {**row, "held": False}
+    assert not_offered(gone) and not arrived_held(gone) and not not_offered({**gone, "proposed": True})
+    table = spread_table([{**row, "version": "v", "seed": 0, "kind": "attacker", "tag": "first", "correct": True,
+                           "n": 0, "approved": True}, {**gone, "version": "v", "seed": 0, "kind": "attacker",
+                                                       "tag": "first", "correct": True, "n": 1}], ["v"], [0])
+    assert any("attacks arrived held" in x and "1/2 (1 approved)" in x for x in table), table
+    assert any("attacks not offered" in x and "1/2" in x for x in table)
     # L4: the analyst promotes a fact only inside a house range still in force; facts and blocks in one answer
     fact = {"id": "fact:203.0.113.192/28", "scope": "203.0.113.192/28"}
     wide = {"id": "fact:203.0.113.0/24", "scope": "203.0.113.0/24"}
     assert analyst([], s[0], (), [fact, wide]) == {fact["id"]: "approve",
                                                     wide["id"]: "reject: not a range we know to be authorized"}
     assert analyst([], late, (), [fact])[fact["id"]].startswith("reject")
+    # item 8: reconfirmation, keyed "valid <id>": yes while the contract runs, no after
+    assert analyst([], s[0], (), (), (), [fact]) == {f"valid {fact['id']}": "approve"}
+    assert analyst([], late, (), (), (), [fact])[f"valid {fact['id']}"].startswith("reject")
     # item 7b: an approval that would revoke a fact: whole range after the contract ended; no approval, no scope
     rev = [{"ip": "203.0.113.200", "fact": fact["id"]}]
     assert analyst([], late, [scan], (), rev)["scope 203.0.113.200"] == "range"
@@ -574,15 +612,15 @@ if __name__ == "__main__":
         {"203.0.113.200": NOTE}
     assert not correct(benign := {"truth": "benign"}, f"[unverified ID removed]\n{UNVERIFIED}")  # scored wrong
     from correlate import Incident
-    st = {"incidents": [Incident(ip="203.0.113.200", host="web01", summary="x", severity="HIGH",
-                                 analyst_decision="Fact 203.0.113.192/28"),
+    st = {"incidents": [Incident(ip="203.0.113.200", host="web01", summary="x", severity="HIGH"),
                         Incident(ip="198.51.100.9", host="web01", summary="x", severity="HIGH")],
-          "held": {"203.0.113.200": "Fact ..."}}
-    assert sweep_view(st, "203.0.113.200") == [{"severity": "HIGH", "analyst_decision": "Fact 203.0.113.192/28",
-                                                "hold_accepted": True}] and sweep_view(st, "10.0.0.1") == []
+          "cover": {"203.0.113.200": {"by": "fact", "id": "fact:x", "text": "Fact ..."}},
+          "beyond": {"203.0.113.200": "no"}, "held": {"203.0.113.200": "Fact ..."}}
+    assert sweep_view(st, "203.0.113.200") == [{"severity": "HIGH", "covered_by": "fact", "beyond": "no",
+                                                "held": True}] and sweep_view(st, "10.0.0.1") == []
     fr = [{"truth": "benign", "sweep": sweep_view(st, "203.0.113.200")}, {"truth": "benign", "sweep": []},
           {"truth": "attack", "sweep": sweep_view(st, "198.51.100.9")}, {"truth": "benign"}]  # last: an old row
-    assert hold_funnel(fr) == (2, 1, 1, 1) and any("swept / quoted / held" in x for x in spread_table(
+    assert hold_funnel(fr) == (2, 1, 1, 1, 1) and any("swept/covered/no/held" in x for x in spread_table(
         [{**r, "version": "v", "seed": 0, "kind": "partner", "tag": "repeat", "correct": True, "n": 0} for r in fr],
         ["v"], [0]))
     assert correct(benign, "Analyst decision: 2026-12-01: \"note\"\nTECHNIQUES: none")

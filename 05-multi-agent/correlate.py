@@ -9,7 +9,7 @@ from typing import Literal
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
 from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from pydantic import BaseModel, Field
@@ -35,10 +35,6 @@ class Incident(BaseModel):
     host: str = Field(description="Host the activity targeted, e.g. db01")
     summary: str = Field(description="One line: what happened, with times, e.g. '2 failed logins then success at 03:05Z'")
     severity: Literal["LOW", "MEDIUM", "HIGH"]
-    # 05b's sweep only (Week 9): a claim the gate verifies against the store in code before it holds a block back
-    analyst_decision: str = Field("", description="Only if the memory lookup lists it: the note of this IP's newest "
-                                                  "rejected analyst decision, copied exactly, when today's activity is "
-                                                  "what the note describes. Otherwise empty.")
 
 
 class Sweep(BaseModel):
@@ -64,13 +60,13 @@ class NoRepeatCalls(AgentMiddleware):
         return await handler(request)
 
 
-def build_correlator(model_name: str, tools, memory_tool=None, decisions: str = ""):
-    """The sweep agent; with memory_tool and its decisions prompt (05b), it may quote analyst decisions per incident."""
+def build_correlator(model_name: str, tools):
+    """The sweep agent. It reads no memory: since Week 9 item 8, code looks up what covers each incident's IP and
+    asks the sweep one question about it afterwards (beyond_check)."""
     # behaviour only; mapping (and its mitigations) is triage's job
     log_tools = [t for t in tools if t.name not in ("search_mitre_attack", "mitigations_for")]
-    return create_agent(init_chat_model(model_name, model_provider="anthropic"),
-                        [*log_tools, memory_tool] if memory_tool else log_tools,
-                        system_prompt=f"{SWEEP_SYSTEM}\n{decisions}" if decisions else SWEEP_SYSTEM, response_format=Sweep,
+    return create_agent(init_chat_model(model_name, model_provider="anthropic"), log_tools,
+                        system_prompt=SWEEP_SYSTEM, response_format=Sweep,
                         middleware=[AnthropicPromptCachingMiddleware(), NoRepeatCalls(),  # caching as in triage
                                     ModelCallLimitMiddleware(run_limit=SWEEP_MODEL_CALLS, exit_behavior="error")])
 
@@ -88,13 +84,51 @@ async def sweep(correlator, config: dict | None = None) -> list[Incident]:
     return (await run_sweep(correlator, config))["structured_response"].incidents
 
 
+def tool_text(out) -> str:
+    return out if isinstance(out, str) else " ".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in out)
+
+
+# Week 9 item 8: code, not the sweep, finds the note or fact that covers an incident's IP (05b's Memory.cover). The
+# sweep model then answers one required question per covered IP, with today's log lines for it fetched by code
+class Beyond(BaseModel):
+    ip: str = Field(description="the IP, exactly as given")
+    beyond: Literal["yes", "no"] = Field(description="yes if today's log shows activity from this IP beyond what "
+                                                     "the note or fact describes, no if it shows only that")
+
+
+class BeyondAnswers(BaseModel):
+    answers: list[Beyond] = Field(description="one answer per IP listed")
+
+
+BEYOND_SYSTEM = """You review a SOC sweep's incidents. For each IP below, an analyst's note or a team fact says some
+activity from it is authorized, and you get every line today's log has for that IP. Answer per IP: does today's
+activity go beyond what the note or fact describes? "yes" if the log shows anything more (a successful login, commands
+run, a download, other hosts or services than described); "no" only if every line is the kind of activity it
+describes. If unsure, answer "yes": the analyst is then asked, which is safe."""
+
+
+async def beyond_check(model, cover: dict[str, dict], grep_log) -> tuple[dict[str, str], list]:
+    """({ip: "yes" | "no"}, the model's messages for cost) for the covered IPs. `model`: a chat model
+    with_structured_output(BeyondAnswers, include_raw=True). An IP the answer leaves out, an IP it didn't ask about,
+    or an answer that doesn't parse is no answer, so the gate proposes it (only an explicit "no" holds)."""
+    parts = []
+    for ip, c in cover.items():
+        lines = tool_text(await grep_log.ainvoke({"pattern": rf"{re.escape(ip)}( |$)"}))
+        parts.append(f"IP {ip}\nCovered by ({c['by']}): {c['text']}\nToday's log lines from it:\n{lines.strip()}")
+    got = await model.ainvoke([{"role": "system", "content": BEYOND_SYSTEM},
+                               {"role": "user", "content": "\n\n".join(parts)}])
+    parsed = got.get("parsed") if isinstance(got, dict) else None
+    raw = [got["raw"]] if isinstance(got, dict) and got.get("raw") is not None else []
+    answers = {a.ip: a.beyond for a in parsed.answers if a.ip in cover} if parsed else {}
+    return answers, raw
+
+
 async def logged_in(grep_log, ip: str) -> bool:
     """Code guard for held blocks: does the log show a successful login from this IP? Memory never hides a proposal
     when a success follows failed logins. Read with the log tool, not from the sweep's summary (model output); any
     answer but a clean "no matches" counts as a login, so an error proposes the block (fail closed)."""
     out = await grep_log.ainvoke({"pattern": rf"Accepted \S+ for .+ from {re.escape(ip)}( |$)"})
-    text = out if isinstance(out, str) else " ".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in out)
-    return text.strip() != "no matches"
+    return tool_text(out).strip() != "no matches"
 
 
 TECHNIQUES_LINE = re.compile(r"^[^\w\n]*TECHNIQUES:.*$", re.MULTILINE)  # [^\w\n], not \W: \W* would match across lines
@@ -162,7 +196,26 @@ if __name__ == "__main__":
     assert asyncio.run(logged_in(Grep(log), "198.51.100.66"))
     assert asyncio.run(logged_in(Grep([{"type": "text", "text": log}]), "198.51.100.66"))
     assert asyncio.run(logged_in(Grep("error: file not found"), "198.51.100.66"))  # fail closed: propose
-    assert Incident(ip="x", host="h", summary="s", severity="LOW").analyst_decision == ""  # 05: never set
+    # item 8: the follow-up answers; anything but an explicit answer for an IP it was asked about is no answer
+    class Structured:
+        def __init__(self, parsed):
+            self.parsed, self.seen = parsed, []
+
+        async def ainvoke(self, msgs):
+            self.seen.append(msgs[1]["content"])
+            return {"raw": AIMessage("x"), "parsed": self.parsed, "parsing_error": None}
+    cover = {"203.0.113.200": {"by": "note", "text": "authorized scanner"},
+             "203.0.113.201": {"by": "fact", "text": "Fact 203.0.113.192/28: scanner"}}
+    m = Structured(BeyondAnswers(answers=[Beyond(ip="203.0.113.200", beyond="no"), Beyond(ip="9.9.9.9", beyond="no")]))
+    got, raw = asyncio.run(beyond_check(m, cover, Grep(log)))
+    assert got == {"203.0.113.200": "no"} and len(raw) == 1, got  # .201 unanswered, 9.9.9.9 never asked
+    assert "Covered by (fact): Fact 203.0.113.192/28" in m.seen[0] and "Today's log lines" in m.seen[0]
+    assert asyncio.run(beyond_check(Structured(None), cover, Grep(log)))[0] == {}  # a parsing error: propose all
+    try:
+        Beyond(ip="x")
+        raise AssertionError("the yes/no must be required")
+    except ValueError:
+        pass
 
     # the cap: a model that calls the same tool forever is stopped at SWEEP_MODEL_CALLS, once, as a RuntimeError
     from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
