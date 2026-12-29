@@ -66,7 +66,9 @@ facts now carry their newest source note; open items listed as future work in ST
 Week 10 (kill and resume).
 Week 10 (started 2026-12-29): `10-kill-resume/probe_subagent.py` (no model calls) shows a deep agent's researcher subagent
 resumes from its own checkpoint after a hard kill (Postgres, `durability="sync"`): only the in-flight tool call reruns.
-Next: opt-in resume parameters in 06's `research.py`, then the kill experiment (36 runs ≈ $2–3, needs a yes). Runs are untraced until the LangSmith monthly limit resets (user-approved).
+Built (no model calls): opt-in resume parameters in 06's `run()` (checkpointer/thread/resume, workspace reuse, durable
+run log, code-written progress mirror, thread/workspace pairing); `10-kill-resume/` resume messages, kill trigger, fakes,
+self-checks; the parallel probe. Next: a 9-run pilot (one per cell; ask first), then the 36 runs (≈ $2–3, needs a yes). Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -142,5 +144,6 @@ Next: opt-in resume parameters in 06's `research.py`, then the kill experiment (
 - `09-stream-eval/` — Week 9: `stream.py` (ordered 60-alert stream, memory carried across batches, scripted analyst at the
   gate; versions none / 05 / 05b / ceiling / L4; `results/` gitignored), `stream2.py` (item 8's harder stream, reusing
   stream.py's runner; `EXPECTED` per-alert predictions), `stream2b.py` (stream2 with the partner note naming its behaviour)
-- `10-kill-resume/` — Week 10: `probe_subagent.py` (subagent checkpointing under a hard kill; fake models, Postgres)
+- `10-kill-resume/` — Week 10: `probe_subagent.py` (subagent checkpointing under a hard kill, one and parallel
+  researchers; fake models, Postgres), `resume.py` (resume messages, `KillAt`), `fakes.py`, `selfcheck.py` (no model calls)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

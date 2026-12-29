@@ -201,7 +201,10 @@ flowchart LR
 | Reconfirmation (lessons that must be renewed) | A trusted fact holds blocks back only if the analyst confirmed it within `CONFIRM_DAYS`; once due, it holds nothing and the gate asks "still valid?"; "no" revokes it and ends the notes under it | `05b-memory-split/split.py:176`, `335-347`, `453-488`; `05-multi-agent/gate.py:108-113`, `130-145`; a due fact's notes don't stand in for it, `split.py:476-481`; at the terminal `05-multi-agent/pipeline.py:240-242` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
 | A fact carries its source note | The learner's one-sentence summary can drop the behaviour the analyst excused; code keeps the newest cited note verbatim with the fact and shows it beside the text in the lookup and the sweep's question, hidden once revoked | `05b-memory-split/split.py:210-221` (`newest_note`, `fact_text`), `270-280` | [Long-term memory](https://docs.langchain.com/oss/python/langgraph/memory) |
 | A note names the behaviour it excuses | An exemption is read literally by the models: stream2's partner note left out "with a broken credential", and the sweep said the failed logins went beyond it 10 of 11 times (old stream, which names it: 0 of 12). Fixed in the data (stream2b), not the prompts | `09-stream-eval/stream2b.py`, `stream.py:90` vs `stream2.py:55` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
-| Subgraph checkpoint on resume | A subagent run inside a tool (deepagents' `task`) inherits the parent's checkpointer and saves under the call's namespace; after a hard kill the rerun of that call resumes the subagent from its last step, so only the in-flight tool call repeats | `10-kill-resume/probe_subagent.py` (fake models, Postgres, `os._exit` in a subprocess) | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence), [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
+| Durable run log | Per-call usage and tool start/end lines appended and flushed as they happen, so a hard-killed run's cost and actions survive; in-memory callbacks don't | `06-deep-agents/research.py:107-224` (`RunLog`, `logged_cost`) | [Callbacks](https://python.langchain.com/docs/concepts/callbacks/) |
+| Code-written progress mirror | The plan as the model claimed it (todos) beside research code verified (returned + notes on disk), written atomically by callbacks, never by the model | `06-deep-agents/research.py:196-212` (`NotesMirror`), `progress_file` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Thread and workspace pairing | A checkpoint and a workspace are two records of one run; the thread id is saved with the folder and a mismatch is refused | `06-deep-agents/research.py:227-242` (`paired`) | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Subgraph checkpoint on resume | A subagent run inside a tool (deepagents' `task`) inherits the parent's checkpointer and saves under the call's namespace; after a hard kill the rerun of that call resumes the subagent from its last step, so only the in-flight tool call repeats. A finished parallel researcher whose result was lost at the kill reruns nothing: its subgraph is found at its final checkpoint | `10-kill-resume/probe_subagent.py` (fake models, Postgres, `os._exit` in a subprocess) | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence), [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
 | Predictions derived from the real code (ideal-agent simulation) | Expected per-alert results come from running the real graph, store, gate and scripted analyst with ideal fakes in place of the models; cells that depend on a model judgment (what the learner proposes) run both ways and stay open; the self-check fails if the committed table drifts | `09-stream-eval/stream2.py:230-343` (`simulate`, `derived`, `table`) | [Test](https://docs.langchain.com/oss/python/langgraph/test) |
 | Unverified conclusion | When code cuts the citation a conclusion rested on, it replaces the conclusion (`TECHNIQUES: none` → `TECHNIQUES: unverified`) instead of leaving it to be scored or read as checked | `05-multi-agent/agent.py:161-182`, `09-stream-eval/stream.py:208-213` | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware) |
 | Fail to the human on a cap | An agent that stops at its model-call cap doesn't fail the batch: its node says so in state (a reducer collects it), and the gate asks the analyst about every alert's IP with no filtering | `05-multi-agent/pipeline.py:110-127`, `05-multi-agent/gate.py:45-53`, `112-122` | [Human-in-the-loop](https://docs.langchain.com/oss/python/langgraph/interrupts) |
@@ -1723,6 +1726,9 @@ When to pick which: **a known, repeatable flow with approvals and side effects �
 - Subagents **don't inherit** the lead's tools, middleware or (except general-purpose) skills; set them on the subagent dict.
 - Passing a callable as `backend=` is deprecated since 0.5. Pass an instance.
 
+
+**Week 10 additions** (opt-in, 2026-12-29). `run()` takes keyword-only resume parameters: checkpointer, thread id, resume, workspace reuse, a durable run log, a progress mirror, extra callbacks, and a fake model and tools. With none of them it runs exactly as before; `compare.py` and 07 pass none. Details in §3.19.
+
 ### 3.12 Week 7: the same agent on the Claude Agent SDK (`07-agent-sdk/research.py`)
 
 **Continual learning: L1.** Each run gets its own workspace; hooks and the plugin are fixed. *Next step:* a memory file the agent may edit and the next run loads (not built). Levels: §3.15.
@@ -2820,7 +2826,7 @@ Researchers write notes only when they finish (`research.py:64`), so a kill midw
 - **Code writes the progress file, with two statuses per task**, from the lead's `write_todos` calls, rather than the lead maintaining it. A mirror alone records what the model *claims*, so each task has a `claimed` status (from the todo list) and a `verified` status code sets once the researcher has returned and its notes file exists. A task claimed done but not verified is a false completion, caught directly instead of inferred from the report.
 - **The resume instruction is an experiment variable.** Something has to tell a resumed agent to read the progress file. That text lives in the resume message in `10-kill-resume/`, not in 06's system prompt (which stays as it is), and the exact text is saved with the results.
 - **Checkpoint durability set explicitly: `durability="sync"`.** LangGraph 1.3.6 (checked in `langgraph/types.py`): `"sync"` persists a step's changes before the next step starts; `"async"` (the default) persists them while the next step runs, so a hard kill can lose the latest step; `"exit"` persists only when the run ends. With the default, the experiment could measure lost writes instead of recovery.
-- **Parallel researchers.** The lead runs researchers in parallel, so "after the first notes" usually kills while others are still working. With a checkpointer, LangGraph keeps the writes of tasks that finished within the interrupted step (pending writes), so only unfinished ones should rerun; that's what "research repeated" measures.
+- **Parallel researchers** (corrected 2026-12-29). The lead runs researchers in parallel, so "after the first notes" usually kills while others are still working. Not every finished researcher's result is safe at a kill. In langgraph 1.3.6, `durability="sync"` waits only for the step's checkpoint (`pregel/main.py:3618-3619`). A parallel task that finishes earlier in the step has its writes submitted in the background (`pregel/_loop.py:544-573`), so a kill right after it finishes can lose its result. What saves it is the researcher's own checkpoints. Measured with the probe's parallel variants (below): nothing of a finished researcher reran, even when its result was lost. "Research repeated" should come only from researchers still running at the kill.
 - **05 too**: the same Postgres checkpointer for the pipeline's approval (Week 4's graph already does it, `04-langgraph/history.py`), so a paused batch resumes from another process, and the 60-alert stream (§3.18) can resume after a crash. Reading `Incident` objects back from Postgres is where LangGraph's "unregistered type" warning becomes a real problem: allowlist the type or keep incidents as dicts.
 
 **Checked before building: is the researcher checkpointed on its own? Yes** (`10-kill-resume/probe_subagent.py`, 2026-12-29, no model calls).
@@ -2833,7 +2839,50 @@ Researchers write notes only when they finish (`research.py:64`), so a kill midw
 - **"Research repeated" under the checkpoint recovery.** Expect it to be about one tool call per researcher that was running at the kill, not whole researchers.
 - **The third kill point** (just after a notes write, before the researcher returns). With `durability="sync"`, a kill after `write_file` ran but before its step was saved reruns that one `write_file`, which overwrites the file with the same arguments. So files and checkpoint should disagree for one tool call, not for a whole researcher. That's a prediction from the probe, to be measured on 06.
 
-> NOTE: the probe has one researcher and one `task` call. Parallel researchers (several `task` calls in one step), and a lead whose real model sees the rerun's messages, are still to check on 06 itself.
+**Parallel probe** (`probe_subagent.py`, 3 runs per variant, no model calls). Two researchers start in one step: `fast` takes one step and returns, and the kill lands inside `slow`.
+
+| Kill | fast's result saved at the kill | rerun after resume |
+| --- | --- | --- |
+| `returned`: inside the callback as fast's `task` call returns | no (3/3) | nothing of fast: no model call, no step |
+| `finish`: slow's first chance after fast has returned | yes (3/3) | nothing of fast |
+| `landed`: once fast's result is in `checkpoint_writes` | yes (3/3) | nothing of fast |
+
+The `finish` variant never hit the window. Everything shares one event loop, and slow runs only after the background write has finished. `returned` reaches the window deterministically. Even then the rerun `task` call finds fast's subgraph at its final checkpoint and returns its result without a model call. So the cost of a lost parallel result here is zero model calls, against the "small cost" expected. The probe asserts all three rows, and it deletes every `probe-` thread afterwards.
+
+> NOTE: these are fake models with one-step researchers. With a real model, a researcher that returns long after the others is the same mechanism, but the 06 runs have to show it.
+
+**Built: opt-in resume parameters in 06** (2026-12-29, no model calls; the defaults run exactly as before).
+- **`run()` keyword arguments** (`06-deep-agents/research.py:302-341`):
+  - `checkpointer` and `thread_id`: the run is checkpointed with `durability="sync"`.
+  - `resume=True`: the input is `None`, so the thread continues from its checkpoint.
+  - `workspace`: reuse a run's folder.
+  - `run_log` and `progress_file`: the durable files below.
+  - `callbacks`: added to the run's own, e.g. a kill trigger.
+  - `model` and `tools`: replace `MODEL` and the MCP/ATT&CK tools, for the fakes.
+- **Durable run log** (`RunLog`, `research.py:107-212`). `UsageMetadataCallbackHandler`, `CallSizes` and the `calls` counter live in memory, so `os._exit` loses them. `RunLog` appends one JSON line per model call (tokens, lead or researcher, from `lc_agent_name`) and per tool start and end (name, args, run id, timestamps), flushed each time. A killed run's cost is `logged_cost(log)` over the lines of both processes (`research.py:214-224`).
+  > NOTE: a model call in flight at the kill ends after the process does and isn't logged. Logged cost is a lower bound, short by at most one call per running agent.
+- **Progress mirror** (`NotesMirror`, `progress_file`). Code writes it atomically, never the model:
+  - `todos` as the lead claimed them, from `write_todos`.
+  - One `research` entry per `task` call, keyed by its namespace. Notes writes are matched to the entry because a researcher's namespace starts with its task call's.
+  - `verified` is set only when the researcher has returned and every notes file it wrote exists.
+
+  A resumed process continues the same file. A rerun `task` call keeps its notes and counts `runs`.
+- **Thread and workspace pairing** (`paired`, `research.py:227-242`). The thread id is saved in `harness/run.json`. A run refuses:
+  - a thread other than the saved one, whether resuming or starting;
+  - a resume where no record exists, since that can't be checked.
+
+  A files recovery, with no checkpointer, can reuse an unpaired folder.
+- **Resume messages** (`10-kill-resume/resume.py:13-30`). Checkpoint recovery resumes with `None`. The files and progress recoveries get the topic plus the same `SHARED` text word for word, and progress adds one sentence about `/workspace/progress.json`. `messages(topic)` returns all three plus a hash of the shared wording, to save with every result, since the message is part of what differs between recoveries.
+- **Kill trigger** (`KillAt`, `resume.py:32-52`). It calls `os._exit` in `on_tool_end` of a matching tool call. The tool has run, so a write is on disk, but its step isn't saved: the kill lands between the two records.
+
+**Self-checks** (`10-kill-resume/selfcheck.py`, no model calls). 06's real agent runs with a scripted lead and researcher (`10-kill-resume/fakes.py`, stateless) and a fake `grep_log`.
+- **In process** (`check_in_process`): report and notes on disk; the run log's model calls in order (lead, lead, researcher ×4, lead, lead), every tool start ended, and `logged_cost` equal to the in-memory count; progress verified; pairing refused for another thread, and for a resume with no record.
+- **Kill inside `edit_file`** (`check_kill_inside_edit_file`, Postgres, two processes):
+  - The kill comes after the edit changed the notes ("draft:" → "final:") and before its step was saved.
+  - The resumed researcher reruns `edit_file`, which no longer finds "draft:". It gets an error `ToolMessage` ("String not found in file"), not a crash, and finishes; then the lead writes the report.
+  - Only three model calls ran after the resume (researcher, lead, lead), so nothing repeated.
+  - The run log spans both processes, and the progress entry ends verified, with `runs: 2`.
+  - Unlike `write_file`, which silently rewrites the same content, an `edit_file` rerun shows the agent an error it has to read. Whether a real model handles that well is a question for the runs.
 
 ## 4. One request, end to end
 
@@ -2920,6 +2969,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-29 | Week 10 build, no model calls: opt-in resume parameters in 06's `run()` (checkpointer, thread id, resume with None, workspace reuse, callbacks, fake model/tools); a durable JSONL run log and `logged_cost` across processes; a code-written progress mirror (claimed todos, verified research); thread/workspace pairing with refusals; identical resume wording for the files and progress recoveries (`resume.py`, saved with results); the probe extended to parallel researchers (kill at return, at slow's first chance, after the write landed: nothing of the finished researcher reruns, even when its result was lost) and cleanup of `probe-` threads; self-check of a kill inside `edit_file` (the rerun gets an error tool result, not a crash). §3.19's parallel bullet corrected | Durable logs for crashable runs; code-verified progress; pairing two records of one run; measuring a framework's write window | `06-deep-agents/research.py`, `10-kill-resume/{fakes,probe_subagent,resume,selfcheck}.py`, `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-29 | Week 10 started. Before building, a no-model probe of the plan's open question: a deep agent's researcher subagent, killed with `os._exit` mid-step under a Postgres checkpointer (`durability="sync"`), resumes from its own checkpoint in a new process (`[1, 2, 2]`, 3/3); only the tool call it died inside reruns. Pinned by an assert | Subgraph checkpoints inherited through a tool call; testing a framework's crash behaviour with stateless fakes before measuring with a model | `10-kill-resume/probe_subagent.py`, `STUDY.md`, `CLAUDE.md` | de7384b |
 | 2026-12-29 | Week 9 closed. The Week 8 suite on the final Week 9 code, Haiku, untraced (`LANGSMITH_TRACING=false LANGSMITH_TEST_TRACKING=false`): `MEMORY=05` 29/29 (≈ $0.032) and `MEMORY=05b` 29/29 (≈ $0.033), plus the Sonnet judge; same as the last runs, so no regression for those two memories (05b-L4 not covered: the harness can't select it). Open items stay future work (§3.18 "Week 9: open items") | The Week 8 suite as the safety check for every memory change | `STUDY.md`, `CLAUDE.md` | 7bcd602 |
 | 2026-12-29 | Week 9's last paid run: stream2b seeds 0–4, 05b and 05b-L4 (≈ $0.919, untraced). 05b: 42/60 on every seed. 05b-L4: two outcomes by learned range, /29 (47/60, transfer 2/2) or per-pair /31s (40/60, 0/2). Predictions: 6 q held 2/5, 7 w held and unanswered 5/5, partner 4/11 5/5, transfer 0/2 only 2/5. "Copying, not inferring" corrected: the learner can infer a /29, and the earlier 0 of 4 came from the same-gate scope gap and learner variance. Week 9 open items listed as future work | Reading a spread across repeats; correcting a finding when more data contradicts it | `STUDY.md`, `CLAUDE.md` | 5d47bc8 |
@@ -4169,6 +4219,22 @@ The split follows one model decision early in the stream: which range the learne
 <details><summary>Answer</summary>
 
 A resumed run is a new process. A fake that replays a fixed list of replies would restart at its first reply, so it would answer the resumed researcher's second step as if it were the first. A stateless fake decides from the messages it's given, so the answer depends only on what the checkpoint restored, which is the thing under test. `os._exit` skips `finally` blocks, context-manager exits and buffered flushes, like a real crash or OOM kill. An exception would let the saver and the connection close cleanly and might persist more than a crash does. `durability="sync"` saves each step before the next starts. With the default `"async"` the step before the kill might not have been written yet, so the probe would measure lost writes, not recovery.
+
+</details>
+
+151. With `durability="sync"`, why can a parallel researcher's result be lost at a kill, and why did losing it cost no model calls in the probe?
+
+<details><summary>Answer</summary>
+
+"Sync" makes the loop wait for the step's checkpoint before the next step. A parallel task that finishes earlier in the step has its writes handed to a background future (`_loop.py:544-573`). A kill between the task finishing and that future completing loses the result, so after the resume LangGraph sees the `task` call as unfinished and reruns it. The rerun isn't a new researcher, though. The subagent runs under the call's namespace and saved its own checkpoints, the final one included, so the rerun finds it finished and returns its last state without calling the model. The parent's lost result is rebuilt from the child's record.
+
+</details>
+
+152. Why does the progress mirror keep `claimed` and `verified` apart, and why does code write it instead of the lead?
+
+<details><summary>Answer</summary>
+
+The failure Week 10 looks for is false completion: a report that reads as complete while planned research is missing. A todo list records what the model claims, and a resumed or confused lead can mark work done that never finished. `verified` is set by code from facts the model can't assert: the `task` call returned, and every notes file the researcher wrote exists on disk. Keeping both lets a run be scored directly: claimed done but not verified is a false completion. If the lead wrote the file, it would be one more claim, and a crash between deciding and writing would leave it wrong with no way to tell.
 
 </details>
 
