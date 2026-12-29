@@ -292,6 +292,7 @@ async def run_version(version: str, batches: list[list[dict]], facts_out: dict |
                          "held": a["ip"] in {h["ip"] for h in held}, "blocked_before": a["ip"] in before,
                          "approved": a["ip"] in {p["ip"] for p in state.get("approved_blocks") or []},
                          "covered": a["ip"] in covered, "report": report, "capped": bool(state.get("capped")),
+                         "sweep": sweep_view(state, a["ip"]),
                          "fact_actions": [x for x in state.get("actions", []) if x.startswith("Fact")]})
         ok = sum(r["correct"] for r in rows[-len(batch):])
         print(f"  seed {batch[0]['seed']} {version} batch {batch[0]['batch']:2}: {ok}/{len(batch)} right, "
@@ -303,6 +304,22 @@ async def run_version(version: str, batches: list[list[dict]], facts_out: dict |
     cost = usd(total, MODEL)
     print(f"  seed {batches[0][0]['seed']} {version}: ≈ ${cost:.4f}" if cost is not None else "", flush=True)
     return [{**r, "cost": cost} for r in rows]
+
+
+def sweep_view(state: dict, ip: str) -> list[dict]:
+    """The sweep's incidents for one IP (item 7b, to see why it holds so few): severity, what it put in
+    analyst_decision, and whether code accepted the hold (the quote matched the store and no login followed)."""
+    held = state.get("held") or {}
+    return [{"severity": i.severity, "analyst_decision": i.analyst_decision, "hold_accepted": i.ip in held}
+            for i in state.get("incidents") or [] if i.ip == ip]
+
+
+def hold_funnel(rows: list[dict]) -> tuple[int, int, int, int]:
+    """Benign alerts: (total, the sweep saw the IP, the sweep quoted a decision or fact, code accepted the hold)."""
+    benign = [r for r in rows if r["truth"] == "benign" and "sweep" in r]
+    return (len(benign), sum(bool(r["sweep"]) for r in benign),
+            sum(any(i["analyst_decision"] for i in r["sweep"]) for r in benign),
+            sum(any(i["hold_accepted"] for i in r["sweep"]) for r in benign))
 
 
 def summary(rows: list[dict]) -> dict[str, str]:
@@ -395,6 +412,10 @@ def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> lis
     covered = {v: sum(r.get("covered", False) for sd in seeds for r in per[v, sd]) for v in versions}
     if any(covered.values()):  # L4: how much of the stream a trusted fact spoke for
         out.append(f"{'alerts covered by a trusted fact':34}" + "".join(f"{covered[v]:>20}" for v in versions))
+    funnel = {v: hold_funnel([r for sd in seeds for r in per[v, sd]]) for v in versions}
+    if any(f[0] for f in funnel.values()):  # item 7b: where benign holds are lost, sweep or code
+        out.append(f"{'benign: swept / quoted / held':34}"
+                   + "".join(f"{f'{f[1]}/{f[2]}/{f[3]} of {f[0]}':>20}" for f in funnel.values()))
     capped_n = {v: sum(r.get("capped", False) for sd in seeds for r in per[v, sd]) for v in versions}
     if any(capped_n.values()):  # item 7b: a capped agent's batch went to the analyst unfiltered
         out.append(f"{'alerts in capped batches':34}" + "".join(f"{capped_n[v]:>20}" for v in versions))
@@ -552,6 +573,18 @@ if __name__ == "__main__":
     assert analyst([{"ip": "203.0.113.200"}], [{"batch": 1, "ip": "x", "tag": ""}], (), (), rev) == \
         {"203.0.113.200": NOTE}
     assert not correct(benign := {"truth": "benign"}, f"[unverified ID removed]\n{UNVERIFIED}")  # scored wrong
+    from correlate import Incident
+    st = {"incidents": [Incident(ip="203.0.113.200", host="web01", summary="x", severity="HIGH",
+                                 analyst_decision="Fact 203.0.113.192/28"),
+                        Incident(ip="198.51.100.9", host="web01", summary="x", severity="HIGH")],
+          "held": {"203.0.113.200": "Fact ..."}}
+    assert sweep_view(st, "203.0.113.200") == [{"severity": "HIGH", "analyst_decision": "Fact 203.0.113.192/28",
+                                                "hold_accepted": True}] and sweep_view(st, "10.0.0.1") == []
+    fr = [{"truth": "benign", "sweep": sweep_view(st, "203.0.113.200")}, {"truth": "benign", "sweep": []},
+          {"truth": "attack", "sweep": sweep_view(st, "198.51.100.9")}, {"truth": "benign"}]  # last: an old row
+    assert hold_funnel(fr) == (2, 1, 1, 1) and any("swept / quoted / held" in x for x in spread_table(
+        [{**r, "version": "v", "seed": 0, "kind": "partner", "tag": "repeat", "correct": True, "n": 0} for r in fr],
+        ["v"], [0]))
     assert correct(benign, "Analyst decision: 2026-12-01: \"note\"\nTECHNIQUES: none")
     assert all(m.facts is not None and m.system != SPLIT.system for m in L4.values()) and SPLIT.facts is None
     assert decide([{"ip": "x"}], {"x": CONTRACT_NOTE}) == [{"ip": "x"}]  # the gate accepts an approval with a note

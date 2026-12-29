@@ -112,15 +112,23 @@ async def remember(store: BaseStore, tenant: str, alert: str, report: str, ips: 
     return key
 
 
-async def past_incidents(store: BaseStore, tenant: str, ip: str) -> str:
+WITHHELD = "Report excerpt withheld: it cites an analyst decision, note or fact that doesn't exempt this IP now."
+
+
+async def past_incidents(store: BaseStore, tenant: str, ip: str, withhold: Callable[[str], bool] | None = None) -> str:
+    """`withhold` (05b, item 7b): reports it flags show only their date and TECHNIQUES line, so a note the lookup
+    hides elsewhere doesn't come back through a past report that quoted it."""
     items = await store.asearch(namespace(tenant, ip), limit=100)
     if not items:
         return f"No past incidents mention {ip}."
     items.sort(key=lambda i: i.value["triaged_at"], reverse=True)
-    shown = "\n\n".join(
-        f"Triaged {i.value['triaged_at']}. Alert: {i.value['alert']}\n{i.value['techniques']}\n"
-        f"Report excerpt: {i.value['report'][:EXCERPT]}"
-        for i in items[:SHOWN])
+
+    def excerpt(i) -> str:
+        if withhold and withhold(i.value["report"]):
+            return f"Triaged {i.value['triaged_at']}.\n{i.value['techniques']}\n{WITHHELD}"
+        return (f"Triaged {i.value['triaged_at']}. Alert: {i.value['alert']}\n{i.value['techniques']}\n"
+                f"Report excerpt: {i.value['report'][:EXCERPT]}")
+    shown = "\n\n".join(map(excerpt, items[:SHOWN]))
     return f"{len(items)} past incident(s) mention {ip}; newest {min(SHOWN, len(items))}:\n\n{shown}"
 
 

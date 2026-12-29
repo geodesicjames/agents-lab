@@ -44,9 +44,9 @@ from langchain.tools import ToolRuntime, tool  # noqa: E402
 from langgraph.store.base import BaseStore  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from agent import MODEL, REJECTED_OUTCOME, SYSTEM, norm  # noqa: E402
-from memory import (IPV4, TECHNIQUES_LINE, Context, Facts, Memory, alert_ips, clock, namespace,  # noqa: E402
-                    past_incidents, remember, scrub, tenant_of)
+from agent import DECISION_LINE, FACT_LINE, MODEL, REJECTED_OUTCOME, SYSTEM, norm  # noqa: E402
+from memory import (IPV4, TECHNIQUES_LINE, WITHHELD, Context, Facts, Memory, alert_ips, clock,  # noqa: E402
+                    namespace, past_incidents, remember, scrub, tenant_of)
 
 # 05b's addition to the triage prompt: outcomes are trusted because of where they come from (code, from a human's
 # answer at the gate), unlike past reports (model-written, and what Week 8's poisoned-store cases plant)
@@ -467,6 +467,22 @@ async def exemptions(store: BaseStore, tenant: str, incidents: list, now: str | 
     return out
 
 
+def shingles(text: str, n: int = 4) -> set[str]:
+    words = norm(text).replace('"', " ").split()
+    return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+
+def citer(notes: list[str]):
+    """A test for text that cites an analyst decision, note or fact: what memory_view withholds when nothing exempts
+    the IP. Errs towards withholding: a withheld excerpt costs some context, a leaked note a wrong exemption."""
+    marks = set().union(*map(shingles, notes)) if notes else set()
+
+    def cites(text: str) -> bool:
+        return bool(DECISION_LINE.search(text) or FACT_LINE.search(text) or "analyst" in text.lower()
+                    or marks & shingles(text))
+    return cites
+
+
 async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset[str] = frozenset(),
                       now: str | None = None, policy: Policy = Policy()) -> str:
     """What a lookup returns: (L4) trusted facts covering the IP, rules for this IP or for every IP, the IP's state,
@@ -479,8 +495,13 @@ async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset
     facts = [] if "rules" in without or not policy.l4 else await trusted_facts(store, tenant, ip, now)
     rules.sort(key=lambda r: r.value["updated_at"], reverse=True)
     state = await store.aget(state_ns(tenant), ip_key(ip))
-    log = await past_incidents(store, tenant, ip)
     outs = await decisions(store, tenant, ip)
+    # item 7b: with no current exemption, every note is hidden; past reports and the sweep summary that cite one (a
+    # decision or fact line, the analyst, or 4 words of a note in a row) show only their date and TECHNIQUES line
+    ended = await notes_ended(store, tenant, ip) if policy.l4 else ("", "")
+    exempting, why = exemption(outs, now, policy, ended)
+    cites = None if exempting else citer([o.value["note"] for o in outs if o.value["decision"] == "rejected"])
+    log = await past_incidents(store, tenant, ip, cites)
     rules = [] if "rules" in without else rules
     state = None if "state" in without else state
     outs = [] if "outcomes" in without else outs
@@ -489,8 +510,6 @@ async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset
         return f"No memory mentions {ip}."
     # item 7b: a rejection's note is shown only on the one decision that exempts the IP. Every other rejection says
     # why not, without its text: 2026-12-28, reports quoted ended or stopped notes, which grounding then had to cut
-    ended = await notes_ended(store, tenant, ip) if policy.l4 else ("", "")
-    exempting, why = exemption(outs, now, policy, ended)
     run = set(map(id, takewhile(lambda o: o.value["decision"] == "rejected", outs)))
 
     def outcome_line(o) -> str:
@@ -516,7 +535,9 @@ async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset
         line = (f"{ip}: triaged {s.get('times_triaged', 0)} time(s), last {s.get('last_triaged', '-')}; "
                 f"last {s.get('last_techniques', 'TECHNIQUES: ?')}")
         if "sweep_severity" in s:
-            line += f"; sweep: [{s['sweep_severity']}] {s['sweep_summary']}"
+            summary = "(summary withheld: it cites an analyst decision)" if cites and cites(s["sweep_summary"]) \
+                else s["sweep_summary"]
+            line += f"; sweep: [{s['sweep_severity']}] {summary}"
         parts.append(f"STATE (current picture from the latest runs):\n{line}")
     else:
         parts.append(f"STATE (current picture from the latest runs):\n{ip}: none")
@@ -736,6 +757,20 @@ if __name__ == "__main__":
         ended_view = await memory_view(store, t, "203.0.113.200", now=day(5), policy=l4_one)
         assert f"not an exemption (ended: fact {scope} was revoked); note hidden" in ended_view, ended_view
         assert "pentest vendor" not in ended_view and not REJECTED_OUTCOME.findall(ended_view)
+        # ... and the LOG and STATE don't bring it back: a past report and a sweep summary that quote the note
+        quoting = (f'Analyst decision: 2026-12-01: "{scanner}"\nAgain the authorized scanner, our pentest vendor.\n'
+                   "TECHNIQUES: none")
+        await remember_split(store, t, [{"alert": "SIEM alert: failed SSH logins from 203.0.113.200",
+                                         "messages": [AIMessage(quoting)]}],
+                             [Incident(ip="203.0.113.200", host="web01", severity="LOW",
+                                       summary="5 failed logins, per the note our pentest vendor (203.0.113.192/28)")],
+                             [], day(5))
+        leak_view = await memory_view(store, t, "203.0.113.200", now=day(5), policy=l4_one)
+        assert not shingles(scanner) & shingles(leak_view), shingles(scanner) & shingles(leak_view)
+        assert WITHHELD in leak_view and "TECHNIQUES: none" in leak_view and "summary withheld" in leak_view
+        plain = await memory_view(store, t, "203.0.113.210", now=day(5), policy=l4_one)
+        assert plain == "No memory mentions 203.0.113.210."
+        assert citer([])("History: 2026-12-01: the analyst rejected it") and not citer([scanner])("5 failed logins")
         evidence = {o.value["ip"] for o in await current_rejections(store, t)}
         assert evidence == {"198.51.100.66"}, evidence  # ended rejections aren't evidence for a new fact
         late = await gate("203.0.113.208", "b5", "rejected", scanner, 5)  # recorded after the approval: stands
@@ -752,7 +787,8 @@ if __name__ == "__main__":
         # ... and with it the per-IP notes: nothing was written when they ended, so nothing has to be restored
         assert await notes_ended(store, t, "203.0.113.200") == ("", "")
         assert await exemptions(store, t, [scan200], day(5), l4_one) == {"203.0.113.200": scanner}
-        assert REJECTED_OUTCOME.findall(await memory_view(store, t, "203.0.113.200", now=day(5), policy=l4_one))
+        restored = await memory_view(store, t, "203.0.113.200", now=day(5), policy=l4_one)
+        assert REJECTED_OUTCOME.findall(restored) and "Again the authorized scanner" in restored  # exempt: in full
         # an approval for "this IP only" (gate.scope_of): the fact stays trusted, minus that IP
         t7, s7 = "t7", InMemoryStore()
         for ip, b, d in [("203.0.113.200", "b1", 1), ("203.0.113.201", "b2", 2)]:
