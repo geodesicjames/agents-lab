@@ -44,7 +44,7 @@ from langchain.tools import ToolRuntime, tool  # noqa: E402
 from langgraph.store.base import BaseStore  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from agent import DECISION_LINE, FACT_LINE, MODEL, REJECTED_OUTCOME, SYSTEM, norm  # noqa: E402
+from agent import DECISION_LINE, FACT_LINE, MODEL, REDACTED, REJECTED_OUTCOME, SYSTEM, UNVERIFIED, norm  # noqa: E402
 from memory import (IPV4, TECHNIQUES_LINE, WITHHELD, Context, Facts, Memory, alert_ips, clock,  # noqa: E402
                     namespace, past_incidents, remember, scrub, tenant_of)
 
@@ -478,8 +478,10 @@ def citer(notes: list[str]):
     marks = set().union(*map(shingles, notes)) if notes else set()
 
     def cites(text: str) -> bool:
+        # a cut citation (REDACTED) or an unverified closing line: the report relied on a decision code couldn't
+        # verify (2026-12-29 review: 8 of 124 item 7 excerpts stating an authorization got past the other tests)
         return bool(DECISION_LINE.search(text) or FACT_LINE.search(text) or "analyst" in text.lower()
-                    or marks & shingles(text))
+                    or REDACTED in text or UNVERIFIED in text or marks & shingles(text))
     return cites
 
 
@@ -771,6 +773,9 @@ if __name__ == "__main__":
         plain = await memory_view(store, t, "203.0.113.210", now=day(5), policy=l4_one)
         assert plain == "No memory mentions 203.0.113.210."
         assert citer([])("History: 2026-12-01: the analyst rejected it") and not citer([scanner])("5 failed logins")
+        from agent import unverified as mark  # queued after 7b's run: a cut citation or an unverified ending
+        assert citer([])(f"authorized pentest scan per {REDACTED}\nTECHNIQUES: none")
+        assert citer([])(mark("authorized pentest scan\nTECHNIQUES: none"))
         evidence = {o.value["ip"] for o in await current_rejections(store, t)}
         assert evidence == {"198.51.100.66"}, evidence  # ended rejections aren't evidence for a new fact
         late = await gate("203.0.113.208", "b5", "rejected", scanner, 5)  # recorded after the approval: stands

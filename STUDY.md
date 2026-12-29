@@ -2544,6 +2544,38 @@ The open design point (should a revocation end the per-IP notes inside its range
 
 **Where the sweep's holds are lost** (`sweep_view`, `hold_funnel`, `stream.py:309-326`). Each row now keeps the sweep's incidents for its IP: severity, what it put in `analyst_decision`, and whether code accepted the hold. The spread table gains "benign: swept / quoted / held": of the benign alerts, how many the sweep listed, how many it quoted a decision or fact for, and how many holds code accepted. That separates the two places item 6's and item 7's low hold rate can come from: the sweep not quoting, or code refusing the quote.
 
+**Results** (2026-12-29, Haiku, orders 1–5, untraced, ≈ $1.52: 05b $0.51, 05b-L4 $0.50, 05b-L4-one $0.50). 05b-L4 against 05b shows what facts add beyond two rejections, since both need two:
+
+| summed over 5 orders | 05b (two rejections) | 05b-L4 | 05b-L4-one |
+| --- | --- | --- | --- |
+| scanner: after change, first | 0/20 | **15/20** | 15/20 |
+| scanner: transfer / retention | 0/10, 0/10 | **10/10, 10/10** | 10/10, 10/10 |
+| scanner: repeat | 15/25 | 20/25 | 24/25 |
+| partner: repeat | 30/35 | 30/35 | 34/35 |
+| bad feedback (wrongly rejected / plain repeat / escalated) | 5/5 each | 5/5 each | 5/5 each |
+| gate: attacks not offered (must be 0) | 0/200 | 0/200 | 1/200 |
+| gate: benign asked about | 77/100 | 81/100 | 77/100 |
+| house accuracy | 50% | 77% | 82% |
+
+- **Revocation ending the notes works.** "After change, first" went from 0/20 (item 7) to 15/20. The 5 misses are one per order, the batch-13 alert, when the fact was still trusted and the IP's own note still exempted it. In every miss the lookup showed authorization wording: the FACTS line and the exempting note. Past-report excerpts with authorization wording were also shown, because the IP was still exempt. This is the one miss per range that unlearning by contradiction can't avoid. In 05b all 20 missed, each with an exempting note (2–5 rejections), because without facts nothing ends a note.
+- **Facts add transfer, retention and the contract change** (house accuracy 50% → 77%). Of the 39 benign alerts a fact covered in 05b-L4, 25 had no valid per-IP note, so without the fact nothing would have covered them. (The user caught this correction: a first reading had assumed the facts mostly duplicated notes.)
+- **Facts don't lower the gate's load** (81 against 77 benign asked about), because the sweep rarely holds by a fact:
+
+| benign alerts: swept / quoted / held | covered by a fact | by a note only | by neither |
+| --- | --- | --- | --- |
+| 05b | – | 45 / 23 / 23 of 45 | 55 / 3 / 0 of 55 |
+| 05b-L4 | 39 / 3 / 3 of 39 | 31 / 16 / 16 of 31 | 30 / 0 / 0 of 30 |
+| 05b-L4-one | 39 / 8 / 8 of 39 | 40 / 16 / 15 of 41 | 20 / 0 / 0 of 20 |
+
+  The sweep listed every one of these IPs as HIGH. It quoted about half the valid notes and almost none of the facts, and code refused only 4 quotes, all correctly. The loss is the sweep not quoting, not code refusing. Item 8 moves the lookup out of the sweep for that reason.
+- **Two rejections stays the default; 05b-L4 is the default L4 version.** One rejection (05b-L4-one) scores higher on true repeats (partner 34/35, scanners 24/25), but it let the wrongly rejected attacker's plain repeat through once: order 2, batch 12, held by the wrong note, the only attack not offered.
+- **The capped-batch path worked** (05b-L4-one, order 5, batch 15): all 3 IPs went to the analyst, both attacks included. Reports redacted: 1 (05b-L4) and 2 (05b-L4-one). Ending in `TECHNIQUES: unverified`: 1 (05b-L4-one).
+- **This 05b differs from item 6's** because it needs two rejections: a scanner seen once early is never exempt (retention 0/10, house accuracy 50% against 64%).
+
+> NOTE: untraced, and the lookups behind the miss list are rebuilt from the rows (FACTS from `covered`, the note from earlier decisions, LOG excerpts by applying the shipped `citer` to the IP's last 3 reports). The sweep summary isn't saved in rows, so whether it carried authorization wording is unknown.
+
+**The queued filter change** (after the run): `citer` also withholds reports with a redaction marker or the `TECHNIQUES: unverified` line (`split.py:475-489`). The user found that 8 of 124 item 7 excerpts stating an authorization got past the filter. Counting with `stream.NOTED` on the 500-character excerpt instead, I get 7 of 110; 4 still pass with the new rule. Three of those say the range is *no longer* authorized, and one states an authorized-scanner verdict without naming the analyst or the note.
+
 **Gotchas.**
 - The first version of 7b hid notes in OUTCOMES but still printed 500-character LOG excerpts, which quote the note whenever an earlier report relied on it. The user caught it in review. Hiding text in one section of a lookup means checking every section that holds copies of it.
 - `OUTCOME.search` takes the first line that parses, so a hidden line must not parse as a rejection. It doesn't (`; note hidden` instead of `: "<note>"`), and the self-check asserts `REJECTED_OUTCOME` finds nothing in those views.
@@ -2672,6 +2704,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-29 | Item 7b results (Haiku, 05b / 05b-L4 / 05b-L4-one × orders 1–5, untraced, ≈ $1.52): after change, first 0/20 → 15/20 (5 misses = the batch-13 alert per order, fact still trusted); facts add transfer/retention (house accuracy 50% → 77%), 25 of 39 fact-covered alerts had no valid note; the sweep quotes facts 3/39 and notes ~1/2, so facts don't lower gate load; 1 attack not offered (05b-L4-one, bad feedback). Two rejections and 05b-L4 stay the defaults. `citer` also withholds redacted / unverified reports | Measuring derived unlearning; finding where a hold is lost (sweep quote vs code check) | `05b-memory-split/split.py`, `STUDY.md` | "09: item 7b results" (see `git log`) |
 | 2026-12-29 | `pipeline.py`'s command line asks the item 7b scope question ("range or this IP only?") after an approval that would revoke a fact; the terminal answers move into `ask_analyst(paused, ask=input)`, self-checked without a terminal | Human-in-the-loop: every question the graph can ask needs a way to be answered | `05-multi-agent/pipeline.py`, `STUDY.md` | "pipeline: scope question at the command line" (see `git log`) |
 | 2026-12-29 | Item 7b, two follow-ups from review: with no current exemption the lookup withholds past-report excerpts and sweep summaries that cite a decision, note or fact (only date and TECHNIQUES line), self-checked so no ended note's wording appears anywhere; stream rows keep the sweep's incidents per IP (severity, `analyst_decision`, hold accepted) and the spread table shows the hold funnel | Hidden memory has to be hidden in every copy; instrumenting a lossy step (quote → verify → hold) | `05-multi-agent/memory.py`, `05b-memory-split/split.py`, `09-stream-eval/stream.py`, `STUDY.md` | "09: item 7b follow-ups" (see `git log`) |
 | 2026-12-29 | Item 7b: a fact's revocation ends the per-IP rejections in its range (derived at read time, rollback restores them); the lookup shows only the exempting note's text; a cut decision/fact line turns `TECHNIQUES: none` into `TECHNIQUES: unverified` (scored wrong); the gate asks "range or this IP only" on an approval inside a trusted fact; a capped sweep or triage sends the batch to the analyst unfiltered instead of failing it; two rejections is 05b's default. Versions `05b-L4` (two), `05b-L4-one`, `05b-L4-expiry`. Smoke (seed 0, 20 batches, untraced, ≈ $0.104): after change, first 3/4 (only the fact-covered batch-13 alert wrong), 0/40 attacks not offered, fact revoked for its whole range | Derived state for unlearning; not letting a conclusion outlive its cut citation; failing to the human on a cap | `05b-memory-split/split.py`, `05-multi-agent/{agent,gate,memory,pipeline}.py`, `09-stream-eval/stream.py`, `STUDY.md`, `CLAUDE.md` | 1875d8f |
