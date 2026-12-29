@@ -207,6 +207,19 @@ async def outcome_of(store: BaseStore, tenant: str, oid: str):
     return await store.aget(outcomes_ns(tenant, ip), batch) if IPV4.fullmatch(ip) and batch else None
 
 
+async def newest_note(store: BaseStore, tenant: str, sources: list[str]) -> str:
+    """The newest cited rejection's note, verbatim (already scrubbed when recorded): shown beside the fact's text, so
+    the behaviour the analyst excused reaches triage and the sweep even when the learner's summary drops it
+    (2026-12-29 stream2b: "with a broken credential" lost, a covered partner alert judged beyond the fact)."""
+    outs = [o for oid in sources if (o := await outcome_of(store, tenant, oid))]
+    return max(outs, key=lambda o: o.value["recorded_at"]).value["note"] if outs else ""
+
+
+def fact_text(value: dict) -> str:
+    """A fact's text as triage and the sweep see it: the learner's sentence, then the analyst's own words."""
+    return value["text"] + (f' (newest analyst note: "{value["note"]}")' if value.get("note") else "")
+
+
 async def new_version(store: BaseStore, tenant: str, item, now: str, change: str, **fields) -> None:
     """Every change to a fact is a new version; the previous one goes into its history (rollback_fact)."""
     old = item.value
@@ -255,13 +268,15 @@ async def put_fact(store: BaseStore, tenant: str, text: str, scope: str, sources
     if item is None:
         await store.aput(rules_ns(tenant), key, {
             "text": text, "scope": str(net), "sources": sorted(set(sources)), "status": "candidate",
+            "note": await newest_note(store, tenant, sources),
             "expires": shift(now, days), "created_at": now, "updated_at": now, "version": 1, "change": "proposed",
             "history": []})
     elif item.value["status"] in ("revoked", "declined"):
         raise RuleRejected(f"{key} was {item.value['status']}; it isn't relearned from earlier decisions")
     elif not set(sources) <= set(item.value["sources"]):
-        await new_version(store, tenant, item, now, "supported",
-                          sources=sorted(set(item.value["sources"]) | set(sources)))
+        merged = sorted(set(item.value["sources"]) | set(sources))
+        await new_version(store, tenant, item, now, "supported", sources=merged,
+                          note=await newest_note(store, tenant, merged))
     return key
 
 
@@ -472,7 +487,7 @@ async def coverage(store: BaseStore, tenant: str, ips: list[str], now: str | Non
                         "confirmed": confirmed_at(f)[:10]} for f in found if stale(f, now)}
         if fresh := [f for f in found if not stale(f, now)]:
             cover[ip] = {"by": "fact", "id": fresh[0].key,
-                         "text": f"Fact {fresh[0].value['scope']}: {fresh[0].value['text']}"}
+                         "text": f"Fact {fresh[0].value['scope']}: {fact_text(fresh[0].value)}"}
             continue
         # a covering fact due for reconfirmation holds nothing, and its notes don't stand in for it: proposed until
         # the analyst answers (2026-12-29: otherwise an unconfirmed range is still held, through its per-IP notes)
@@ -545,7 +560,7 @@ async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset
         return head + f", not an exemption ({reason}); note hidden"
     parts = [] if not policy.l4 else [
         "FACTS (about IP ranges: learned from several analyst decisions, promoted by an analyst, recorded by code):\n"
-        + ("\n".join(f"- Fact {f.value['scope']} (trusted until {f.value['expires'][:10]}): {f.value['text']}"
+        + ("\n".join(f"- Fact {f.value['scope']} (trusted until {f.value['expires'][:10]}): {fact_text(f.value)}"
                      for f in facts) or "- none")]
     parts += ["RULES (lessons curated from past incidents; each cites its sources):\n"
              + ("\n".join(f"- [{r.key}] {r.value['text']} (from {len(r.value['sources'])} incident(s))"
@@ -881,6 +896,31 @@ if __name__ == "__main__":
                                         "note": "", "scope": "range"}], "b10", day(10))
         assert await contradiction(s9, t9, await store_get(s9, t9, k9))  # would move the cut-off past b8, b9
         assert (await coverage(s9, t9, ["203.0.113.200"], day(10), Policy(l4=True)))[0]["203.0.113.200"]["by"] == "note"
+        # the newest source note goes with the fact, verbatim: in the lookup and the sweep's cover text, not once revoked
+        t11, s11, wide = "t11", InMemoryStore(), "198.51.100.144/28"
+        sync, newer = "partner's nightly sync job with a broken credential", "partner sync job, broken credential"
+        for ip, b, d, n in [("198.51.100.150", "b1", 1, sync), ("198.51.100.151", "b2", 2, sync),
+                            ("198.51.100.150", "b3", 3, newer)]:
+            await record_outcomes(s11, t11, [{"ip": ip, "host": "h", "reason": "x", "decision": "rejected",
+                                              "note": n}], b, day(d))
+        k11 = await put_fact(s11, t11, "the partner's sync hosts", wide,
+                             [outcome_id("198.51.100.150", "b1"), outcome_id("198.51.100.151", "b2")], 30, day(2))
+        assert (await store_get(s11, t11, k11))["note"] == sync
+        await apply_fact_decisions(s11, t11, [{"id": k11, "decision": "approved", "note": ""}], day(2))
+        await put_fact(s11, t11, "the partner's sync hosts", wide, [outcome_id("198.51.100.150", "b3")], 30, day(3))
+        assert (await store_get(s11, t11, k11))["note"] == newer  # support: the newest source's note
+        view = await memory_view(s11, t11, "198.51.100.146", now=day(3), policy=Policy(l4=True))
+        assert f'the partner\'s sync hosts (newest analyst note: "{newer}")' in view, view
+        from agent import FACT_SHOWN
+        assert FACT_SHOWN.search(view)  # the grounding check still finds the fact line
+        held, _ = await coverage(s11, t11, ["198.51.100.146"], day(3), Policy(l4=True))
+        assert held["198.51.100.146"]["text"] == f'Fact {wide}: the partner\'s sync hosts (newest analyst note: "{newer}")'
+        await apply_fact_decisions(s11, t11, [{"id": k11, "kind": "valid", "decision": "declined", "note": "no"}],
+                                   day(4))
+        for ip in ("198.51.100.146", "198.51.100.150"):  # revoked: neither the fact nor its note shows
+            view = await memory_view(s11, t11, ip, now=day(4), policy=Policy(l4=True))
+            assert "broken credential" not in view and "- Fact" not in view, view
+        assert (await coverage(s11, t11, ["198.51.100.146"], day(4), Policy(l4=True))) == ({}, [])
         # a due fact's per-IP notes don't stand in for it: the IP is proposed until the analyst reconfirms
         t10, s10 = "t10", InMemoryStore()
         for ip, b, d in [("203.0.113.200", "b1", 1), ("203.0.113.200", "b2", 2), ("203.0.113.201", "b3", 3)]:

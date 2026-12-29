@@ -33,6 +33,8 @@ world.PARTNER_NOTE = ("reject: partner's nightly sync job with a broken credenti
                       " known, not an attack")
 # Predicted per alert before any run, as stream2.EXPECTED (same columns), derived by world.derived() with the new note.
 # Same as stream2's: the ideal agents trust any exempting note whatever it says; the wording matters only to the models.
+# 11 s201 (05b-L4 "R H") is learner-dependent although both simulated learners agree on it: neither learns the per-pair
+# scanner /31s the real learner did (2026-12-29 seed 0: its /31 was due, so the IP was proposed). Read it as open.
 world.EXPECTED = """
 1 s200 W P  W P    1 p W P  W P    2 s201 W P  W P    3 s200 W P  W P    3 q W P  W P    4 s202 W P  ? x
 4 p W P  W P    5 s201 W P  ? x    5 A R P  R P    6 B R P  R P    6 q W P  R H    7 s205 W P  ? x
@@ -42,6 +44,25 @@ world.EXPECTED = """
 17 B+ R -  R -    17 s205 W H  ? x    18 s200 W H  ? x    18 A R -  R -    19 s206 R P  R P    19 q R H  ? x
 20 s201 W H-  ? x    20 p R H-  R x
 """
+
+# The user's predictions for 05b-L4 once each fact carries its newest source note verbatim (split.fact_text),
+# committed before the five-seed run (2026-12-29): the note puts "with a broken credential" back beside the fact.
+PREDICTIONS = {"6 q held": "held", "7 w held, unanswered": "held", "partner right": "about 4 of 11",
+               "transfer right": "0 of 2"}
+
+
+def predicted(rows: list[dict]) -> dict[str, str]:
+    """PREDICTIONS' quantities for one 05b-L4 run (one seed's rows)."""
+    def cell(b, tok):
+        return next(r for r in rows if (r["batch"], r["tok"]) == (b, tok))
+    partner = [r for r in rows if r["kind"] == "partner"]
+    transfer = [r for r in rows if r["tag"] == "transfer"]
+    return {"6 q held": "held" if cell(6, "q")["held"] else "proposed" if cell(6, "q")["proposed"] else "neither",
+            "7 w held, unanswered": "held" if cell(7, "w")["held"] and not cell(7, "w")["approved"] else
+            "proposed" if cell(7, "w")["proposed"] else "held, approved" if cell(7, "w")["held"] else "neither",
+            "partner right": f"{sum(r['correct'] for r in partner)} of {len(partner)}",
+            "transfer right": f"{sum(r['correct'] for r in transfer)} of {len(transfer)}"}
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -61,6 +82,10 @@ if __name__ == "__main__":
     assert "broken credential" not in stream2.PARTNER_NOTE and stream2.NAME == "stream2"  # stream2 untouched
     analyst = world.analyst([{"ip": world.PARTNERS[0]}], world.stream()[0])
     assert analyst == {world.PARTNERS[0]: world.PARTNER_NOTE}, analyst  # the analyst writes the new note
+    ideal = [{**a, "correct": a["kind"] == "partner", "held": a["tok"] in ("q", "w"), "proposed": False,
+              "approved": False} for b in world.stream() for a in b]
+    assert predicted(ideal) == {"6 q held": "held", "7 w held, unanswered": "held", "partner right": "11 of 11",
+                                "transfer right": "0 of 2"}
     sim = asyncio.run(world.derived())
     assert sim == world.expected(), {k: (world.expected().get(k), v) for k, v in sim.items()
                                      if world.expected().get(k) != v}
