@@ -206,6 +206,23 @@ async def stream(graph, payload, config) -> dict | None:
     return None
 
 
+def ask_analyst(paused: dict, ask=input) -> dict | str:
+    """The gate's question at the terminal, one prompt per proposal, held IP, scope (item 7b) and fact."""
+    answer = {p["ip"]: ask(f"  {p['ip']}  {p['reason']}\n  approve / reject? > ").strip() for p in paused["proposals"]}
+    for h in paused.get("held", []):  # 05b: held back by an analyst decision; Enter keeps it held
+        answer[h["ip"]] = ask(f"  held: {h['ip']}  {h['reason']}  (analyst decision: \"{h['decision']}\")\n"
+                              f"  Enter to keep held, or approve > ").strip()
+    for r in paused.get("revokes", []):  # 05b L4 (item 7b): approving this IP would revoke a trusted fact
+        if answer.get(r["ip"], "").partition(":")[0].strip().lower() == "approve":
+            answer[f"scope {r['ip']}"] = ask(f"  approving {r['ip']} revokes {r['fact']}: end it for the whole range "
+                                             f"or this IP only? range / ip (Enter: range) > ").strip()
+    for f in paused.get("facts", []):  # 05b L4: a fact learned from several decisions, offered for promotion
+        answer[f["id"]] = ask(f"  promote fact {f['scope']}: {f['text']}\n"
+                              f"  (from {len(f['sources'])} decisions)  approve / reject / Enter to ask later > ").strip()
+    # Command(resume={}) wouldn't resume (an empty dict reads as a map of interrupt ids): send a non-dict
+    return {k: v for k, v in answer.items() if v} or "no answers"
+
+
 async def main(alerts: list[str] = ALERTS, memory: Memory = INCIDENTS) -> None:
     # InMemorySaver: the approval happens in this process. A Postgres saver would let it wait for a later process
     config = {"configurable": {"thread_id": uuid.uuid4().hex}}
@@ -219,16 +236,7 @@ async def main(alerts: list[str] = ALERTS, memory: Memory = INCIDENTS) -> None:
             print(f"[grounding] IDs never retrieved: {sorted(check['unretrieved_ids']) or 'none'}")
         if paused:  # the reports are already in the checkpoint: read them first, then decide
             print(f"\n{paused['question']}")
-            answer = {p["ip"]: input(f"  {p['ip']}  {p['reason']}\n  approve / reject? > ").strip()
-                      for p in paused["proposals"]}
-            for h in paused.get("held", []):  # 05b: held back by an analyst decision; Enter keeps it held
-                answer[h["ip"]] = input(f"  held: {h['ip']}  {h['reason']}  (analyst decision: \"{h['decision']}\")\n"
-                                        f"  Enter to keep held, or approve > ").strip()
-            for f in paused.get("facts", []):  # 05b L4: a fact learned from several decisions, offered for promotion
-                answer[f["id"]] = input(f"  promote fact {f['scope']}: {f['text']}\n"
-                                        f"  (from {len(f['sources'])} decisions)  approve / reject / Enter to ask later > ").strip()
-            # Command(resume={}) wouldn't resume (an empty dict reads as a map of interrupt ids): send a non-dict
-            await stream(graph, Command(resume={k: v for k, v in answer.items() if v} or "no answers"), config)
+            await stream(graph, Command(resume=ask_analyst(paused)), config)
         print("\n[actions]", *(await graph.aget_state(config)).values.get("actions", []), sep="\n  ")
 
 
@@ -255,6 +263,15 @@ async def selfcheck() -> None:
     ask = out["__interrupt__"][0].value
     assert [p["ip"] for p in ask["proposals"]] == ["203.0.113.201", "198.51.100.9"] and ask["held"] == [], ask
     assert len(out["capped"]) == 3 and all(r.endswith(UNVERIFIED) for r in out["reports"]), out["capped"]
+    # the scope question at the terminal: asked only for an approval that would revoke a fact; Enter means range
+    q = {"proposals": [{"ip": "203.0.113.201", "reason": "r"}, {"ip": "198.51.100.9", "reason": "r"}],
+         "revokes": [{"ip": "203.0.113.201", "fact": "fact:203.0.113.192/28"}, {"ip": "198.51.100.9", "fact": "f"}]}
+    replies = iter(["approve: contract ended", "reject", "ip"])
+    asked = []
+    got = ask_analyst(q, lambda prompt: asked.append(prompt) or next(replies))
+    assert got == {"203.0.113.201": "approve: contract ended", "198.51.100.9": "reject", "scope 203.0.113.201": "ip"}
+    assert len(asked) == 3 and "whole range or this IP only" in asked[2]  # no scope question for the rejection
+    assert ask_analyst({"proposals": []}, None) == "no answers"
     print("ok")
 
 
