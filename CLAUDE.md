@@ -60,7 +60,8 @@ an approval inside a fact, a capped batch goes to the analyst unfiltered, two re
 change, first 15/20. Item 8 (2026-12-29, built, not run): code finds the cover, the sweep answers a required yes/no, facts
 need reconfirming, held attacks scored apart; `stream2.py` is a harder second stream with predictions. After its first run (2026-12-29): a note must name the behaviour it excuses (stream2's partner note didn't);
 `stream2b.py` reruns it with the credential named; the gate asks scope for facts offered in the same question; a due fact's
-notes don't hold its IPs. Stream scripts are untraced by default (`LANGSMITH_TRACING=true` to trace). Runs are untraced until the LangSmith monthly limit resets (user-approved).
+notes don't hold its IPs. Stream scripts are untraced by default (`LANGSMITH_TRACING=true` to trace). Last paid Week 9 run (2026-12-29): stream2b, 5 seeds;
+facts now carry their newest source note; open items listed as future work in STUDY.md ("Week 9: open items"). Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,

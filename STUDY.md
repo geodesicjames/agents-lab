@@ -2738,6 +2738,49 @@ A `/31` with only one rejected address can never be promoted. `independent()` (`
 - partner about 4 of 11;
 - transfer still 0 of 2, since the note names no range.
 
+#### stream2b, five seeds, with fact notes (2026-12-29): Week 9's last paid run
+
+**Setup.** 05b and 05b-L4 on seeds 0–4, untraced, ≈ $0.919. Seeds on stream2b are repeats of one order with the alerts shuffled within each batch, so the spread is mostly the models' variance. Results: `09-stream-eval/results/20261229T205811-stream2b-claude-haiku-5-5.json`. Nothing was tuned after the run.
+
+| seed | 05b right | 05b-L4 right | L4 partner | L4 transfer | L4 scanner fact | L4 `compare()` match/differ/open | L4 arrived held (approved) | L4 benign asked |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 42/60 | 47/60 | 4/11 | 2/2 | /29 | 26/1/11 | 3 (1) | 13/23 |
+| 1 | 42/60 | 47/60 | 4/11 | 2/2 | /29 | 25/2/11 | 3 (1) | 14/23 |
+| 2 | 42/60 | 40/60 | 4/11 | 0/2 | four /31s | 24/3/11 | 4 (2) | 19/23 |
+| 3 | 42/60 | 40/60 | 4/11 | 0/2 | four /31s | 24/3/11 | 4 (2) | 19/23 |
+| 4 | 42/60 | 47/60 | 4/11 | 2/2 | /29 | 26/1/11 | 3 (1) | 13/23 |
+
+**05b.** Almost the same every time: 42/60 and partner 7/11 on all five, with 37–38 of 38 cells matching `EXPECTED`. Covered partner alerts got "no" 33 of 35 times. Attacks arrived held: 24 of 185 (15 approved); none not offered.
+
+**05b-L4.** The runs split two ways, on which scanner range the learner chose:
+- **The /29 runs (seeds 0, 1, 4): 47/60.** The learner proposed `203.0.113.200/29` from .200 and .201 at batch 2, and it was promoted at batch 3. On seed 0 the analyst approved the compromised .203 on batch 8 "for this IP only", which fix 1 now asks, and the same gate reconfirmed the fact. It held until the contract change. Transfer was 2/2 (.205 and .206 are inside the /29).
+- **The /31 runs (seeds 2, 3): 40/60.** The learner proposed one /31 per pair. Only `.200/31` could be promoted; the others have a single rejected IP. Transfer was 0/2.
+
+Across all five, the summed table shows 0 attacks not offered of 185. 17 arrived held (7 approved), and 7 w was held and unanswered every time.
+
+**Predictions, scored** (`predicted()`):
+
+| Prediction | Result |
+| --- | --- |
+| 6 q held | 2 of 5. The fact covered it every time, but the sweep said "beyond" on seeds 1–3 even with the note shown; triage got 6 q right in all five |
+| 7 w held, unanswered | 5 of 5 |
+| partner about 4 of 11 | 4 of 11 on all five |
+| transfer 0 of 2 | 2 of 5 (the /31 runs); the /29 runs got 2/2 |
+
+**Correction to "transfer was copying, not inferring".** The learner can infer a covering range from notes that name none: a /29 in 3 of 5 seeds here. The 0 of 4 on stream2 and the stream2b seed 0 run came from two other causes. On stream2 an inferred /29 was revoked in the same gate it was promoted in (the scope gap, now fixed). On the earlier stream2b seed 0 run the learner happened to choose /31s. So transfer without a named range depends on which range the learner picks, and it isn't reliable. The first stream's 10/10 still shows only that a stated range gets copied.
+
+**Fact notes.** With the note beside the fact, the sweep's "no" on fact-covered partner alerts went from 0 of 4 (stream2b seed 0, no note) to 7 of 15. On 05b, where the note itself covers the IP, it was 33 of 35. So the note helps, but a fact line is still read more strictly than the note on its own. One seed of the earlier run is too little to say more.
+
+#### Week 9: open items (future work, not fixed)
+
+- **The simulation's learners.** `simulate()` has two learners, one using named ranges and one inferring the `/28`. The real learner also infers `/29`s and per-pair `/31`s. Cells that depend on them, such as 11 s201 and transfer, need a learner for each range it actually picks.
+- **Ranges that can never be promoted.** A `/31` with one rejected IP stays a candidate for good. `put_fact` could refuse or flag a range that can't reach two independent IPs, or the learner could be told why. Measure first.
+- **The learner's fact text.** It drops the excused behaviour. The note is now shown beside it, but the sweep still judged fact-covered partner alerts "beyond" 8 of 15 times. Whether to ask the learner for the behaviour (a prompt change) needs its own measured run.
+- **The partner after the wrong fact's revocation.** Partner 4/11 on every run. A revocation ends the notes for the whole range, the partner's own two IPs included. The partner `/31` was never proposed after the `/28` was revoked, so no fact ever covered the partner again. A narrower fact needs fresh rejections and a learner that offers it.
+- **A fact's note in a decision line.** A report could quote the fact's note as an "Analyst decision". Grounding would cut that line, because no exempting outcome backs it, and the report would be marked unverified. That isn't seen yet; watch the lines `unsourced_decisions` cuts.
+- **Orders.** stream2's seeds are repeats; different batch orders on stream2 are untested. The old stream ran with the item 8 code on one order only (seed 1), not all five.
+- **CI.** The Week 8 suite (`08-evals`) hasn't run on the item 8 and post-run code. Ask at the next Monday check-in (2027-01-04).
+
 ### 3.19 Week 10 plan: kill and resume (`10-kill-resume/`, not built)
 
 **Purpose.** A module of its own after Week 9 (planned 2026-12-24, from the user's long-horizon agents topic): does a long run survive being interrupted? Nothing in agents-lab does yet. 06's research agent has no checkpointer and a fresh `workspace/<run>/` per run (`06-deep-agents/research.py:160-162`), and 05's paused approval lives in an `InMemorySaver` (`05-multi-agent/pipeline.py:161`), so a crash means starting over.
@@ -2860,6 +2903,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-29 | Week 9's last paid run: stream2b seeds 0–4, 05b and 05b-L4 (≈ $0.919, untraced). 05b: 42/60 on every seed. 05b-L4: two outcomes by learned range, /29 (47/60, transfer 2/2) or per-pair /31s (40/60, 0/2). Predictions: 6 q held 2/5, 7 w held and unanswered 5/5, partner 4/11 5/5, transfer 0/2 only 2/5. "Copying, not inferring" corrected: the learner can infer a /29, and the earlier 0 of 4 came from the same-gate scope gap and learner variance. Week 9 open items listed as future work | Reading a spread across repeats; correcting a finding when more data contradicts it | `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-29 | stream2b seed 0 written up (≈ $0.189): partner covered → "no" 9 of 11 (stream2: 1 of 11); 11 s201 marked learner-dependent. Findings: the learner's partner fact drops "with a broken credential" (6 q judged beyond it, 7 w not held, likely only because the fact was vague); transfer 10/10 with a named range vs 0 of 4 without, so it was copying, not inferring; a /31 with one rejected IP can never be promoted. Each fact now stores its newest source note verbatim and shows it in the lookup and the sweep's yes/no (hidden once revoked). 05b-L4 predictions committed before the five-seed run | Keeping the human's words next to a model's summary of them; reading a past success for what it actually showed | `05b-memory-split/split.py`, `09-stream-eval/stream2b.py`, `STUDY.md` | 451ea08 |
 | 2026-12-29 | First stream2 run written up (05b, 05b-L4; with one order of the old stream, ≈ $0.384): facts learned, `compare()` misses, attacks arrived held, benign asked. Finding: stream2's partner note didn't name the broken credential, and covered partner alerts got "no" 1 of 11 times (old stream 12 of 12): a note must name the behaviour it excuses. Fixes: the gate asks the scope for facts offered in the same question; a covering fact due for reconfirmation proposes the IP instead of falling back to its notes. `stream2b.py` (stream2 with the credential named; predictions regenerated). Stream scripts untraced by default | Exemptions read literally; same-gate ordering of promotion and approval; a lapsed lesson can't be propped up by the records it summarised | `05-multi-agent/gate.py`, `05b-memory-split/split.py`, `09-stream-eval/{stream,stream2b}.py`, `STUDY.md`, `CLAUDE.md` | 39908ba |
 | 2026-12-29 | Item 8 fixes before the first stream2 run (no model calls). `notes_ended` uses the analyst's `ended_before` first, so an approval after "no longer valid" can't erase newer rejections (self-check). stream2's `EXPECTED` is derived by `simulate()`: the real graph, store, gate and analyst with ideal agents, two learners, `?` where they differ, asserted in the self-check. Corrected cells: four already-blocked alerts, 4 s202 / 5 s201 / 16 p open; the partner is 4 of 11 for 05b-L4. The neighbour fails on `svc_sync` like the partner. Seeds on stream2 are repeats. `ask_analyst` asks "still valid?" | Checking predictions against the code that will be measured, not by hand; one source of truth for a cut-off | `05b-memory-split/split.py`, `05-multi-agent/pipeline.py`, `09-stream-eval/stream2.py`, `STUDY.md` | 9026fa5 |
@@ -4090,6 +4134,14 @@ On the first stream every scanner note names 203.0.113.192/28, and `LEARN_SYSTEM
 <details><summary>Answer</summary>
 
 The note is the analyst's own words, recorded by code and scrubbed. The sentence is a model's summary of them, and the run showed the summary losing the one phrase (the broken credential) that the sweep's yes/no depends on. Showing both keeps provenance: the reader sees what was decided and how it was summarised, without trusting the summary alone. A prompt change might fix one wording and lose another, and would need its own measurement. Once the fact is revoked, nothing it says may exempt anything. Its note must not reach the reader through the fact line either, just as the per-IP notes it ended are hidden (item 7b).
+
+</details>
+
+149. On stream2b's five seeds, 05b-L4 scored 47/60 three times and 40/60 twice, while 05b scored 42/60 every time. What explains the split, and what does it say about per-seed averages for a learning agent?
+
+<details><summary>Answer</summary>
+
+The split follows one model decision early in the stream: which range the learner proposes from the first two scanner rejections. A /29 can be promoted, covers the transfer scanners, and holds until the contract ends. Per-pair /31s mostly can't be promoted (one rejected IP each), so the scanners stay proposed. Everything after follows from that one choice through code. 05b has no learner, so its runs differ only by small judgment calls. An average of 44.2/60 would describe neither mode. For a system that learns, report the distribution and its cause: an early, compounding decision is a branch point, not noise.
 
 </details>
 
