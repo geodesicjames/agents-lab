@@ -63,7 +63,10 @@ need reconfirming, held attacks scored apart; `stream2.py` is a harder second st
 notes don't hold its IPs. Stream scripts are untraced by default (`LANGSMITH_TRACING=true` to trace). Last paid Week 9 run (2026-12-29): stream2b, 5 seeds;
 facts now carry their newest source note; open items listed as future work in STUDY.md ("Week 9: open items").
 **Week 9 done (2026-12-29)**: Week 8 suite on the final code, Haiku untraced, 29/29 with MEMORY=05 and with MEMORY=05b. Next:
-Week 10 (kill and resume). Runs are untraced until the LangSmith monthly limit resets (user-approved).
+Week 10 (kill and resume).
+Week 10 (started 2026-12-29): `10-kill-resume/probe_subagent.py` (no model calls) shows a deep agent's researcher subagent
+resumes from its own checkpoint after a hard kill (Postgres, `durability="sync"`): only the in-flight tool call reruns.
+Next: opt-in resume parameters in 06's `research.py`, then the kill experiment (36 runs ≈ $2–3, needs a yes). Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -92,7 +95,7 @@ Week 10 (kill and resume). Runs are untraced until the LangSmith monthly limit r
   feedback); 5 shuffled streams with spread and one-store ablations; the sweep reading 05b's memory with code guards and
   gate-level scoring; then L4 rules (range scope, outcome ids as sources, promotion gate; plus a bad-feedback defence for per-IP
   exemptions: expiring notes, ≥2 independent outcomes; and the facts store, source and expiry, folded in on 2026-12-28).
-- **Week 10 — Kill and resume (added 2026-12-24, from the user's long-horizon agents topic).** Does a long run survive
+- **Week 10 — Kill and resume (added 2026-12-24, from the user's long-horizon agents topic; started 2026-12-29).** Does a long run survive
   being interrupted? On 06's `large.log` task (six attackers, baseline 4/4, ≈ $0.05–0.07): kill (`os._exit` in a
   subprocess) after the first researcher's notes, midway through a researcher, and just after a notes write before the
   researcher returns (files and checkpoint disagree); recover with files as they are, files
@@ -139,4 +142,5 @@ Week 10 (kill and resume). Runs are untraced until the LangSmith monthly limit r
 - `09-stream-eval/` — Week 9: `stream.py` (ordered 60-alert stream, memory carried across batches, scripted analyst at the
   gate; versions none / 05 / 05b / ceiling / L4; `results/` gitignored), `stream2.py` (item 8's harder stream, reusing
   stream.py's runner; `EXPECTED` per-alert predictions), `stream2b.py` (stream2 with the partner note naming its behaviour)
+- `10-kill-resume/` — Week 10: `probe_subagent.py` (subagent checkpointing under a hard kill; fake models, Postgres)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
