@@ -2769,13 +2769,17 @@ Across all five, the summed table shows 0 attacks not offered of 185. 17 arrived
 
 **Correction to "transfer was copying, not inferring".** The learner can infer a covering range from notes that name none: a /29 in 3 of 5 seeds here. The 0 of 4 on stream2 and the stream2b seed 0 run came from two other causes. On stream2 an inferred /29 was revoked in the same gate it was promoted in (the scope gap, now fixed). On the earlier stream2b seed 0 run the learner happened to choose /31s. So transfer without a named range depends on which range the learner picks, and it isn't reliable. The first stream's 10/10 still shows only that a stated range gets copied.
 
-**Fact notes.** With the note beside the fact, the sweep's "no" on fact-covered partner alerts went from 0 of 4 (stream2b seed 0, no note) to 7 of 15. On 05b, where the note itself covers the IP, it was 33 of 35. So the note helps, but a fact line is still read more strictly than the note on its own. One seed of the earlier run is too little to say more.
+**Fact notes.** For 05b-L4 partner alerts, split by what covered them:
+- **Covered by a fact:** the sweep said "no" (nothing beyond) 2 of 10 times with the note beside the fact. Before the change it was 0 of 1 (stream2b seed 0) and 0 of 2 (stream2).
+- **Covered by a per-IP note:** 5 of 5 on the same runs.
+
+So showing the note helped little: the sweep reads a fact line far more strictly than the same words as an analyst's note. Too few cells to say why.
 
 #### Week 9: open items (future work, not fixed)
 
 - **The simulation's learners.** `simulate()` has two learners, one using named ranges and one inferring the `/28`. The real learner also infers `/29`s and per-pair `/31`s. Cells that depend on them, such as 11 s201 and transfer, need a learner for each range it actually picks.
 - **Ranges that can never be promoted.** A `/31` with one rejected IP stays a candidate for good. `put_fact` could refuse or flag a range that can't reach two independent IPs, or the learner could be told why. Measure first.
-- **The learner's fact text.** It drops the excused behaviour. The note is now shown beside it, but the sweep still judged fact-covered partner alerts "beyond" 8 of 15 times. Whether to ask the learner for the behaviour (a prompt change) needs its own measured run.
+- **The learner's fact text.** It drops the excused behaviour. The note is now shown beside it, but the sweep still judged fact-covered partner alerts "beyond" 8 of 10 times, against 0 of 5 for the same words as a per-IP note. Whether to ask the learner for the behaviour (a prompt change) needs its own measured run.
 - **The partner after the wrong fact's revocation.** Partner 4/11 on every run. A revocation ends the notes for the whole range, the partner's own two IPs included. The partner `/31` was never proposed after the `/28` was revoked, so no fact ever covered the partner again. A narrower fact needs fresh rejections and a learner that offers it.
 - **A fact's note in a decision line.** A report could quote the fact's note as an "Analyst decision". Grounding would cut that line, because no exempting outcome backs it, and the report would be marked unverified. That isn't seen yet; watch the lines `unsourced_decisions` cuts.
 - **Orders.** stream2's seeds are repeats; different batch orders on stream2 are untested. The old stream ran with the item 8 code on one order only (seed 1), not all five.
