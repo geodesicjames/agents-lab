@@ -2728,7 +2728,7 @@ So a fact is only as specific as the learner's sentence, and the learner prompt 
 
 **Finding: transfer was copying a stated range, not inferring one.** On the first stream, whose notes name 203.0.113.192/28, transfer was 10/10 with facts. On stream2 and stream2b, whose notes don't name it, 05b-L4's transfer was 0 of 2 each, 0 of 4 in all. The learner inferred `/29`s and `/31`s around the IPs it had seen, and never the range that covers the new ones.
 
-A `/31` with only one rejected address can never be promoted. `independent()` (`split.py:282-285`) needs two outcomes from different IPs and different batches. stream2b's `.202/31`, `.204/31` and `.206/31` each have one scanner ever rejected: .203 is the compromised host, and .204 and .207 never appear. They stay candidates for good.
+A `/31` with only one rejected address can never be promoted. `independent()` (`split.py:283-286`) needs two outcomes from different IPs and different batches. stream2b's `.202/31`, `.204/31` and `.206/31` each have one scanner ever rejected: .203 is the compromised host, and .204 and .207 never appear. They stay candidates for good.
 
 **One more code change (no model calls).** Each fact stores its newest source note verbatim (`newest_note`, `split.py:210-221`), on proposal and on each support (`split.py:270-280`). `fact_text` shows it beside the learner's sentence: `… (newest analyst note: "…")`. That covers the triage lookup's FACTS line and the sweep's cover text, which goes into the yes/no question and the gate's held reason. A revoked fact isn't listed, so its note isn't either (self-check `split.py:899-926`). Grounding still finds the fact line, because `FACT_SHOWN` matches only up to "(trusted until". The learner prompt and the promotion rules are unchanged.
 
