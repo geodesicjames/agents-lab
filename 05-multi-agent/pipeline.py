@@ -7,9 +7,12 @@
 
 remember saves each triage report to the store (memory.py); the next run's triage agents can look it up by IP.
 approve proposes blocks for HIGH incidents and pauses (interrupt) for a human; act blocks the approved IPs (gate.py).
+If the sweep or a triage agent stops at its model-call cap, the batch goes on: that alert's report says it wasn't
+investigated, and the gate asks about every IP the alerts name, nothing held back (Week 9 item 7b).
 With 05b's L4 memory (Week 9 item 7) the gate also offers facts for promotion, and a learn node runs last:
 approve → act → learn → END, or approve → learn → END; it proposes facts about IP ranges from the batch's decisions.
 
+Self-check (no model calls): uv run python 05-multi-agent/pipeline.py --selfcheck
 Run:    uv run python 05-multi-agent/pipeline.py      (the two demo alerts in agent.ALERTS; memory in Postgres,
         so a second run sees the first run's reports)
 Studio: uv run langgraph dev  → graph "soc_pipeline", input {"alerts": ["<alert text>", ...]} (Studio's own store)
@@ -35,7 +38,8 @@ from langgraph.runtime import Runtime  # noqa: E402
 from langgraph.store.base import BaseStore  # noqa: E402
 from langgraph.types import Command, Send  # noqa: E402
 
-from agent import ALERTS, MCP_SERVERS, MODEL, NODE_RETRIES, SYSTEM, build_agent, grounding  # noqa: E402
+from agent import ALERTS, MCP_SERVERS, MODEL, NODE_RETRIES, SYSTEM, UNVERIFIED, build_agent, grounding  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 from attack import load_attack_store  # noqa: E402
 from correlate import (SWEEP_SYSTEM, Incident, ModelCallCap, build_correlator, logged_in, run_sweep,  # noqa: E402
                        with_other_activity)
@@ -56,6 +60,11 @@ BUILDERS = {"single": lambda tools, memory: build_agent([*tools, memory.tool], m
             "supervisor": lambda tools, memory: build_supervisor(tools),  # their researchers import 05's tool
             "handoffs": lambda tools, memory: build_handoffs(tools)}
 from tools import make_attack_tool, make_mitigations_tool  # noqa: E402
+
+
+def capped_report(why: str) -> str:
+    """The report for an alert whose triage stopped at its cap: says so, and isn't scored or read as a conclusion."""
+    return f"Not investigated: {why}. The gate asks the analyst about this alert's IP unfiltered.\n{UNVERIFIED}"
 
 
 class TriageInput(TypedDict):  # what each Send carries: one alert, not the whole batch
@@ -80,6 +89,7 @@ class BatchState(TypedDict):
     held: dict[str, str]  # 05b: IPs the gate holds back, with the analyst's note (sweep node, verified in code)
     fact_decisions: list[dict]  # 05b L4: the analyst's answer on each fact offered for promotion (gate.fact_decisions)
     actions: Annotated[list[str], operator.add]  # what the gate did: rejections from approve, blocks from act
+    capped: Annotated[list[str], operator.add]  # agents that stopped at their model-call cap: the gate asks unfiltered
 
 
 def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseCheckpointSaver | None = None,
@@ -100,12 +110,19 @@ def build_pipeline(tools, store: BaseStore | None = None, checkpointer: BaseChec
         try:
             result = await agent.ainvoke({"messages": [{"role": "user", "content": item["alert"]}]},
                                          config={"metadata": {"alert": item["index"]}})  # filter one alert in LangSmith
-        except ModelCallLimitExceededError as e:  # RuntimeError isn't retried: a runaway loop is paid for once
-            raise ModelCallCap(f"triage of alert {item['index']} hit its model-call cap: {e}") from e
+        except ModelCallLimitExceededError as e:  # not retried: a runaway loop is paid for once
+            # Week 9 item 7b: the batch goes on, and the gate asks the analyst about every alert's IP (gate.unfiltered).
+            # shortcut: the capped run's messages (and its cost) are lost; keep them if a cap needs debugging
+            why = f"triage of alert {item['index']} hit its model-call cap: {e}"
+            return {"triaged": [{**item, "messages": [HumanMessage(item["alert"]), AIMessage(capped_report(why))]}],
+                    "capped": [why]}
         return {"triaged": [{**item, "messages": transcript(result)}]}  # supervisor: subagents' messages too
 
     async def sweep(state: BatchState, runtime: Runtime[Context]) -> dict:
-        result = await run_sweep(correlator)
+        try:
+            result = await run_sweep(correlator)
+        except ModelCallCap as e:  # no incidents to trust and nothing held: the gate proposes every alert's IP
+            return {"incidents": [], "sweep_messages": [], "held": {}, "capped": [str(e)]}
         incidents = result["structured_response"].incidents
         held = {}
         if memory.exempt and runtime.store is not None and grep_log is not None:
@@ -215,5 +232,31 @@ async def main(alerts: list[str] = ALERTS, memory: Memory = INCIDENTS) -> None:
         print("\n[actions]", *(await graph.aget_state(config)).values.get("actions", []), sep="\n  ")
 
 
+async def selfcheck() -> None:
+    """No model calls: a batch whose sweep and triage agents all stop at their cap still reaches the gate, with every
+    alert's IP proposed and its report marked unverified (Week 9 item 7b)."""
+    import tempfile
+
+    from langgraph.store.memory import InMemoryStore
+
+    class Capped:  # stands in for an agent that hit its model-call cap
+        async def ainvoke(self, *a, **k):
+            raise ModelCallLimitExceededError(thread_count=0, run_count=41, thread_limit=None, run_limit=40)
+    global build_correlator
+    real = build_correlator, BUILDERS[TRIAGE]
+    build_correlator, BUILDERS[TRIAGE] = (lambda *a: Capped()), (lambda tools, memory: Capped())
+    try:
+        graph = build_pipeline([], InMemoryStore(), InMemorySaver())
+    finally:
+        build_correlator, BUILDERS[TRIAGE] = real
+    alerts = ["SIEM alert: failed SSH logins on web01 from 203.0.113.201.", "WAF alert: probes from 198.51.100.9."]
+    cfg = {"configurable": {"thread_id": "capped"}}
+    out = await graph.ainvoke({"alerts": alerts}, cfg, context=Context(blocklist=tempfile.mktemp()))
+    ask = out["__interrupt__"][0].value
+    assert [p["ip"] for p in ask["proposals"]] == ["203.0.113.201", "198.51.100.9"] and ask["held"] == [], ask
+    assert len(out["capped"]) == 3 and all(r.endswith(UNVERIFIED) for r in out["reports"]), out["capped"]
+    print("ok")
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(selfcheck() if "--selfcheck" in sys.argv else main())

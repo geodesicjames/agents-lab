@@ -188,9 +188,11 @@ NOTE_DAYS = 3  # the expiry defence. Not 7: the wrong rejection returns 4-6 days
 
 @dataclass(frozen=True)
 class Policy:
-    """What 05b's memory does with outcomes. Default: L3 as built in item 6 (one rejection with a note exempts its IP)."""
+    """What 05b's memory does with outcomes. Default: L3 with two rejections to exempt an IP (item 6 measured one)."""
     l4: bool = False  # facts: the FACTS lookup section, the gate's promotion question, the learn node
-    rejections: int = 1  # bad-feedback defence: rejections (in different batches, since the last approval) to exempt
+    # bad-feedback defence: rejections (in different batches, since the last approval) to exempt. 2 since item 7b: in
+    # item 7 it stopped the wrong rejection (0/200 attacks not offered) for fewer questions than note expiry
+    rejections: int = 2
     note_days: int | None = None  # bad-feedback defence: a rejection older than this no longer exempts its IP
 
 
@@ -282,18 +284,43 @@ async def all_facts(store: BaseStore, tenant: str) -> list:
     return [r for r in await store.asearch(rules_ns(tenant), limit=1000) if "scope" in r.value]
 
 
-async def contradicted(store: BaseStore, tenant: str, fact: dict) -> bool:
-    """An analyst approved blocking an IP inside the fact's range after the fact's first source: the range isn't,
-    or is no longer, all authorized. Ordered by recorded_at (wall clock), which follows the gate's real order."""
+async def contradiction(store: BaseStore, tenant: str, fact: dict) -> str:
+    """When an analyst first approved blocking an IP inside the fact's range after the fact's first source (its
+    recorded_at), or "": the range isn't, or is no longer, all authorized. An approval the analyst scoped to "this IP
+    only" (gate.scope_of) doesn't count. Ordered by recorded_at (wall clock), which follows the gate's real order."""
     firsts = [o.value["recorded_at"] for s in fact["sources"] if (o := await outcome_of(store, tenant, s))]
     since = min(firsts, default="")
-    return any(o.value["decision"] == "approved" and o.value.get("recorded_at", "") > since
-               and in_range(o.value["ip"], fact["scope"])
-               for o in await store.asearch((tenant, "outcomes"), limit=10_000))
+    return min((o.value["recorded_at"] for o in await store.asearch((tenant, "outcomes"), limit=10_000)
+                if o.value["decision"] == "approved" and o.value.get("recorded_at", "") > since
+                and o.value.get("scope") != "ip" and in_range(o.value["ip"], fact["scope"])), default="")
+
+
+async def contradicted(store: BaseStore, tenant: str, fact: dict) -> bool:
+    return bool(await contradiction(store, tenant, fact))
+
+
+async def notes_ended(store: BaseStore, tenant: str, ip: str) -> tuple[str, str]:
+    """(recorded_at, range): the IP's rejections recorded before this no longer exempt it, because a fact covering it
+    was revoked; ("", "") if none was. Derived at read time from the fact's status and the outcomes, never written:
+    rollback_fact (a mistaken revocation undone) brings the per-IP notes back with the fact."""
+    ended = [(await contradiction(store, tenant, f.value), f.value["scope"]) for f in await all_facts(store, tenant)
+             if f.value["status"] == "revoked" and in_range(ip, f.value["scope"])]
+    return max(ended, default=("", ""))
+
+
+async def range_facts(store: BaseStore, tenant: str, now: str) -> list[dict]:
+    """Trusted, unexpired facts ({id, scope}): the gate asks an approval inside one how much it ends."""
+    return [{"id": f.key, "scope": f.value["scope"]} for f in await all_facts(store, tenant)
+            if f.value["status"] == "trusted" and f.value["expires"] > now]
 
 
 async def trusted_facts(store: BaseStore, tenant: str, ip: str, now: str) -> list:
-    """Trusted, unexpired facts whose range covers the IP: what the lookup lists and the sweep may hold back by."""
+    """Trusted, unexpired facts whose range covers the IP: what the lookup lists and the sweep may hold back by.
+    None if the IP's newest decision is an approval: an analyst's word on this IP beats a lesson about its range
+    (that's how "this IP only" carves an IP out of a fact that stays trusted)."""
+    outs = await decisions(store, tenant, ip)
+    if outs and outs[0].value["decision"] == "approved":
+        return []
     return [f for f in await all_facts(store, tenant)
             if f.value["status"] == "trusted" and f.value["expires"] > now and in_range(ip, f.value["scope"])]
 
@@ -320,7 +347,8 @@ async def apply_fact_decisions(store: BaseStore, tenant: str, decided: list[dict
     for f in await all_facts(store, tenant):
         if f.value["status"] == "trusted" and await contradicted(store, tenant, f.value):
             await new_version(store, tenant, f, now, "revoked", status="revoked")
-            actions.append(f"Fact {f.value['scope']} revoked: an analyst approved a block inside its range")
+            actions.append(f"Fact {f.value['scope']} revoked: an analyst approved a block inside its range; "
+                           "earlier rejections inside it no longer exempt their IPs")
     return actions
 
 
@@ -347,8 +375,12 @@ don't speak for. An empty list is a fine answer."""
 async def current_rejections(store: BaseStore, tenant: str) -> list:
     """Each IP's rejections with notes since its newest approval, newest first: the evidence a fact may cite."""
     ips = sorted({o.value["ip"] for o in await store.asearch((tenant, "outcomes"), limit=10_000)})
-    return [o for ip in ips for o in takewhile(lambda o: o.value["decision"] == "rejected",
-                                                await decisions(store, tenant, ip)) if o.value["note"]]
+    out = []
+    for ip in ips:  # rejections a revoked fact ended aren't evidence either
+        ended, _ = await notes_ended(store, tenant, ip)
+        out += [o for o in takewhile(lambda o: o.value["decision"] == "rejected", await decisions(store, tenant, ip))
+                if o.value["note"] and o.value["recorded_at"] > ended]
+    return out
 
 
 async def learn_facts(store: BaseStore, tenant: str, outcomes: list[dict], now: str, prompts: list[str] = (),
@@ -385,7 +417,7 @@ async def learn_facts(store: BaseStore, tenant: str, outcomes: list[dict], now: 
     return actions
 
 
-FACTS = Facts(promotable, apply_fact_decisions, learn_facts)
+FACTS = Facts(promotable, apply_fact_decisions, learn_facts, range_facts)
 STORES = ("rules", "state", "outcomes", "log")
 
 
@@ -396,12 +428,16 @@ async def decisions(store: BaseStore, tenant: str, ip: str) -> list:
                   key=lambda o: (o.value["decided_at"], o.value.get("recorded_at", "")), reverse=True)
 
 
-def exemption(outs: list, now: str, policy: Policy = Policy()) -> tuple[object | None, str]:
+def exemption(outs: list, now: str, policy: Policy = Policy(), ended: tuple[str, str] = ("", "")) \
+        -> tuple[object | None, str]:
     """The IP's newest decision if it exempts the IP (a rejection with a note, and the policy's defences hold), else
-    None, with why not when a defence is what stopped it."""
+    None, with why not when a defence or a revoked fact (`ended`, from notes_ended) is what stopped it."""
     if not outs or outs[0].value["decision"] != "rejected" or not outs[0].value["note"]:
         return None, ""
-    run = [o for o in takewhile(lambda o: o.value["decision"] == "rejected", outs) if o.value["note"]]
+    if outs[0].value["recorded_at"] <= ended[0]:
+        return None, f"ended: fact {ended[1]} was revoked"
+    run = [o for o in takewhile(lambda o: o.value["decision"] == "rejected", outs)
+           if o.value["note"] and o.value["recorded_at"] > ended[0]]
     if len(run) < policy.rejections:
         return None, f"{len(run)} decision(s), {policy.rejections} needed"
     if policy.note_days and datetime.fromisoformat(now) - datetime.fromisoformat(outs[0].value["decided_at"]) \
@@ -424,7 +460,8 @@ async def exemptions(store: BaseStore, tenant: str, incidents: list, now: str | 
         if fact := next((f for f in facts if norm(f"fact {f.value['scope']}") in quote), None):
             out[i.ip] = f"Fact {fact.value['scope']}: {fact.value['text']}"
             continue
-        newest, _ = exemption(await decisions(store, tenant, i.ip), now, policy)
+        ended = await notes_ended(store, tenant, i.ip) if policy.l4 else ("", "")
+        newest, _ = exemption(await decisions(store, tenant, i.ip), now, policy, ended)
         if newest and norm(newest.value["note"]) in quote:
             out[i.ip] = newest.value["note"]
     return out
@@ -450,10 +487,23 @@ async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset
     log = f"No past incidents mention {ip}." if "log" in without else log
     if not facts and not rules and state is None and not outs and log.startswith("No past"):
         return f"No memory mentions {ip}."
-    # a rejection a defence stops is marked on every line of its run, so neither agent.OUTCOME nor a reader takes an
-    # older line of the same run as the newest decision
-    _, why = exemption(outs, now, policy)
-    run = set(map(id, takewhile(lambda o: o.value["decision"] == "rejected", outs))) if why else set()
+    # item 7b: a rejection's note is shown only on the one decision that exempts the IP. Every other rejection says
+    # why not, without its text: 2026-12-28, reports quoted ended or stopped notes, which grounding then had to cut
+    ended = await notes_ended(store, tenant, ip) if policy.l4 else ("", "")
+    exempting, why = exemption(outs, now, policy, ended)
+    run = set(map(id, takewhile(lambda o: o.value["decision"] == "rejected", outs)))
+
+    def outcome_line(o) -> str:
+        head = f"- {o.value['decided_at'][:10]} block {o.value['decision']}"
+        if not o.value["note"]:
+            return head + " (no note)"
+        if o.value["decision"] == "approved" or o is exempting:
+            return head + f": \"{o.value['note']}\""
+        reason = (f"ended: fact {ended[1]} was revoked" if o.value["recorded_at"] <= ended[0] else
+                  why if id(o) in run and o is outs[0] else
+                  "an earlier decision" if id(o) in run and exempting else
+                  why if id(o) in run else "a later approval")
+        return head + f", not an exemption ({reason}); note hidden"
     parts = [] if not policy.l4 else [
         "FACTS (about IP ranges: learned from several analyst decisions, promoted by an analyst, recorded by code):\n"
         + ("\n".join(f"- Fact {f.value['scope']} (trusted until {f.value['expires'][:10]}): {f.value['text']}"
@@ -472,10 +522,7 @@ async def memory_view(store: BaseStore, tenant: str, ip: str, without: frozenset
         parts.append(f"STATE (current picture from the latest runs):\n{ip}: none")
     parts.append("OUTCOMES (analyst decisions at the approval gate on blocking this IP, recorded by code; newest "
                  "first):\n"
-                 + ("\n".join(f"- {o.value['decided_at'][:10]} block {o.value['decision']}"
-                              + (f", not an exemption ({why})" if id(o) in run and o.value["note"] else "")
-                              + (f": \"{o.value['note']}\"" if o.value["note"] else " (no note)")
-                              for o in outs[:RULES_SHOWN]) or "- none"))
+                 + ("\n".join(map(outcome_line, outs[:RULES_SHOWN])) or "- none"))
     parts.append(f"LOG (past reports, evidence from earlier runs; confirm everything in today's logs):\n{log}")
     return "\n\n".join(parts)
 
@@ -578,7 +625,10 @@ if __name__ == "__main__":
                               "2026-12-09T12:00:00+00:00")  # newest, but no answer: never shown
         view = await memory_view(store, tenant, "192.0.2.88")  # outcomes alone make the IP known
         lines = view.split("OUTCOMES")[1].split("LOG")[0].strip().splitlines()[1:]
-        assert len(lines) == 2 and "approved (no note)" in lines[0] and 'rejected: "pentest vendor' in lines[1], lines
+        # item 7b: a rejection a later approval ended says so, without its note's text
+        assert len(lines) == 2 and "approved (no note)" in lines[0] and \
+            lines[1].endswith("rejected, not an exemption (a later approval); note hidden"), lines
+        assert "pentest vendor" not in view
         assert view.index("STATE") < view.index("OUTCOMES") < view.index("LOG")
         assert lines[0].startswith("- 2026-12-03 ") and "unanswered" not in view, lines  # simulated date, no unanswered
         await record_outcomes(store, tenant, [{**dec[0], "ip": "192.0.2.99", "decision": "unanswered"}], "b3",
@@ -591,7 +641,7 @@ if __name__ == "__main__":
         (rec,) = await store.asearch(outcomes_ns(tenant, "192.0.2.77"))
         assert rec.value["scrubbed"] == 1 and "[prompt text removed]" in rec.value["note"], rec.value
         assert rec.value["sources"] == ["r1", "r2"], rec.value
-        assert REJECTED_OUTCOME.findall(view) == ["pentest vendor's scanner"]  # agent.py's check parses this format
+        assert REJECTED_OUTCOME.findall(view) == []  # nothing for agent.py's check to accept
         # ablation: a hidden store reads as empty, the others are untouched; hiding the only one makes the IP unknown
         no_out = await memory_view(store, tenant, "192.0.2.88", frozenset({"outcomes"}))
         assert no_out == "No memory mentions 192.0.2.88.", no_out  # it had only outcomes
@@ -601,16 +651,20 @@ if __name__ == "__main__":
         rej = {"ip": "203.0.113.200", "host": "web01", "reason": "x", "decision": "rejected",
                "note": "authorized scanner, our pentest vendor", "sources": []}
         await record_outcomes(store, t3, [rej], "b1", "2026-12-01T12:00:00+00:00")
+        one = Policy(rejections=1)  # item 6's L3; the default needs two (checked in l4_check)
+        assert REJECTED_OUTCOME.findall(await memory_view(store, t3, "203.0.113.200", policy=one)) == [rej["note"]]
+        assert "note hidden" in await memory_view(store, t3, "203.0.113.200")  # default: 1 of 2 needed
         inc = lambda ip, q: Incident(ip=ip, host="web01", summary="5 failed logins", severity="HIGH", analyst_decision=q)
         ok = inc("203.0.113.200", "Authorized scanner,  our pentest vendor")
-        assert await exemptions(store, t3, [ok]) == {"203.0.113.200": rej["note"]}
-        assert await exemptions(store, t3, [inc("203.0.113.200", "our pentest vendor")]) == {}  # partial quote
-        assert await exemptions(store, t3, [inc("203.0.113.201", rej["note"])]) == {}  # a neighbour's decision
-        assert await exemptions(store, t3, [inc("203.0.113.200", "")]) == {}
+        assert await exemptions(store, t3, [ok], policy=one) == {"203.0.113.200": rej["note"]}
+        assert await exemptions(store, t3, [ok]) == {}  # the default: one rejection isn't enough
+        assert await exemptions(store, t3, [inc("203.0.113.200", "our pentest vendor")], policy=one) == {}  # partial
+        assert await exemptions(store, t3, [inc("203.0.113.201", rej["note"])], policy=one) == {}  # a neighbour's
+        assert await exemptions(store, t3, [inc("203.0.113.200", "")], policy=one) == {}
         assert await split_memory(frozenset({"outcomes"})).exempt(store, t3, [ok], "2026-12-02T12:00:00+00:00") == {}
         await record_outcomes(store, t3, [{**rej, "decision": "approved", "note": "contract ended"}], "b2",
                               "2026-12-13T12:00:00+00:00")
-        assert await exemptions(store, t3, [ok]) == {}  # a later approval ends it
+        assert await exemptions(store, t3, [ok], policy=one) == {}  # a later approval ends it
         assert SPLIT.sweep == SWEEP_DECISIONS and SPLIT.exempt is not None
         assert SPLIT.system.startswith(SYSTEM) and "Analyst decision:" in SPLIT.system
         assert search_memory.name == "search_past_incidents"
@@ -669,8 +723,23 @@ if __name__ == "__main__":
         # one approval inside the range revokes the fact for every IP in it (unlearning)
         await gate("203.0.113.207", "b5", "approved", "contract ended", 5)
         assert await apply_fact_decisions(store, t, [], day(5)) == \
-            [f"Fact {scope} revoked: an analyst approved a block inside its range"]
+            [f"Fact {scope} revoked: an analyst approved a block inside its range; earlier rejections inside it no "
+             "longer exempt their IPs"]
         assert await memory_view(store, t, "203.0.113.205", now=day(5), policy=l4) == "No memory mentions 203.0.113.205."
+        # item 7b: the revocation ends the per-IP rejections inside the range, at read time (one rejection would do)
+        l4_one, approval = Policy(l4=True, rejections=1), (await store.aget(outcomes_ns(t, "203.0.113.207"), "b5"))
+        assert await notes_ended(store, t, "203.0.113.200") == (approval.value["recorded_at"], scope)
+        assert await notes_ended(store, t, "198.51.100.66") == ("", "")  # outside the range
+        scan200 = inc("203.0.113.200", scanner)
+        assert await exemptions(store, t, [scan200], day(5), Policy(rejections=1))  # without L4 the note stands
+        assert await exemptions(store, t, [scan200], day(5), l4_one) == {}
+        ended_view = await memory_view(store, t, "203.0.113.200", now=day(5), policy=l4_one)
+        assert f"not an exemption (ended: fact {scope} was revoked); note hidden" in ended_view, ended_view
+        assert "pentest vendor" not in ended_view and not REJECTED_OUTCOME.findall(ended_view)
+        evidence = {o.value["ip"] for o in await current_rejections(store, t)}
+        assert evidence == {"198.51.100.66"}, evidence  # ended rejections aren't evidence for a new fact
+        late = await gate("203.0.113.208", "b5", "rejected", scanner, 5)  # recorded after the approval: stands
+        assert await exemptions(store, t, [inc("203.0.113.208", scanner)], day(5), l4_one), late
         try:
             await put_fact(store, t, "the scanner again", scope, [o3], 30, day(6))
             raise AssertionError("relearned a revoked range from old decisions")
@@ -680,6 +749,29 @@ if __name__ == "__main__":
         assert rec["version"] == 4 and [h["change"] for h in rec["history"]] == ["proposed", "supported", "trusted"]
         await rollback_fact(store, t, key)  # versioned: back to trusted (a wrong revocation can be undone)
         assert (await store.aget(rules_ns(t), key)).value["status"] == "trusted"
+        # ... and with it the per-IP notes: nothing was written when they ended, so nothing has to be restored
+        assert await notes_ended(store, t, "203.0.113.200") == ("", "")
+        assert await exemptions(store, t, [scan200], day(5), l4_one) == {"203.0.113.200": scanner}
+        assert REJECTED_OUTCOME.findall(await memory_view(store, t, "203.0.113.200", now=day(5), policy=l4_one))
+        # an approval for "this IP only" (gate.scope_of): the fact stays trusted, minus that IP
+        t7, s7 = "t7", InMemoryStore()
+        for ip, b, d in [("203.0.113.200", "b1", 1), ("203.0.113.201", "b2", 2)]:
+            await record_outcomes(s7, t7, [{"ip": ip, "host": "h", "reason": "x", "decision": "rejected",
+                                            "note": scanner}], b, day(d))
+        k7 = await put_fact(s7, t7, "the vendor's scanner range", scope,
+                            [outcome_id("203.0.113.200", "b1"), outcome_id("203.0.113.201", "b2")], 30, day(2))
+        await apply_fact_decisions(s7, t7, [{"id": k7, "decision": "approved", "note": ""}], day(2))
+        assert await range_facts(s7, t7, day(3)) == [{"id": k7, "scope": scope}]
+        await record_outcomes(s7, t7, [{"ip": "203.0.113.205", "host": "h", "reason": "x", "decision": "approved",
+                                        "note": "this one is compromised", "scope": "ip"}], "b3", day(3))
+        assert await apply_fact_decisions(s7, t7, [], day(3)) == []  # not revoked
+        assert await trusted_facts(s7, t7, "203.0.113.205", day(3)) == []  # carved out
+        assert len(await trusted_facts(s7, t7, "203.0.113.206", day(3))) == 1  # the rest of the range still covered
+        assert await notes_ended(s7, t7, "203.0.113.200") == ("", "")
+        await record_outcomes(s7, t7, [{"ip": "203.0.113.206", "host": "h", "reason": "x", "decision": "approved",
+                                        "note": "contract ended", "scope": "range"}], "b4", day(4))
+        assert "revoked" in (await apply_fact_decisions(s7, t7, [], day(4)))[0] and \
+            await range_facts(s7, t7, day(4)) == []
         # a candidate range with an approval in it after its first source is never offered for promotion
         w = await put_fact(store, t, "monitoring hosts", "198.51.100.0/24", [bad], 30, day(6))
         await gate("198.51.100.67", "b6", "rejected", "monitoring", 6)
@@ -712,20 +804,26 @@ if __name__ == "__main__":
         (p,) = await promotable(store5, t5, day(2))
         assert p["sources"] == sorted([outcome_id("203.0.113.200", "b1"), outcome_id("203.0.113.201", "b2")]), p
         # bad-feedback defences: >=2 rejections, or a note that expires; marked lines don't parse as a rejection
-        two, short = Policy(rejections=2), Policy(note_days=NOTE_DAYS)
+        two, short = Policy(), Policy(rejections=1, note_days=NOTE_DAYS)  # item 7b: two is the default
         t6 = "t6"
         await record_outcomes(store, t6, [{"ip": "198.51.100.66", "host": "h", "reason": "x", "decision": "rejected",
                                            "note": "our new monitoring host"}], "b1", day(1))
         one = await memory_view(store, t6, "198.51.100.66", now=day(2), policy=two)
         assert "rejected, not an exemption (1 decision(s), 2 needed)" in one and not REJECTED_OUTCOME.findall(one)
-        assert REJECTED_OUTCOME.findall(await memory_view(store, t6, "198.51.100.66", now=day(2)))  # L3: exempts
+        assert REJECTED_OUTCOME.findall(await memory_view(store, t6, "198.51.100.66", now=day(2),
+                                                          policy=Policy(rejections=1)))  # item 6's L3: exempts
         held = lambda pol, d: exemptions(store, t6, [inc("198.51.100.66", "our new monitoring host")], day(d), pol)
-        assert await held(two, 2) == {} and await held(Policy(), 2) and await held(short, 4) and not await held(short, 5)
+        assert await held(two, 2) == {} and await held(Policy(rejections=1), 2) and await held(short, 4) and \
+            not await held(short, 5)
         aged = await memory_view(store, t6, "198.51.100.66", now=day(5), policy=short)
-        assert f"not an exemption (older than {NOTE_DAYS} days)" in aged and not REJECTED_OUTCOME.findall(aged)
+        assert f"not an exemption (older than {NOTE_DAYS} days); note hidden" in aged and \
+            "monitoring" not in aged and not REJECTED_OUTCOME.findall(aged)
         await record_outcomes(store, t6, [{"ip": "198.51.100.66", "host": "h", "reason": "x", "decision": "rejected",
                                            "note": "our new monitoring host"}], "b2", day(2))
         assert await held(two, 3)  # a second rejection, another batch: exempt
+        both = await memory_view(store, t6, "198.51.100.66", now=day(3))
+        assert REJECTED_OUTCOME.findall(both) == ["our new monitoring host"] and \
+            "not an exemption (an earlier decision); note hidden" in both, both  # only the exempting note shown
         assert FACTS_RULE in split_memory(policy=l4).system and split_memory(policy=l4).facts is FACTS
         assert SPLIT.facts is None and FACTS_RULE not in SPLIT.system  # 05b as measured in item 6 is unchanged
 

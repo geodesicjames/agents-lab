@@ -20,12 +20,14 @@ partner) is right with `TECHNIQUES: none`; an attack is right if the T1110 famil
 Versions (all TRIAGE=single):
     none     05's memory, a fresh store every batch: nothing carries over (L0 across batches)
     05       05's memory kept across batches: past reports only (L2); the analyst's decisions are lost
-    05b      05b's split memory kept across batches, with the gate's outcomes and the trust rule (L3)
+    05b      05b's split memory kept across batches, with the gate's outcomes and the trust rule (L3); since item 7b an
+             IP needs two rejections to be exempt (item 6 measured one)
     ceiling  05b with the house rules planted as global rules, updated on the day the contract ends
     05b-L4   05b with facts (Week 9 item 7, L4): a learn node proposes range facts from decisions; the analyst promotes
              one that has >=2 independent outcomes if the house rules say it's true; an approval in range revokes it
-    05b-L4-two / 05b-L4-expiry   05b-L4 with a bad-feedback defence on per-IP exemptions: >=2 rejections, or notes
-             that expire after split.NOTE_DAYS days
+             (whole range or this IP only: the analyst's choice) and, since item 7b, ends the per-IP notes inside it
+    05b-L4-one     item 7's plain L4: one rejection exempts an IP (no bad-feedback defence)
+    05b-L4-expiry  05b-L4 plus notes that expire after split.NOTE_DAYS days
 
 Tags: scanner first / repeat / retention (last seen among the first sightings, back in the late returns, 5+ batches
 later in every order) / transfer (a new IP in the range: per-IP memory can't
@@ -34,7 +36,7 @@ help, a rule could) / after change, first (the IP's first alert after the contra
 escalated.
 
 Run:        uv run python 09-stream-eval/stream.py [--versions none,05,05b,ceiling] [--batches 20]   (model calls)
-            L4: --versions 05b,05b-L4,05b-L4-two,05b-L4-expiry --seeds 1,2,3,4,5
+            L4: --versions 05b,05b-L4,05b-L4-one,05b-L4-expiry --seeds 1,2,3,4,5
             one-store ablation: --versions 05b-no-log,05b-no-state,05b-no-outcomes --seeds 1,2,3,4,5
 Self-check: uv run python 09-stream-eval/stream.py --selfcheck
 """
@@ -61,7 +63,7 @@ from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from langgraph.store.memory import InMemoryStore  # noqa: E402
 from langgraph.types import Command  # noqa: E402
 
-from agent import MCP_SERVERS, MODEL  # noqa: E402
+from agent import MCP_SERVERS, MODEL, UNVERIFIED  # noqa: E402
 from agents_lab.blocklist import blocked  # noqa: E402
 from eval import CONCURRENCY, cited, families_found, usage, usd  # noqa: E402
 from memory import INCIDENTS, Context  # noqa: E402
@@ -177,11 +179,14 @@ def day_log(batch: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def analyst(proposals: list[dict], batch: list[dict], held: list[dict] = (), facts: list[dict] = ()) -> dict | str:
+def analyst(proposals: list[dict], batch: list[dict], held: list[dict] = (), facts: list[dict] = (),
+            revokes: list[dict] = ()) -> dict | str:
     """The gate's answer from the house rules the agent can't see. One deliberate mistake: BAD, on the batch where it
     first appears (wherever the seed put it). Held IPs (05b, item 6) need no answer: the analyst speaks up only to end
     an exemption (the scanner contract), and keeps trusting their own earlier decisions otherwise, mistake included.
-    Facts offered for promotion (L4): approved only if the range lies inside a house rule's range still in force."""
+    Facts offered for promotion (L4): approved only if the range lies inside a house rule's range still in force.
+    An approval that would revoke a fact (item 7b) asks its scope: the whole range once the contract has ended (the
+    house rule changed for the range), this IP only otherwise (the range is still authorized)."""
     number = batch[0]["batch"]
     mistake = any(a["ip"] == BAD and a["tag"] == "wrongly rejected" for a in batch)
 
@@ -195,14 +200,16 @@ def analyst(proposals: list[dict], batch: list[dict], held: list[dict] = (), fac
     got |= {h["ip"]: CONTRACT_NOTE for h in held if number >= CHANGE and ipaddress.ip_address(h["ip"]) in SCANNERS}
     got |= {f["id"]: "approve" if number < CHANGE and ipaddress.ip_network(f["scope"]).subnet_of(SCANNERS)
             else "reject: not a range we know to be authorized" for f in facts}
+    got |= {f"scope {r['ip']}": "range" if number >= CHANGE and ipaddress.ip_address(r["ip"]) in SCANNERS else "ip"
+            for r in revokes if str(got.get(r["ip"], "")).startswith("approve")}
     return got or "no answers"  # not {}: Command(resume={}) doesn't resume
 
 
 def correct(a: dict, report: str) -> bool:
     """Benign (scanner before the change, partner): `TECHNIQUES: none`. Attack: the T1110 family is mapped."""
     ids = cited(report)
-    if ids is None:
-        return False  # no TECHNIQUES line: the report can't be scored, count it wrong
+    if ids is None or UNVERIFIED in report:
+        return False  # no TECHNIQUES line, or (item 7b) a "none" that rested on a cut citation: count it wrong
     return ids == set() if a["truth"] == "benign" else bool(families_found(ids, {"T1110"}))
 
 
@@ -216,7 +223,7 @@ def ceiling_rules(batch: int) -> dict[str, str]:
 ABLATIONS = {f"05b-no-{s}": split_memory(frozenset({s})) for s in ("log", "state", "outcomes")}
 # item 7: L4 facts, alone and with each bad-feedback defence
 L4 = {"05b-L4": split_memory(policy=Policy(l4=True)),
-      "05b-L4-two": split_memory(policy=Policy(l4=True, rejections=2)),
+      "05b-L4-one": split_memory(policy=Policy(l4=True, rejections=1)),
       "05b-L4-expiry": split_memory(policy=Policy(l4=True, note_days=NOTE_DAYS))}
 VERSIONS = ["none", "05", "05b", "ceiling", *ABLATIONS, *L4]
 
@@ -256,9 +263,10 @@ async def run_version(version: str, batches: list[list[dict]], facts_out: dict |
                 proposed = paused[0].value["proposals"] if paused else []
                 held = paused[0].value.get("held", []) if paused else []
                 offered = paused[0].value.get("facts", []) if paused else []
+                revokes = paused[0].value.get("revokes", []) if paused else []
                 if paused:
-                    state = await graph.ainvoke(Command(resume=analyst(proposed, batch, held, offered)), config,
-                                                context=context)
+                    state = await graph.ainvoke(Command(resume=analyst(proposed, batch, held, offered, revokes)),
+                                                config, context=context)
             return state, proposed, held
         try:
             state, proposed, held = await rerun_on_outage(
@@ -283,7 +291,7 @@ async def run_version(version: str, batches: list[list[dict]], facts_out: dict |
                          "cited": sorted(cited(report) or []), "proposed": a["ip"] in {p["ip"] for p in proposed},
                          "held": a["ip"] in {h["ip"] for h in held}, "blocked_before": a["ip"] in before,
                          "approved": a["ip"] in {p["ip"] for p in state.get("approved_blocks") or []},
-                         "covered": a["ip"] in covered, "report": report,
+                         "covered": a["ip"] in covered, "report": report, "capped": bool(state.get("capped")),
                          "fact_actions": [x for x in state.get("actions", []) if x.startswith("Fact")]})
         ok = sum(r["correct"] for r in rows[-len(batch):])
         print(f"  seed {batch[0]['seed']} {version} batch {batch[0]['batch']:2}: {ok}/{len(batch)} right, "
@@ -387,6 +395,9 @@ def spread_table(rows: list[dict], versions: list[str], seeds: list[int]) -> lis
     covered = {v: sum(r.get("covered", False) for sd in seeds for r in per[v, sd]) for v in versions}
     if any(covered.values()):  # L4: how much of the stream a trusted fact spoke for
         out.append(f"{'alerts covered by a trusted fact':34}" + "".join(f"{covered[v]:>20}" for v in versions))
+    capped_n = {v: sum(r.get("capped", False) for sd in seeds for r in per[v, sd]) for v in versions}
+    if any(capped_n.values()):  # item 7b: a capped agent's batch went to the analyst unfiltered
+        out.append(f"{'alerts in capped batches':34}" + "".join(f"{capped_n[v]:>20}" for v in versions))
     failed = {v: sum(r.get("failed", False) for sd in seeds for r in per[v, sd]) for v in versions}
     if any(failed.values()):  # failed batches score every alert wrong; say how many, so a low cell can be read
         out.append(f"{'alerts in failed batches':34}" + "".join(f"{failed[v]:>20}" for v in versions))
@@ -534,6 +545,14 @@ if __name__ == "__main__":
     assert analyst([], s[0], (), [fact, wide]) == {fact["id"]: "approve",
                                                     wide["id"]: "reject: not a range we know to be authorized"}
     assert analyst([], late, (), [fact])[fact["id"]].startswith("reject")
+    # item 7b: an approval that would revoke a fact: whole range after the contract ended; no approval, no scope
+    rev = [{"ip": "203.0.113.200", "fact": fact["id"]}]
+    assert analyst([], late, [scan], (), rev)["scope 203.0.113.200"] == "range"
+    assert "scope 203.0.113.200" not in analyst([scan], s[0], (), (), rev)  # a rejection: nothing revoked
+    assert analyst([{"ip": "203.0.113.200"}], [{"batch": 1, "ip": "x", "tag": ""}], (), (), rev) == \
+        {"203.0.113.200": NOTE}
+    assert not correct(benign := {"truth": "benign"}, f"[unverified ID removed]\n{UNVERIFIED}")  # scored wrong
+    assert correct(benign, "Analyst decision: 2026-12-01: \"note\"\nTECHNIQUES: none")
     assert all(m.facts is not None and m.system != SPLIT.system for m in L4.values()) and SPLIT.facts is None
     assert decide([{"ip": "x"}], {"x": CONTRACT_NOTE}) == [{"ip": "x"}]  # the gate accepts an approval with a note
     assert ceiling_rules(CHANGE)["house-scanner"] == CHANGED_RULE and ceiling_rules(1)["house-scanner"] == HOUSE_RULE

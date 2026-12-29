@@ -156,6 +156,10 @@ HISTORY_NOTE = ("The memory lookup found past incidents for this alert's IP, but
                 "then>` (not a heading or a bullet).")
 MAX_REGROUNDS = 2  # each resend is a model call; after this many, code redacts what is still ungrounded (eval flags it)
 REDACTED = "[unverified ID removed]"  # visible to the reader, and how eval.score still counts the report as ungrounded
+# Week 9 item 7b: the closing line when a redacted decision or fact line was the report's only reason for "none".
+# Still a TECHNIQUES line (parsers find it), but no conclusion: the stream eval scores it wrong
+UNVERIFIED = "TECHNIQUES: unverified (the analyst decision or fact this report relied on was not in its lookup)"
+CLOSING = re.compile(r"^\W*TECHNIQUES:(.*)$", re.MULTILINE)
 
 
 def redact(text: str, bad: set[str]) -> str:
@@ -164,6 +168,16 @@ def redact(text: str, bad: set[str]) -> str:
         text = text.replace(line, REDACTED)
     for i in (b for b in bad if not (b.startswith("http") or " " in b)):
         text = re.sub(rf"\b{re.escape(i)}\b(?!\.\d)", REDACTED, text)  # T1078 must not clip a grounded T1078.001
+    return text
+
+
+def unverified(text: str) -> str:
+    """A report whose cited decision or fact line was cut: if its last TECHNIQUES line maps nothing, that "none" rested
+    on the cut line (2026-12-28: 9 of 12 after-change scanner reports without a valid note or fact kept it), so the
+    line becomes UNVERIFIED. A report that still maps techniques keeps them: the log, not the cut line, backs those."""
+    lines = list(CLOSING.finditer(text))
+    if lines and not TECHNIQUE_ID.search(lines[-1].group(1)):
+        return text[:lines[-1].start()] + UNVERIFIED + text[lines[-1].end():]
     return text
 
 
@@ -192,7 +206,10 @@ class GroundingCheck(AgentMiddleware):
         if tries >= MAX_REGROUNDS:  # out of resends: the rule holds in code, not by the model's compliance
             g = grounding(messages)
             bad = g["unretrieved_ids"] | g["unsourced_links"] | g["unsourced_decisions"]
-            return {"messages": [messages[-1].model_copy(update={"content": redact(messages[-1].text, bad)})]}
+            text = redact(messages[-1].text, bad)
+            if g["unsourced_decisions"]:
+                text = unverified(text)
+            return {"messages": [messages[-1].model_copy(update={"content": text})]}
         return {"messages": [*trimmed, HumanMessage(note)], "jump_to": "model"}
 
 
@@ -303,7 +320,14 @@ if __name__ == "__main__":
         assert sent["jump_to"] == "model" and "analyst decision" in sent["messages"][-1].text, sent
         capped = [alert, *[HumanMessage(f"{GROUNDING_NOTE} …")] * MAX_REGROUNDS,
                   AIMessage("**Analyst decision: our scanner.**\nTECHNIQUES: none")]
-        assert check({"messages": capped}, None)["messages"][0].text == f"{REDACTED}\nTECHNIQUES: none"
+        # item 7b: the cut decision line was the only reason for "none": the closing line says unverified instead
+        assert check({"messages": capped}, None)["messages"][0].text == f"{REDACTED}\n{UNVERIFIED}"
+        assert unverified("Analyst decision: x\n**TECHNIQUES:** none.") == f"Analyst decision: x\n{UNVERIFIED}"
+        mapped = "x\nTECHNIQUES: T1110.001"  # techniques mapped from the log stay; no line: nothing to replace
+        assert unverified(mapped) == mapped and unverified("no closing line") == "no closing line"
+        assert unverified("TECHNIQUES: none\nTECHNIQUES: T1110") == "TECHNIQUES: none\nTECHNIQUES: T1110"  # last line
+        ids_only = [alert, *[HumanMessage(f"{GROUNDING_NOTE} …")] * MAX_REGROUNDS, AIMessage("T1078 seen\nTECHNIQUES: none")]
+        assert check({"messages": ids_only}, None)["messages"][0].text.endswith("TECHNIQUES: none")  # no decision cut
         assert report_body([*resend[:3], AIMessage("Rewritten opening, T1078 gone.\n" + draft[30:], id="a3")]) is None
         # facts (05b L4): grounded only by a FACTS line the lookup listed for the alert's own IP
         fact = ToolMessage("FACTS (...):\n- Fact 203.0.113.192/28 (trusted until 2027-01-01): the vendor's scanner",

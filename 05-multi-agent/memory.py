@@ -159,6 +159,9 @@ class Facts:
     apply: Callable[[BaseStore, str, list[dict], str], Awaitable[list[str]]]
     # store, tenant, this batch's outcomes, now, prompts -> actions: the learn node's proposals, as put_fact took them
     learn: Callable[[BaseStore, str, list[dict], str, list[str]], Awaitable[list[str]]]
+    # store, tenant, now -> trusted facts ({id, scope}): the gate asks "whole range or this IP only?" on an approval
+    # inside one, before the answer revokes it
+    trusted: Callable[[BaseStore, str, str], Awaitable[list[dict]]] | None = None
 
 
 @dataclass(frozen=True)

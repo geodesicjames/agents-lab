@@ -53,8 +53,10 @@ village data in this repo). After Week 8: 05b, a rules / state / log memory spli
 step 1 (the three stores, `05b-memory-split/split.py`) built 2026-12-24. Week 9 (started 2026-12-24) continues it:
 step 1, the gate's approve/reject outcomes recorded and shown on lookup (05b at L3; 05 stays L2); step 2, the stream eval (`09-stream-eval/stream.py`); item 6 (2026-12-28), 05b's sweep holds blocks back by analyst
 decision (verified in code), and model-call caps on the sweep and triage; item 7 (L4) built and run 2026-12-28 (untraced): facts
-about IP ranges behind a promotion gate fix transfer (10/10); defences (`split.Policy`) stop bad feedback; open: revocation
-doesn't end per-IP notes. Runs are untraced until the LangSmith monthly limit resets (user-approved).
+about IP ranges behind a promotion gate fix transfer (10/10); defences (`split.Policy`) stop bad feedback; item 7b (2026-12-29):
+a revocation ends the per-IP notes in its range (read time; rollback restores), only the exempting note's text is shown,
+a cut decision/fact line turns `none` into `TECHNIQUES: unverified` (scored wrong), the gate asks "range or this IP" on
+an approval inside a fact, a capped batch goes to the analyst unfiltered, two rejections is the default. Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
