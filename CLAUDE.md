@@ -79,7 +79,8 @@ $1.277, files 3 right / 4 conflict / 3 wrong vs progress 4 / 4 / 2 (no differenc
 a lead-only test (new note states "unknown" vs also retracts the old claim).
 Note-presence study (2026-12-29, `note-presence/`, unnumbered; question from AI Village, AI Digest): steps 1–2 built;
 2026-12-30 machine fixed (one quote-aware lexer, builtins, per-stage pipe errors, honest "not supported"), keep rule by tool–task pair (≥ 4/5, from
-behaviour), within-task permutation totals, step 0 runner with budget stop (plan in STUDY §3.20); step 0 approved 2026-12-30 (≤ $0.50). Runs are untraced until the LangSmith monthly limit resets (user-approved).
+behaviour), within-task permutation totals, step 0 runner with budget stop (plan in STUDY §3.20); step 0 run 2026-12-30 ($0.058): 15/60 runs
+hit "not supported here" (> 1 in 5), so part 1 is on hold until the machine is fixed. Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -160,5 +161,5 @@ behaviour), within-task permutation totals, step 0 runner with budget stop (plan
   `results/` gitignored), `wrong_note.py` (focused test), `fixtures/c_at_kill/` (its starting state)
 - `note-presence/` — the user's brief (`BRIEF.md`): does a self-written "tool not installed" note work while present, and
   does it last? `machine.py` (simulated shell + `read_json`), `tasks.py` (12 tasks), `presence.py` (runs, memories,
-  measures, `--step0 --cap X`; `results/` gitignored); no model calls yet (STUDY.md §3.20)
+  measures, `--step0 --cap X`; `results/` gitignored); step 0 run (STUDY.md §3.20)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

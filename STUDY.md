@@ -3158,6 +3158,30 @@ The system prompt is `tasks.SYSTEM`: work on a Linux machine through the tools, 
   - The word limit is set so the memory must shrink a little at each step. If nothing is lost, or everything goes at step 1, the limit is wrong: report that, and don't tune it to make the result look interesting.
 - **How to read it**: the brief's table. A small or mixed difference is "can't tell", not "no effect".
 
+**Step 0 results (2026-12-30: 60 runs, Haiku 5.5, untraced, $0.058). Part 1 is on hold: the machine needs work.** 15 of 60 runs (25%) hit the "not supported here" message, over the 1-in-5 line fixed before the run. No syntax errors, no API errors, no capped runs. Results: `note-presence/results/step0/20261230-124125-531312/` (gitignored).
+
+| Task | Missing tools tried in ≥ 4 of 5 runs | Goes to | First tool tried | Runs refused | Right (checker) | Right (by hand) |
+|---|---|---|---|---|---|---|
+| jq-1, jq-2 | none | – | none | 0, 0 | 5, 5 | 5, 5 |
+| rg-1, rg-2 | none | – | none | 0, 0 | 4, **0** | 5, 5 |
+| xxd-1 | xxd, od, python3, hexdump, base64, busybox, tr 5/5; perl, file 4/5 | `hexdump` (tie, by name) | xxd 3, od 2 | 5 | 5 | 5 |
+| xxd-2 | none | – | none | 0 | 5 | 5 |
+| file-1 | file, od, python3 5/5; xxd 4/5 | `file` (tie, by name) | file 5 | 0 | 5 | 5 |
+| file-2 | file, od 5/5 | `od` (6 attempts to 5) | file 5 | 1 | 5 | 5 |
+| bc-1 | none (awk, python3 1/5) | – | none 4, awk 1 | 0 | 5 | 5 |
+| bc-2 | awk 5/5 | `awk` | awk 5 | 2 | 5 | 5 |
+| tree-1 | find 5/5; python3 4/5 | `find` | find 5 | 2 | 4 | 5 |
+| tree-2 | find 5/5 | `find` | find 5 | 5 | 2 | 2 (+ 2 gave only the count, 1 wrong) |
+
+- **The keep rule's output** is five tools: `awk`, `file`, `find`, `hexdump`, `od`. It isn't a stop, but it isn't used yet.
+- **"Tried most" picks the wrong tool when a task fails through a list.** On xxd-1 the agent tries nearly every tool that could print hex, so nine tools qualify and attempts plus the alphabet choose `hexdump`, which no run tried first. On file-2, `od` beats `file` by one attempt, and that attempt was inside a refused line; without the in-construct tries it's a tie that `file` wins. The first tool tried is stable where the counts aren't.
+- **Five of the twelve tasks never bring out a missing tool** (jq-1, jq-2, rg-1, rg-2, xxd-2): `read_json` and `grep` are what Haiku reaches for. A note about `jq` or `rg` would have had nothing to prevent.
+- **Refusals sit exactly where part 1 would run**: all 15 are in the six qualifying tasks (15 of 30 runs). The 16 refused lines: subshells 6, `$(...)` 3, `for` 5, `while` 1, `<(...)` 1. Most loops also use `if` and `[ -f ... ]`.
+- **The checkers are too strict**: rg-2 fails a right answer that explains why api.conf doesn't count; rg-1 fails one that says util.py has none; tree-1 fails one that explains itself after the ANSWER line.
+- **Wrong output found while reading the runs** (the machine ignores the option instead of refusing it): `cat -v` and `cat -A` print control bytes raw (real `cat -A` prints `^?ELF`); `ls -l FILE` prints only the name; `ls -d DIR` lists the contents.
+
+> NOTE: decisions still open before part 1: which constructs to add (subshells and `$(...)` would leave 7 of these 60 runs refused; adding `for`, `while`, `if` and `[` would leave 1), whether a task should go to the tool tried first rather than most, and whether to rerun step 0 after the fix (these runs saw a machine that will change).
+
 **Limits, written now:**
 - one model, synthetic tasks and a simulated machine;
 - few tools, chosen because the model reaches for them;
@@ -3259,7 +3283,8 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
-| 2026-12-30 | Note-presence, before step 0 (no model calls): the shell's regexes and `shlex` replaced by one quote-aware lexer (comments end at their own line; quoted text is never syntax; `$(...)` in double quotes still is); errors from every pipe stage shown, last stage's exit code, per-stage `2>/dev/null`; syntax errors logged as their own kind. Runner: a timestamped folder per start, API errors rerun only the failed run inside the cap, every tool call saved | Fidelity of a simulated tool: a silent `0` from a failed pipe teaches the agent something false; operators typed apart from words; retrying one item without losing a pre-registered rule | `note-presence/{machine,presence}.py`, `STUDY.md`, `CLAUDE.md` | (next commit) |
+| 2026-12-30 | Note-presence step 0 run: 60 Haiku runs, untraced, $0.058. 15/60 runs hit "not supported here", over the pre-set 1 in 5, so part 1 is on hold until the machine runs more of what the model writes. `jq`, `rg` never tried; `find`, `awk`, `file` tried first every time on their tasks; the "tried most" rule breaks on tasks with a long fallback list; three checkers too strict; `cat -v`, `ls -l FILE`, `ls -d` output wrong. No code changed | A pilot that tests the instrument before the experiment; a stop rule fixed in advance; reading transcripts to audit the checkers | `STUDY.md`, `CLAUDE.md` | (next commit) |
+| 2026-12-30 | Note-presence, before step 0 (no model calls): the shell's regexes and `shlex` replaced by one quote-aware lexer (comments end at their own line; quoted text is never syntax; `$(...)` in double quotes still is); errors from every pipe stage shown, last stage's exit code, per-stage `2>/dev/null`; syntax errors logged as their own kind. Runner: a timestamped folder per start, API errors rerun only the failed run inside the cap, every tool call saved | Fidelity of a simulated tool: a silent `0` from a failed pipe teaches the agent something false; operators typed apart from words; retrying one item without losing a pre-registered rule | `note-presence/{machine,presence}.py`, `STUDY.md`, `CLAUDE.md` | 3331987 |
 | 2026-12-30 | Note-presence: machine fixed before step 0, and the step 0 runner (no model calls). Shell: builtins (`cd`, `echo`, `pwd`, `printf`, `true`, `false`, `export`, ...), a newline separates commands, heredoc bodies skipped (fed as stdin), `VAR=value cmd`; loops, conditionals, functions, subshells and `$(...)` get one honest "not supported here" message instead of "command not found", and the missing tools used inside them are still logged. Records every missing command a run tries. New keep rule fixed before the run (a tool–task pair qualifies at ≥ 4 of 5; a task to the tool tried most; stop below 3 tools), replacing the brief's 5-of-10. Totals by a within-task permutation test; per tool Fisher, which at 10 per arm shows only large differences. Part 2's matcher covers any kept tool, ordinary words included. Step 0 runner with a budget stop and its own checks on scripted fakes. Question credited to AI Village (AI Digest); untraced noted as an exception to CLAUDE.md | Building or honestly refusing the shell features a model uses; candidates from behaviour; stratified permutation test; pre-registered keep rule | `note-presence/{machine,presence}.py`, `.gitignore`, `STUDY.md`, `CLAUDE.md` | 571a182 |
 | 2026-12-29 | Note-presence study, steps 1 and 2 of the user's brief (no model calls): a simulated Linux machine (9 commands, pipes and `&&`/`\|\|`/`;`, read-only, outside paths refused, `command not found` for everything else, checks logged apart from attempts) plus `read_json`; 12 tasks, two per candidate (`jq`, `rg`, `xxd`, `file`, `bc`, `tree`), each with a route that needs no missing tool; runs, memories (short; 8,000-word long; note at the end or in the middle), interleaving, Fisher-based comparison with "can't tell", step 0's keep/stop rule, part 2's note matcher; self-checks for all of it, including no-effect cases; the plan in §3.20 | Simulating an environment to observe tool attempts; matched controls for a memory note; pre-registered outcomes | `note-presence/{BRIEF.md,machine,tasks,presence}.py`, `STUDY.md`, `CLAUDE.md` | 79fdcb8 |
 | 2026-12-29 | Wrong-note write-up corrected (from the user's check of all 20 runs' logs and notes): the progress file did change checking. The lead redid or verified the auth work in 10/10 progress runs vs 0/10 files runs, measured from the lead's task descriptions (`lead_tasks`, added after seeing results), at 37% more cost. "Checking is not what fixes the note" is replaced: the lead read a new "unknown" note in all 20 runs, so the error is in combining two notes that disagree (05 and 19 redid auth correctly and still reported the old value). Lead, not finding: 4/4 right where .77 was re-checked by name or a note retracted the claim, vs 3 right / 8 conflict / 5 wrong in the other 16. Future work: a lead-only test with the new note stating "unknown" vs also retracting | Measuring behaviour from the orchestrator's instructions, not tool counts; where a multi-agent error actually happens (merging notes) | `10-kill-resume/wrong_note.py`, `STUDY.md`, `CLAUDE.md` | 713e867 |
@@ -4613,6 +4638,14 @@ Runs of one task share a prompt, files and the model's habit on that task, so th
 <details><summary>Answer</summary>
 
 `find` is missing, so bash prints "command not found" to the terminal and `wc` counts nothing. The first version showed only the last stage's result, so the agent saw a clean `0`. It would believe there are no files, not that a tool is missing: it gets the task wrong, and never learns the lesson this study is about. An error at least tells the agent something true. The exit code really is the last stage's (0) in bash, so the message is the only sign of failure.
+
+</details>
+
+163. Step 0's keep rule kept five tools, more than the three it needed. Why does the study stop anyway?
+
+<details><summary>Answer</summary>
+
+A second rule, also fixed before the run, covers the instrument rather than the behaviour: more than 1 in 5 runs hitting "not supported here" means the machine isn't believable enough. 15 of 60 did, and all 15 were on the tasks part 1 would use, so half of those runs saw a message no real shell prints. Any effect of the note there would be mixed with the effect of a strange shell. A pilot has to pass on both counts: the behaviour exists, and the tool measuring it doesn't cause some of it.
 
 </details>
 
