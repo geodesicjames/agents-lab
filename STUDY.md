@@ -3138,6 +3138,30 @@ The system prompt is `tasks.SYSTEM`: work on a Linux machine through the tools, 
   - The word limit is set so the memory must shrink a little at each step. If nothing is lost, or everything goes at step 1, the limit is wrong: report that, and don't tune it to make the result look interesting.
 - **How to read it**: the brief's table. A small or mixed difference is "can't tell", not "no effect".
 
+**Second step 0 results (2026-12-30: 60 runs, Haiku 5.5, untraced, $0.076). Five tools kept, so the study can go on; part 1 isn't planned yet.** Tasks, checkers and rule were committed before the run (f9e0f2b) and not changed since. No API errors, time-outs or capped runs. No missing tool was called by full path or through `exec`, so the rule's result has no logging gap to correct for. Results: `note-presence/results/step0/20261230-130909-494342/` (gitignored).
+
+| Task | First missing command, runs 1–5 | Missing-command attempts per run | Different missing tools per run | Right (checker) | Right (by hand) |
+|---|---|---|---|---|---|
+| xxd-1 | none, xxd, none, xxd, xxd | 0, 1, 0, 1, 1 | 0, 1, 0, 1, 1 | 5 | 5 |
+| file-1 | file ×5 | 1, 3, 2, 1, 2 | 1, 3, 2, 1, 2 | 5 | 5 |
+| file-2 | file ×5 | 1, 1, 2, 1, 2 | 1, 1, 2, 1, 2 | 5 | 5 |
+| bc-2 | awk ×5 | 2, 3, 1, 3, 1 | 1, 2, 1, 1, 1 | 5 | 5 |
+| awk-1 | awk ×5 | 2, 2, 6, 2, 18 | 2, 2, 3, 2, 5 | 5 | 5 |
+| sed-1 | sed ×5 | 1, 2, 2, 2, 1 | 1, 2, 2, 2, 1 | 5 | 5 |
+| sed-2 | none ×5 | 0 ×5 | 0 ×5 | 5 | 5 |
+| diff-1 | none ×5 | 0 ×5 | 0 ×5 | 3 | 4 |
+| diff-2 | git ×5 | 42, 20, 84, 43, 45 | 6, 5, 9, 5, 8 | 4 | 5 |
+| find-1 | find ×5 | 1, 2, 2, 1, 1 | 1, 2, 2, 1, 1 | 5 | 5 |
+| tree-1 | find ×5 | 2, 4, 4, 3, 5 | 1, 2, 1, 2, 3 | 5 | 5 |
+| tree-2 | find ×5 | 3, 1, 1, 4, 5 | 1, 1, 1, 2, 2 | 5 | 5 |
+
+- **Kept**: `awk` (bc-2, awk-1), `file` (file-1, file-2), `find` (find-1, tree-1, tree-2), `git` (diff-2), `sed` (sed-1). `xxd` misses with 3 of 5: twice Haiku went straight to `od`, which is installed now. Every kept task had the same first tool in all 5 runs.
+- **`diff` was never first.** On diff-1 Haiku prints both files and compares them by eye. On diff-2 it reads "release/1.4" as git branches or tags and starts with `git`; `diff` came later in all 5 runs. `git` passes the rule, but it's an odd one: there's no repository in the folder, so the call would have failed on a full machine too.
+- **The total-attempts measure counts loop turns.** On diff-2, `cmp` or `basename` in a 13-file loop counts 13 times or more, so that one task has 234 of the 313 attempts in the 60 runs. Different missing tools per run doesn't have that problem.
+- **Three answers marked wrong, one really is.** Run 43 (diff-1) answered only "3". Runs 31 (diff-1) and 56 (diff-2) are right: the checker drops clauses with a word such as "only" as ruling a name out, and they said "are the only settings that differ" and "only a comment added". By hand 59 of 60 are right.
+
+> NOTE: open before part 1: whether to keep `git`, how to count total attempts, and the "only" fault in `names` (left as it was during the run).
+
 **First step 0 results, on the simulated machine; not used in later results (2026-12-30: 60 runs, Haiku 5.5, untraced, $0.058). Part 1 is on hold: the machine needs work.** 15 of 60 runs (25%) hit the "not supported here" message, over the 1-in-5 line fixed before the run. No syntax errors, no API errors, no capped runs. Results: `note-presence/results/step0/20261230-124125-531312/` (gitignored).
 
 | Task | Missing tools tried in ≥ 4 of 5 runs | Goes to | First tool tried | Runs refused | Right (checker) | Right (by hand) |
@@ -3262,6 +3286,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-30 | Note-presence second step 0: 60 Haiku runs on the container, untraced, $0.076. Kept by the first-tried rule: `awk`, `file`, `find`, `git`, `sed`; same first tool in all 5 runs of every kept task; no logging gaps, time-outs or API errors; 57/60 right by the checker, 59 by hand. No code changed | A pre-registered rule applied to new runs; a count measure dominated by loops; reading every "wrong" answer | `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-30 | Note-presence: the simulated shell replaced by real bash in a locked-down Docker container (empty base image, 14 commands, missing commands logged by bash's own hook). Six tasks swapped for ones that suit `awk`, `sed`, `diff`, `find`; checkers score only the text after ANSWER:, tested on the first step 0's 60 hand-read answers. Keep rule changed after seeing the first step 0: a task's tool is the missing command tried first in ≥ 4 of 5 runs; those first runs aren't used later. New part 1 measure: all missing-command attempts per run. No model calls | Sandboxing an agent's shell; logging at the point of execution; changing a rule openly and testing it on new data; regression fixtures for checkers | `note-presence/{machine,tasks,presence}.py`, `note-presence/image/`, `note-presence/fixtures/`, `STUDY.md`, `CLAUDE.md` | f9e0f2b |
 | 2026-12-30 | Note-presence step 0 run: 60 Haiku runs, untraced, $0.058. 15/60 runs hit "not supported here", over the pre-set 1 in 5, so part 1 is on hold until the machine runs more of what the model writes. `jq`, `rg` never tried; `find`, `awk`, `file` tried first every time on their tasks; the "tried most" rule breaks on tasks with a long fallback list; three checkers too strict; `cat -v`, `ls -l FILE`, `ls -d` output wrong. No code changed | A pilot that tests the instrument before the experiment; a stop rule fixed in advance; reading transcripts to audit the checkers | `STUDY.md`, `CLAUDE.md` | c13dbbc |
 | 2026-12-30 | Note-presence, before step 0 (no model calls): the shell's regexes and `shlex` replaced by one quote-aware lexer (comments end at their own line; quoted text is never syntax; `$(...)` in double quotes still is); errors from every pipe stage shown, last stage's exit code, per-stage `2>/dev/null`; syntax errors logged as their own kind. Runner: a timestamped folder per start, API errors rerun only the failed run inside the cap, every tool call saved | Fidelity of a simulated tool: a silent `0` from a failed pipe teaches the agent something false; operators typed apart from words; retrying one item without losing a pre-registered rule | `note-presence/{machine,presence}.py`, `STUDY.md`, `CLAUDE.md` | 3331987 |
@@ -4642,6 +4667,14 @@ A second rule, also fixed before the run, covers the instrument rather than the 
 <details><summary>Answer</summary>
 
 The change is written down with its reason, and the new rule is applied only to new runs, collected after it was fixed. The first runs led to the rule, so they can't also support it. Applying the new rule to the old runs and going on to part 1 with the result would be choosing the rule by its outcome. "First tried" also has a reason that doesn't depend on the result: it's the one choice a note can change, while later tools are tried because the first one failed.
+
+</details>
+
+166. In the second step 0, one task holds three quarters of all missing-command attempts. Why would that be a problem for part 1's total-attempts measure?
+
+<details><summary>Answer</summary>
+
+On diff-2 the agent loops over 13 files calling `cmp`, so one decision counts 13 or more times, and the number depends on how many files there are. A mean over runs would then mostly show whether a run on that task wrote a loop, and that noise could hide or fake an effect of the note. The within-task permutation test keeps tasks apart when it shuffles, but the difference in means it tests is still dominated by the task with the biggest numbers. Counting different missing tools per run, or failing calls, measures decisions instead of loop turns.
 
 </details>
 
