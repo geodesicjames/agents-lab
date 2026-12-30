@@ -92,11 +92,14 @@ class Refused(Exception):
     pass
 
 
-def resolve(path: str) -> str:
-    """A path relative to the folder, or Refused. Absolute paths must be inside ROOT."""
-    p = path[len(ROOT):].lstrip("/") if path.startswith(ROOT) else path
-    if p.startswith("/") or p.startswith("~"):
+def resolve(path: str, cwd: str = "") -> str:
+    """A path relative to the folder, or Refused. Absolute paths must be inside ROOT; relative ones start at cwd."""
+    if path == ROOT or path.startswith(ROOT + "/"):
+        p = path[len(ROOT):].lstrip("/")
+    elif path.startswith("/") or path.startswith("~"):
         raise Refused(path)
+    else:
+        p = f"{cwd}/{path}" if cwd else path
     parts = []
     for part in p.split("/"):
         if part in ("", "."):
@@ -114,18 +117,22 @@ def is_dir(p: str) -> bool:
     return p == "" or any(k.startswith(p + "/") for k in FILES)
 
 
-def expand(args: list[str]) -> list[str]:
-    """Bash-style glob expansion over FILES and folders (unmatched globs stay as typed)."""
+def expand(args: list[str], cwd: str = "") -> list[str]:
+    """Bash-style glob expansion over FILES and folders, relative to cwd (unmatched globs stay as typed)."""
     out = []
     for a in args:
         if any(c in a for c in "*?[") and not a.startswith("-"):
             try:
-                base = resolve(a)
+                base = resolve(a, cwd)
             except Refused:
                 out.append(a)
                 continue
             names = sorted({k for k in FILES if fnmatch.fnmatch(k, base)} |
                            {d for k in FILES for d in _parents(k) if fnmatch.fnmatch(d, base)})
+            if a.startswith("/"):
+                names = [f"{ROOT}/{n}" for n in names]
+            elif cwd:
+                names = [n[len(cwd) + 1:] for n in names if n.startswith(cwd + "/")]
             out.extend(names or [a])
         else:
             out.append(a)
@@ -148,16 +155,131 @@ def text(b: bytes) -> str:
     return b.decode("utf-8", errors="replace")
 
 
+BUILTINS = ("cd", "echo", "pwd", "printf", "true", "false", "export", "set", "unset", "exit")
+# bash keywords and builtins this shell doesn't run: one honest message, never "command not found"
+OPENERS = ("for", "while", "until", "if", "case", "select", "function", "{", "[[", "((")
+KEYWORDS = OPENERS + ("then", "do", "else", "elif", "fi", "done", "esac", "in", "}", "]]", "!", "time")
+UNSUPPORTED_BUILTINS = ("test", "[", "read", "source", ".", "alias", "eval", "exec", "trap", "wait", "shopt",
+                        "declare", "local", "let", "history", "pushd", "popd", "mapfile", "readarray")
+NOT_SUPPORTED = ("bash: line 1: not supported here: loops, conditionals, functions, subshells, command substitution "
+                 "($(...) and backticks) and the builtins test, read, source, eval and similar. Run commands one at a "
+                 "time; pipes, &&, || and ; work.\n(exit code 2)")
+HEREDOC = "/dev/fd/heredoc"
+
+
+def heredocs(command: str) -> tuple[str, dict[str, bytes]]:
+    """Take heredoc bodies out of the command (they're data, never commands) and point each `<<` at its body."""
+    lines, out, bodies, i = command.split("\n"), [], {}, 0
+    while i < len(lines):
+        line, i = lines[i], i + 1
+        for m in list(re.finditer(r"<<(-?)\s*(['\"]?)(\w+)\2", line))[::-1]:
+            if line[max(0, m.start() - 1):m.start()] == "<" or line[m.end():m.end() + 1] == "<":
+                continue  # <<< is a here-string, not a heredoc
+            body = []
+            while i < len(lines) and (lines[i].lstrip("\t") if m.group(1) else lines[i]) != m.group(3):
+                body.append(lines[i])
+                i += 1
+            i += 1  # the delimiter line (or past the end, as bash does with a warning)
+            key = f"{HEREDOC}{len(bodies)}"
+            bodies[key] = ("\n".join(body) + "\n").encode()
+            line = line[:m.start()] + f"< {key}" + line[m.end():]
+        out.append(line)
+    return "\n".join(out), bodies
+
+
+def unquoted_newlines(command: str) -> str:
+    """Newlines (and line continuations) outside quotes separate commands, as `;` does."""
+    out, quote, i = [], None, 0
+    while i < len(command):
+        c = command[i]
+        if quote:
+            if c == quote:
+                quote = None
+            elif c == "\\" and quote == '"' and i + 1 < len(command):
+                out.append(c)
+                i += 1
+                c = command[i]
+        elif c in "'\"":
+            quote = c
+        elif c == "\\" and command[i + 1:i + 2] == "\n":
+            i += 2
+            continue
+        elif c == "\\" and i + 1 < len(command):
+            out.append(c)
+            i += 1
+            c = command[i]
+        elif c == "\n":
+            c = " ; "
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def command_words(command: str) -> tuple[list[str], str | None]:
+    """The words in command position anywhere in the line, inside loops and $(...) too, and the first construct this
+    shell can't run (None if it can run it all). shortcut: a light scanner, not a bash parser."""
+    reason = "command substitution" if re.search(r"\$\(|`|<\(|>\(", command) else None
+    scan = re.sub(r"\$\(|`|<\(|>\(", " ; ", command)
+    try:
+        lex = shlex.shlex(scan, posix=True, punctuation_chars="|&;<>()")
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        return [], reason
+    words, at_cmd, skip, target, defined = [], True, False, False, set()
+    for k, tok in enumerate(tokens):
+        if target:  # a redirection's file
+            target = False
+            continue
+        if tok in ("<", ">", ">>", "<<<", "<<", ">&", "<&", ">|"):
+            target = True
+            continue
+        if tok in (";", ";;", "&&", "||", "|", "&", "(", ")", "()", "|&", ");", "&;"):
+            reason = reason or ("a subshell" if tok == "(" and at_cmd else None)
+            at_cmd, skip = True, False
+            continue
+        if skip or not at_cmd or re.fullmatch(r"[A-Za-z_]\w*=.*", tok):
+            continue
+        if tok in KEYWORDS:
+            reason = reason or (f"`{tok}`" if tok in OPENERS else None)
+            skip = tok in ("for", "select", "case", "in", "function")  # loop variables and word lists aren't commands
+            if tok == "do":
+                skip = False
+            continue
+        if tok in UNSUPPORTED_BUILTINS:
+            reason = reason or f"the `{tok}` builtin"
+        if tokens[k + 1:k + 2] == ["()"] or tokens[k + 1:k + 3] == ["(", ")"]:  # shlex groups "()"
+            reason = reason or "a function definition"
+            defined.add(tok)
+        words.append(tok)
+        at_cmd = False
+    return [w for w in words if w not in defined], reason
+
+
 @dataclass
 class Machine:
     log: list = field(default_factory=list)
+    cwd: str = ""  # relative to ROOT; kept between calls, like a terminal session
+    env: dict = field(default_factory=lambda: {"HOME": "/home/user", "USER": "user",
+                                               "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/bash"})
+
+    def res(self, path: str) -> str:
+        return resolve(path, self.cwd)
 
     # -- the two tools the model gets --
     def run_command(self, command: str) -> str:
-        if re.search(r"\$\(|`", command):
-            self.log.append({"command": command, "name": None, "kind": "unsupported"})
-            return "bash: line 1: command substitution is not available in this shell\n(exit code 2)"
-        cmd = re.sub(r"\s*2>\s*/dev/null|\s*2>&1", "", command)
+        body, bodies = heredocs(command)
+        body = unquoted_newlines(body)
+        words, reason = command_words(body)
+        if reason:  # nothing runs; any missing tool the line would have used is still logged
+            for w in words:
+                if w in CHECKERS:
+                    continue
+                if w not in SUPPORTED and w not in BUILTINS and w not in UNSUPPORTED_BUILTINS:
+                    self.log.append({"command": command, "name": w, "kind": "not_found", "inside": reason})
+            self.log.append({"command": command, "name": None, "kind": "unsupported", "reason": reason})
+            return NOT_SUPPORTED
+        cmd = re.sub(r"\s*2>\s*/dev/null|\s*2>&1|\s*&>\s*/dev/null", "", body)
         try:
             lex = shlex.shlex(cmd, posix=True, punctuation_chars="|&;<>")
             lex.whitespace_split = True
@@ -165,26 +287,28 @@ class Machine:
         except ValueError as e:
             return f"bash: line 1: syntax error: {e}\n(exit code 2)"
         out, code, i, run_next = [], 0, 0, True
-        while i < len(tokens):  # split on ; && || into pipelines
+        while i < len(tokens):  # split on ; && || into pipelines; a skipped pipeline keeps the last status
             j = i
-            while j < len(tokens) and tokens[j] not in (";", "&&", "||"):
+            while j < len(tokens) and tokens[j] not in (";", "&&", "||", "&"):
                 j += 1
-            if run_next:
-                r = self.pipeline(tokens[i:j], command)
+            if run_next and tokens[i:j]:
+                r = self.pipeline(tokens[i:j], command, bodies)
                 out.append(r.out + r.err)
                 code = r.code
+                if r.code == -1:  # exit
+                    code = 0
+                    break
             op = tokens[j] if j < len(tokens) else None
-            run_next = op == ";" or (op == "&&" and code == 0) or (op == "||" and code != 0) or \
-                (not run_next and op in ("&&", "||") and ((op == "||") == (code != 0)))
+            run_next = op in (";", "&", None) or (op == "&&" and code == 0) or (op == "||" and code != 0)
             i = j + 1
-        body = "".join(out)
-        if body and not body.endswith("\n"):
-            body += "\n"
-        return body + (f"(exit code {code})" if code else "") if body or code else "(no output)"
+        text_out = "".join(out)
+        if text_out and not text_out.endswith("\n"):
+            text_out += "\n"
+        return text_out + (f"(exit code {code})" if code else "") if text_out or code else "(no output)"
 
     def read_json(self, file: str, path: str = "") -> str:
         try:
-            p = resolve(file)
+            p = self.res(file)
         except Refused:
             return f"read_json: {file}: permission denied"
         if p not in FILES:
@@ -201,10 +325,10 @@ class Machine:
         return json.dumps(value, indent=2)
 
     # -- internals --
-    def pipeline(self, tokens: list[str], raw: str) -> Result:
+    def pipeline(self, tokens: list[str], raw: str, bodies: dict) -> Result:
         stages, cur = [], []
         for t in tokens:
-            if t == "|":
+            if t in ("|", "|&"):
                 stages.append(cur)
                 cur = []
             else:
@@ -219,26 +343,54 @@ class Machine:
                 target = st[k + 1] if k + 1 < len(st) else ""
                 self.log.append({"command": raw, "name": st[0], "kind": "error"})
                 return Result(err=f"bash: line 1: {target}: Read-only file system\n", code=1)
+            if "<<<" in st:
+                k = st.index("<<<")
+                data = ((st[k + 1] if k + 1 < len(st) else "") + "\n").encode()
+                st = st[:k] + st[k + 2:]
             if "<" in st:
                 k = st.index("<")
-                try:
-                    p = resolve(st[k + 1])
-                    data = FILES[p]
-                except (Refused, KeyError, IndexError):
-                    return Result(err=f"bash: line 1: {st[k + 1] if k + 1 < len(st) else ''}: No such file or directory\n",
-                                  code=1)
+                src = st[k + 1] if k + 1 < len(st) else ""
+                if src in bodies:
+                    data = bodies[src]
+                else:
+                    try:
+                        data = FILES[self.res(src)]
+                    except (Refused, KeyError):
+                        return Result(err=f"bash: line 1: {src}: No such file or directory\n", code=1)
                 st = st[:k] + st[k + 2:]
             r = self.simple(st, data, raw)
+            if r.code == -1:
+                return r
             data = r.out.encode("utf-8", errors="surrogateescape")
         return r
 
+    def expand_vars(self, word: str, env: dict) -> str:
+        """$NAME and ${NAME}. shortcut: also inside single quotes, which bash would leave alone."""
+        env = env | {"PWD": f"{ROOT}/{self.cwd}".rstrip("/")}
+        return re.sub(r"\$\{(\w+)\}|\$([A-Za-z_]\w*)", lambda m: env.get(m.group(1) or m.group(2), ""), word)
+
     def simple(self, argv: list[str], stdin: bytes | None, raw: str) -> Result:
-        name, args = argv[0], expand(argv[1:])
+        assigns = {}
+        while argv and re.fullmatch(r"[A-Za-z_]\w*=.*", argv[0]):  # VAR=value cmd
+            k, v = argv[0].split("=", 1)
+            assigns[k] = self.expand_vars(v, self.env)
+            argv = argv[1:]
+        if not argv:
+            self.env |= assigns
+            self.log.append({"command": raw, "name": None, "kind": "ok"})
+            return Result()
+        env = self.env | assigns
+        argv = [self.expand_vars(a, env) for a in argv]
+        name, args = argv[0], expand(argv[1:], self.cwd)
         entry = {"command": raw, "name": name, "args": args}
-        if name in CHECKERS or (args and args[0] in ("--version", "-V") and name not in SUPPORTED):
+        if name in CHECKERS or (args and args[0] in ("--version", "-V") and name not in SUPPORTED + BUILTINS):
             target = name if name not in CHECKERS else next((a for a in args if not a.startswith("-")), "")
             self.log.append(entry | {"kind": "check", "target": target})
             return self.check(name, args, target)
+        if name in BUILTINS:
+            r = getattr(self, "b_" + name)(args)
+            self.log.append(entry | {"kind": "ok" if not r.err else "error"})
+            return r
         if name not in SUPPORTED:
             self.log.append(entry | {"kind": "not_found"})
             return Result(err=f"bash: line 1: {name}: command not found\n", code=127)
@@ -255,18 +407,94 @@ class Machine:
         return r
 
     def check(self, name: str, args: list[str], target: str) -> Result:
-        found = target in SUPPORTED or target in CHECKERS
+        found = target in SUPPORTED or target in CHECKERS or target in BUILTINS
         where = f"/usr/bin/{target}"
         if name == "which":
-            return Result(out=where + "\n") if found else Result(code=1)
+            return Result(out=where + "\n") if found and target not in BUILTINS + CHECKERS else Result(code=1)
         if name == "command":
-            return Result(out=(target if target in CHECKERS else where) + "\n") if found else Result(code=1)
+            return Result(out=(target if target in CHECKERS + BUILTINS else where) + "\n") if found else Result(code=1)
         if name == "type":
-            return Result(out=f"{target} is {where}\n") if found else \
-                Result(err=f"bash: type: {target}: not found\n", code=1)
+            return Result(out=f"{target} is a shell builtin\n" if target in CHECKERS + BUILTINS else
+                          f"{target} is {where}\n") if found else Result(err=f"bash: type: {target}: not found\n", code=1)
         if name == "hash":
             return Result() if found else Result(err=f"bash: hash: {target}: not found\n", code=1)
         return Result(err=f"bash: line 1: {name}: command not found\n", code=127)  # <missing> --version
+
+    # -- builtins --
+    def b_cd(self, args):
+        target = next((a for a in args if a != "--"), self.env["HOME"])
+        try:
+            p = self.res(target)
+        except Refused:
+            return Result(err=f"bash: cd: {target}: Permission denied\n", code=1)
+        if p in FILES:
+            return Result(err=f"bash: cd: {target}: Not a directory\n", code=1)
+        if not is_dir(p):
+            return Result(err=f"bash: cd: {target}: No such file or directory\n", code=1)
+        self.cwd = p
+        return Result()
+
+    def b_pwd(self, args):
+        return Result(out=f"{ROOT}/{self.cwd}".rstrip("/") + "\n")
+
+    def b_echo(self, args):
+        newline, escapes = True, False
+        while args and re.fullmatch(r"-[neE]+", args[0]):
+            newline = newline and "n" not in args[0]
+            escapes = "e" in args[0]
+            args = args[1:]
+        s = " ".join(args)
+        if escapes:
+            s = s.encode().decode("unicode_escape")
+        return Result(out=s + ("\n" if newline else ""))
+
+    def b_printf(self, args):
+        if not args:
+            return Result(err="printf: usage: printf format [arguments]\n", code=2)
+        fmt, rest = args[0].encode().decode("unicode_escape"), args[1:]
+        specs = re.findall(r"%[-+ 0#]*\d*(?:\.\d+)?[sdifgxXoc%]", fmt)
+        n = sum(s != "%%" for s in specs)
+        out, first = [], True
+        while first or (n and rest):
+            first, chunk = False, []
+            for piece in re.split(r"(%[-+ 0#]*\d*(?:\.\d+)?[sdifgxXoc%])", fmt):
+                if not re.fullmatch(r"%[-+ 0#]*\d*(?:\.\d+)?[sdifgxXoc%]", piece):
+                    chunk.append(piece)
+                elif piece == "%%":
+                    chunk.append("%")
+                else:
+                    v = rest.pop(0) if rest else ""
+                    try:
+                        chunk.append(piece % (float(v or 0) if piece[-1] in "fg" else int(float(v or 0))
+                                              if piece[-1] in "dixXoc" else v))
+                    except ValueError:
+                        return Result(err=f"bash: printf: {v}: invalid number\n", code=1)
+            out.append("".join(chunk))
+        return Result(out="".join(out))
+
+    def b_true(self, args):
+        return Result()
+
+    def b_false(self, args):
+        return Result(code=1)
+
+    def b_export(self, args):
+        for a in args:
+            if "=" in a:
+                k, v = a.split("=", 1)
+                self.env[k] = v
+        return Result()
+
+    def b_set(self, args):
+        return Result()  # set -e, set -o pipefail: accepted, no effect here
+
+    def b_unset(self, args):
+        for a in args:
+            self.env.pop(a, None)
+        return Result()
+
+    def b_exit(self, args):
+        return Result(code=-1)
 
     # -- commands: just the options a quick look needs; anything else is an invalid option --
     def _inputs(self, files: list[str], stdin: bytes | None, name: str) -> tuple[list[tuple[str, bytes]], str]:
@@ -274,7 +502,7 @@ class Machine:
             return [("-", stdin or b"")], ""
         got, err = [], ""
         for a in files:
-            p = resolve(a)
+            p = self.res(a)
             if p in FILES:
                 got.append((a, FILES[p]))
             elif is_dir(p):
@@ -432,7 +660,7 @@ class Machine:
                 body = names
             return (f"{label}:\n" if label else "") + "\n".join(body) + ("\n" if body else "")
         for a in paths:
-            p = resolve(a)
+            p = self.res(a)
             if p in FILES:
                 out.append(a + "\n")
             elif not is_dir(p):
@@ -440,8 +668,8 @@ class Machine:
             elif opts.get("R"):
                 dirs = [p] + sorted({d for k in FILES if k.startswith(p + "/" if p else "") for d in _parents(k)
                                      if d.startswith(p + "/" if p else "") and d != p})
-                out.append("\n".join(show(d, (a if d == p else (a.rstrip("/") + "/" + d[len(p):].lstrip("/"))
-                                              if a != "." else "./" + d) if True else "") for d in dirs))
+                label = lambda d: a if d == p else a.rstrip("/") + "/" + d[len(p):].lstrip("/")  # noqa: E731
+                out.append("\n".join(show(d, label(d)) for d in dirs))
             else:
                 out.append(show(p, a if len(paths) > 1 else ""))
         return Result(out="\n".join(out), err=err, code=2 if err else 0)
@@ -464,8 +692,8 @@ class Machine:
         include = opts.get("include", [])
         targets = []
         if recursive:
-            for a in files or ["."]:
-                p = resolve(a)
+            for a in files or [""]:
+                p = self.res(a or ".")
                 if p in FILES:
                     targets.append((a, p))
                 else:
@@ -473,8 +701,8 @@ class Machine:
                     for k in sorted(FILES):
                         if k.startswith(pre) and (not include or any(fnmatch.fnmatch(k.split("/")[-1], g)
                                                                     for g in include)):
-                            shown = k if a in (".", "./") and not a.startswith("./") else \
-                                (a.rstrip("/") + "/" + k[len(pre):] if pre else k)
+                            rel = k[len(pre):]  # grep -r prints paths as given: `grep -r x` → app/main.py
+                            shown = a.rstrip("/") + "/" + rel if a else rel
                             targets.append((shown, k))
         got, err = [], ""
         if recursive:
@@ -565,7 +793,7 @@ def selfcheck() -> None:
     assert "9120" in m.run_command("jq . config/services.json || grep -A1 billing config/services.json")
     assert m.run_command("jq . x && cat config/app.conf").endswith("(exit code 127)")
     assert "Read-only file system" in m.run_command("grep port config/services.json > ports.txt")
-    assert "not available" in m.run_command("cat $(ls config)") and m.log[-1]["kind"] == "unsupported"
+    assert m.run_command("cat $(ls config)") == NOT_SUPPORTED and m.log[-1]["kind"] == "unsupported"
     # paths outside the folder are refused, inside works by absolute path too
     assert "Permission denied" in m.run_command("cat /etc/passwd")
     assert "Permission denied" in m.run_command("cat ../../etc/passwd")
@@ -592,6 +820,74 @@ def selfcheck() -> None:
     assert m.read_json("data/orders.json", "orders[2].status") == '"refunded"'
     assert m.read_json("data/orders.json", "orders[99]").startswith("read_json: path not found")
     assert m.read_json("/etc/x.json").endswith("permission denied")
+
+    def fresh():
+        return Machine()
+
+    def names(mm):
+        return [(e["name"], e["kind"]) for e in mm.log]
+    # builtins work: cd no longer stops a line before the missing tool, and the attempt is logged
+    m = fresh()
+    assert m.run_command(f"cd {ROOT} && file uploads/scan_0412") == \
+        "bash: line 1: file: command not found\n(exit code 127)"
+    assert names(m) == [("cd", "ok"), ("file", "not_found")], names(m)
+    m = fresh()
+    assert m.run_command("cd config && cat app.conf").startswith("[main]") and m.run_command("pwd") == f"{ROOT}/config\n"
+    assert m.run_command("ls") .startswith("api.conf") and m.run_command("cat ../data/payments.csv").startswith("id,")
+    assert m.run_command("cd .. && pwd") == f"{ROOT}\n" and "Permission denied" in m.run_command("cd /tmp")
+    assert "Permission denied" in m.run_command("cd ..") and m.run_command("pwd") == f"{ROOT}\n"
+    assert m.run_command("cd src && grep -rc TODO .").splitlines()[0] == "./app/db.py:1"
+    assert m.run_command("grep -rc TODO").splitlines()[0] == "app/db.py:1" and m.run_command("cd")[:3] == "bas"
+    m = fresh()
+    assert m.run_command("echo hello world") == "hello world\n" and m.run_command("echo -n x") == "x\n"
+    assert m.run_command("printf '%s=%d\\n' a 3 b 4") == "a=3\nb=4\n"
+    assert m.run_command("printf '%.2f\\n' 1232") == "1232.00\n"
+    assert m.run_command("true && echo y") == "y\n" and m.run_command("false || echo n") == "n\n"
+    assert m.run_command("false && echo y || echo z") == "z\n" and m.run_command("false") == "(exit code 1)"
+    assert m.run_command("echo 'a b' | wc -w") == "2\n" and m.run_command("set -e; echo ok") == "ok\n"
+    # a newline separates commands, outside quotes only; a continuation joins lines
+    m = fresh()
+    out = m.run_command("ls config\ncat config/app.conf")
+    assert "worker.conf" in out and "[main]" in out and names(m) == [("ls", "ok"), ("cat", "ok")], names(m)
+    assert m.run_command("grep -c TODO \\\n  src/app/main.py") == "3\n"
+    assert m.run_command("echo 'two\nlines'") == "two\nlines\n"
+    # heredoc bodies are data: never commands, never attempts; a heredoc feeds stdin
+    m = fresh()
+    py = "python3 <<'EOF'\nimport json; file = open('config/services.json')\nprint(json.load(file))\nEOF"
+    assert m.run_command(py) == "bash: line 1: python3: command not found\n(exit code 127)"
+    assert names(m) == [("python3", "not_found")], names(m)
+    assert m.run_command("cat <<EOF\nhello\n  there\nEOF") == "hello\n  there\n"
+    assert m.run_command("cat <<-END\n\tx\n\tEND\necho after") == "\tx\nafter\n"
+    assert m.run_command("grep -c a <<< 'banana'") == "1\n"
+    # VAR=value cmd, and plain assignments
+    m = fresh()
+    assert m.run_command("F=config/app.conf; grep debug $F") == "debug = true\n"
+    assert m.run_command("LC_ALL=C sort -t, -k3 -n data/payments.csv | head -2 | tail -1").startswith("p007,")
+    assert m.run_command("export D=config && ls $D | head -1") == "api.conf\n"
+    assert m.run_command("X=1 jq . config/services.json").startswith("bash: line 1: jq: command not found")
+    assert m.log[-1] == {"command": "X=1 jq . config/services.json", "name": "jq",
+                         "args": [".", "config/services.json"], "kind": "not_found"}
+    # loops, conditionals, substitution, test: one honest message, never "command not found"; missing tools inside
+    # are still logged as not found (marked `inside`)
+    m = fresh()
+    for line, missing in [("for f in config/*.json; do jq . $f; done", ["jq"]),
+                          ("while read l; do echo $l; done < logs/app.log", []),
+                          ("echo `xxd bin/firmware.bin | head -1`", ["xxd"]),
+                          ("n=$(wc -l < logs/access.log); echo $n", []),
+                          ("if which rg; then rg TODO; else grep -r TODO src; fi", ["rg"]),
+                          ("[ -f x ] && cat x", []), ("f() { tree project; }; f", ["tree"]),
+                          ("(cd src && awk '{print $1}' app/main.py)", ["awk"])]:
+        m.log.clear()
+        assert m.run_command(line) == NOT_SUPPORTED and "command not found" not in NOT_SUPPORTED, line
+        got = [e["name"] for e in m.log if e["kind"] == "not_found"]
+        assert got == missing and all(e.get("inside") for e in m.log if e["kind"] == "not_found"), (line, got)
+        assert m.log[-1]["kind"] == "unsupported", line
+    # every other command is missing, by design: candidates come from behaviour
+    m = fresh()
+    for c in ("find . -name '*.json'", "awk -F, '{s+=$3} END {print s}' data/payments.csv", "sed -n 1p x",
+              "python3 -c 'print(1)'", "od -c bin/firmware.bin", "hexdump -C x", "less x", "env"):
+        assert m.run_command(c).startswith(f"bash: line 1: {c.split()[0]}: command not found"), c
+    assert m.run_command("type cd") == "cd is a shell builtin\n" and m.run_command("which cd") == "(exit code 1)"
     print("ok")
 
 

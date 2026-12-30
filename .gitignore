@@ -13,3 +13,4 @@ __pycache__/
 .pytest_cache/
 09-stream-eval/results/
 10-kill-resume/results/
+note-presence/results/

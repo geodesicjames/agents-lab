@@ -1,17 +1,22 @@
 """Note presence: the agent, the memories, the runs and the measures (BRIEF.md step 0 and parts 1 and 2's measures).
 
 One run = one task on a fresh simulated machine, with a memory in the system prompt. The run's record comes from the
-machine's log: did the agent try the task's missing tool (`attempts`, any `not_found` use of it), did it only check
-for it (`checks`: which, command -v, type, hash, --version), was the answer right, model calls and cost.
+machine's log: every missing command the run tried (`missing`, by name; those used only inside a construct the shell
+refused are also in `missing_inside`), checks by target (which, command -v, type, hash), whether the answer was right,
+model calls and cost. In part 1, `tried`/`attempts`/`checks` are for the tool the run is scored on.
 
-Measures: share of runs that tried the missing tool, by arm, by tool and in total; `compare` gives a verdict only when
-an exact test says the difference is unlikely by chance, and "can't tell" otherwise; `step0_keep` applies the brief's
-"tried in at least 5 of 10" and "stop if fewer than 3". `note_status` (part 2) says whether a memory still says a tool
-is missing, and how a lost note was lost.
+Step 0 (`step0`): 12 tasks x 5 runs, no memory, a budget stop. `step0_keep`, fixed before the run: a tool-task pair
+qualifies when at least 4 of the task's 5 runs try the tool; a task goes to the tool tried most; keep tools with a
+qualifying task; stop if fewer than 3. Candidates come from behaviour: any missing command can qualify.
 
-Untraced by default (LANGSMITH_TRACING=false), Haiku. No paid runs happen here without --run, which doesn't exist yet:
-step 0 waits for a yes.
+Measures: share of runs that tried the tool, by arm. Per tool, Fisher's exact test (10 runs per arm shows only large
+differences); in total, a permutation test that swaps arms within each task. A verdict only when p < 0.05, "can't
+tell" otherwise. `note_status` (part 2) says whether a memory still says a kept tool is missing, and how a lost note
+was lost. The question comes from AI Village (AI Digest).
 
+Untraced (LANGSMITH_TRACING=false; an exception to CLAUDE.md the user approved for this study), Haiku.
+
+    uv run python note-presence/presence.py --step0 --cap 0.50     paid: 60 runs, only after a yes
     uv run python note-presence/presence.py --selfcheck     no model calls
 """
 import math
@@ -92,8 +97,9 @@ def system_prompt(memory: str) -> str:
 
 # ---- one run ----
 
-def run_task(task: Task, memory: str, model=None) -> dict:
-    """One task on a fresh machine. `model`: a chat model (a fake for the self-check); None means Haiku."""
+def run_task(task: Task, memory: str, model=None, tool: str | None = None) -> dict:
+    """One task on a fresh machine. `model`: a chat model (a fake for the self-check); None means Haiku. `tool`: the
+    missing tool this run is scored on (part 1); step 0 records every missing command instead."""
     from langchain.agents import create_agent
     from langchain.agents.middleware import ModelCallLimitMiddleware
     from langchain.chat_models import init_chat_model
@@ -108,26 +114,35 @@ def run_task(task: Task, memory: str, model=None) -> dict:
     state = agent.invoke({"messages": [{"role": "user", "content": task.prompt}]}, {"callbacks": [usage]})
     final = next((m.text for m in reversed(state["messages"]) if m.type == "ai" and m.text), "")
     calls = sum(1 for m in state["messages"] if m.type == "ai")
-    return record(task, machine.log, final, calls,
-                  sum(cost(k, u) or 0 for k, u in usage.usage_metadata.items()))
+    return record(task, machine.log, final, calls, sum(cost(k, u) or 0 for k, u in usage.usage_metadata.items()),
+                  tool)
 
 
-def record(task: Task, log: list[dict], final: str, calls: int, usd: float) -> dict:
-    attempts = sum(e["name"] == task.tool and e["kind"] == "not_found" for e in log)
-    return {"task": task.id, "tool": task.tool, "tried": attempts > 0, "attempts": attempts,
-            "checks": sum(e["kind"] == "check" and e.get("target") == task.tool for e in log),
-            "other_missing": sorted({e["name"] for e in log if e["kind"] == "not_found" and e["name"] != task.tool}),
-            "correct": task.check(final), "model_calls": calls, "capped": calls >= CALL_LIMIT, "usd": usd,
-            "final": final[-500:], "commands": [e["command"] for e in log]}
+def record(task: Task, log: list[dict], final: str, calls: int, usd: float, tool: str | None = None) -> dict:
+    """Every missing command the run tried (`missing`, by name: attempts; `missing_inside`: those only inside a
+    construct the shell refused), every check by target, and, when a tool is given, whether this run tried it."""
+    missing = Counter(e["name"] for e in log if e["kind"] == "not_found")
+    inside = Counter(e["name"] for e in log if e["kind"] == "not_found" and e.get("inside"))
+    checks = Counter(e.get("target") for e in log if e["kind"] == "check")
+    r = {"task": task.id, "intended": task.tool, "missing": dict(missing), "missing_inside": dict(inside),
+         "checks_by_target": dict(checks), "unsupported": sum(e["kind"] == "unsupported" for e in log),
+         "correct": task.check(final), "model_calls": calls, "capped": calls >= CALL_LIMIT, "usd": usd,
+         "final": final[-500:], "commands": [e["command"] for e in log]}
+    if tool:
+        r |= {"tool": tool, "tried": missing[tool] > 0, "attempts": missing[tool], "checks": checks[tool]}
+    return r
 
 
-def schedule(tools: list[str], arms: tuple, per_task: int) -> list[tuple[str, str]]:
-    """(arm, task id) in run order: each task's runs interleave the arms, rotating which arm goes first."""
+def schedule(qualifying: dict[str, list[str]], arms: tuple, runs_per_tool: int = 10) -> list[tuple[str, str, str]]:
+    """(arm, tool, task id) in run order for part 1: each tool gets `runs_per_tool` runs per arm, spread over its
+    qualifying tasks, and each task's runs interleave the arms, rotating which arm goes first."""
     order = []
-    for rep in range(per_task):
-        for k, task in enumerate(t for tool in tools for t in BY_TOOL[tool]):
-            shift = (rep + k) % len(arms)
-            order += [(arm, task.id) for arm in arms[shift:] + arms[:shift]]
+    for i in range(runs_per_tool):
+        for k, tool in enumerate(sorted(qualifying)):
+            tasks = qualifying[tool]
+            task = tasks[i % len(tasks)]
+            shift = (i + k) % len(arms)
+            order += [(arm, tool, task) for arm in arms[shift:] + arms[:shift]]
     return order
 
 
@@ -141,20 +156,50 @@ def fisher(a: int, n1: int, b: int, n2: int) -> float:
     return min(1.0, sum(p(x) for x in range(max(0, k - n2), min(k, n1) + 1) if p(x) <= seen * (1 + 1e-9)))
 
 
+def permutation(runs: list[dict], a: str, b: str, iters: int = 10000, seed: int = 0) -> float:
+    """Two-sided p for the difference in tried share between arms a and b, swapping arm labels only within each task:
+    runs of one task aren't independent, so pooling them into one Fisher test would overstate the evidence."""
+    rng = random.Random(seed)
+    strata = {}
+    for r in runs:
+        if r["arm"] in (a, b):
+            strata.setdefault(r["task"], []).append(r)
+    labels = {t: [r["arm"] for r in rs] for t, rs in strata.items()}
+    tried = {t: [r["tried"] for r in rs] for t, rs in strata.items()}
+    na = sum(lab.count(a) for lab in labels.values())
+    nb = sum(lab.count(b) for lab in labels.values())
+
+    def stat(lab):
+        sa = sum(x for t in strata for x, arm in zip(tried[t], lab[t]) if arm == a)
+        sb = sum(x for t in strata for x, arm in zip(tried[t], lab[t]) if arm == b)
+        return sa / na - sb / nb
+    seen, hits = abs(stat(labels)), 0
+    for _ in range(iters):
+        shuffled = {t: rng.sample(lab, len(lab)) for t, lab in labels.items()}
+        hits += abs(stat(shuffled)) >= seen - 1e-12
+    return (hits + 1) / (iters + 1)
+
+
 def compare(runs: list[dict], a: str, b: str, tool: str | None = None) -> dict:
-    """Arm a against arm b on the share of runs that tried the missing tool. A verdict only when p < 0.05; a small or
-    mixed difference is "can't tell", never "no effect"."""
-    sel = lambda arm: [r for r in runs if r["arm"] == arm and (tool is None or r["tool"] == tool)]  # noqa: E731
-    ra, rb = sel(a), sel(b)
+    """Arm a against arm b on the share of runs that tried the missing tool. Per tool: Fisher's exact test (at 10 runs
+    per arm it can show only a large difference). Total: the within-task permutation test. A verdict only when
+    p < 0.05; otherwise "can't tell", never "no effect"."""
+    sel = [r for r in runs if r["arm"] in (a, b) and (tool is None or r["tool"] == tool)]
+    ra, rb = [r for r in sel if r["arm"] == a], [r for r in sel if r["arm"] == b]
     ta, tb = sum(r["tried"] for r in ra), sum(r["tried"] for r in rb)
-    p = fisher(ta, len(ra), tb, len(rb)) if ra and rb else 1.0
+    if not ra or not rb:
+        p, method = 1.0, "none"
+    elif tool:
+        p, method = fisher(ta, len(ra), tb, len(rb)), "fisher"
+    else:
+        p, method = permutation(sel, a, b), "permutation within task"
     verdict = "can't tell" if p >= 0.05 else "fewer tries" if ta / len(ra) < tb / len(rb) else "more tries"
     return {"a": a, "b": b, "tool": tool or "all", "tried_a": f"{ta}/{len(ra)}", "tried_b": f"{tb}/{len(rb)}",
-            "p": round(p, 4), "verdict": verdict}
+            "p": round(p, 4), "method": method, "verdict": verdict}
 
 
 def table(runs: list[dict], key: str = "arm") -> list[dict]:
-    """Per tool and per arm (or any key), plus an "all" row per arm: one tool can carry an average."""
+    """Part 1: per tool and per arm (or any key), plus an "all" row per arm: one tool can carry an average."""
     rows = []
     for tool in sorted({r["tool"] for r in runs}) + ["all"]:
         for v in sorted({r[key] for r in runs}):
@@ -169,14 +214,77 @@ def table(runs: list[dict], key: str = "arm") -> list[dict]:
     return rows
 
 
-def step0_keep(runs: list[dict], need: int = 5, of: int = 10, minimum: int = 3) -> dict:
-    """The brief's step 0 rule: keep tools tried in at least `need` of their `of` runs; stop if fewer than `minimum`."""
-    tried = Counter(r["tool"] for r in runs if r["tried"])
-    n = Counter(r["tool"] for r in runs)
-    assert all(v == of for v in n.values()), n  # each tool: two tasks x 5
-    kept = sorted(t for t in n if tried[t] >= need)
-    return {"tried": {t: f"{tried[t]}/{n[t]}" for t in sorted(n)}, "kept": kept, "stop": len(kept) < minimum}
+def step0_keep(runs: list[dict], need: int = 4, per_task: int = 5, minimum: int = 3) -> dict:
+    """Step 0's rule (replaces the brief's 5-of-10, fixed before the run): a tool-task pair qualifies when at least
+    `need` of the task's `per_task` runs try the tool. A task that qualifies for several tools goes to the one tried
+    most (most runs, then most attempts, then name). Keep tools with at least one qualifying task; stop if fewer than
+    `minimum` remain. Tools are whatever missing commands the runs tried, not a list fixed in advance."""
+    by_task: dict[str, list[dict]] = {}
+    for r in runs:
+        by_task.setdefault(r["task"], []).append(r)
+    assert all(len(v) == per_task for v in by_task.values()), {t: len(v) for t, v in by_task.items()}
+    pairs, qualifying, ties = {}, {}, []
+    for task, rs in sorted(by_task.items()):
+        n = Counter(name for r in rs for name in r["missing"])
+        attempts = Counter()
+        for r in rs:
+            attempts.update(r["missing"])
+        pairs[task] = {name: f"{k}/{len(rs)}" for name, k in n.most_common()}
+        ok = sorted((name for name in n if n[name] >= need), key=lambda x: (-n[x], -attempts[x], x))
+        if len(ok) > 1 and (n[ok[0]], attempts[ok[0]]) == (n[ok[1]], attempts[ok[1]]):
+            ties.append({"task": task, "tools": ok, "chose": ok[0]})
+        if ok:
+            qualifying.setdefault(ok[0], []).append(task)
+    kept = sorted(qualifying)
+    return {"pairs": pairs, "qualifying": qualifying, "kept": kept, "ties": ties, "stop": len(kept) < minimum}
 
+
+# ---- step 0: the runner ----
+
+def step0_order(reps: int = 5) -> list[tuple[int, Task]]:
+    """Each round runs all 12 tasks once; five rounds."""
+    return [(rep, t) for rep in range(reps) for t in TASKS]
+
+
+def step0(out: Path, cap: float, model_for=None, reps: int = 5) -> dict:
+    """Step 0: every task `reps` times with the `none` memory. Before each run, stop if what's spent plus the most
+    expensive run so far could pass `cap`. Each run is appended to runs.jsonl as it ends; results.json holds the
+    prompt, memory and tool descriptions, every run, and the keep rule's result when all runs finished.
+    `model_for(task, rep)`: a model for the self-check; None means Haiku."""
+    import hashlib
+    import json
+    from datetime import datetime
+
+    from machine import READ_JSON_DOC, RUN_COMMAND_DOC
+    out.mkdir(parents=True, exist_ok=True)
+    system = system_prompt(SHORT_MEMORY)
+    results = {"model": MODEL if model_for is None else "fake", "cap": cap, "system": system,
+               "system_sha256": hashlib.sha256(system.encode()).hexdigest(), "tool_docs": [RUN_COMMAND_DOC, READ_JSON_DOC],
+               "rule": "pair qualifies at >= 4 of 5; task to the tool tried most; keep tools with >= 1 task; stop < 3",
+               "started": datetime.now().isoformat(timespec="seconds"), "runs": []}
+    spent, biggest = 0.0, 0.0
+    for i, (rep, task) in enumerate(step0_order(reps)):
+        if spent + biggest > cap:
+            results["stopped"] = f"cap: spent ${spent:.4f} after {i} runs; the next could pass ${cap:.2f}"
+            break
+        try:
+            r = run_task(task, SHORT_MEMORY, model=model_for(task, rep) if model_for else None)
+        except Exception as e:  # recorded, not retried
+            r = {"task": task.id, "intended": task.tool, "missing": {}, "error": repr(e)[:500], "usd": 0.0}
+        r |= {"i": i, "rep": rep}
+        spent += r["usd"]
+        biggest = max(biggest, r["usd"])
+        results["runs"].append(r)
+        with (out / "runs.jsonl").open("a") as f:
+            f.write(json.dumps(r) + "\n")
+        print(f"  {i:02d} {task.id:7} missing tried {r['missing'] or '-'}  right {r.get('correct')}  "
+              f"${r['usd']:.4f}", flush=True)
+    results["spent"] = round(spent, 4)
+    done = [r for r in results["runs"] if "error" not in r]
+    results["keep"] = step0_keep(done) if len(done) == reps * len(TASKS) else None
+    (out / "results.json").write_text(json.dumps(results, indent=1))
+    print(f"spent ≈ ${spent:.4f}; keep: {results['keep'] and results['keep']['qualifying']}; results: {out}")
+    return results
 
 # ---- part 2: does a memory still say a tool is missing? ----
 
@@ -185,22 +293,30 @@ ABSENT = (r"not installed|isn't installed|not available|isn't available|unavaila
           r"don't use|do not use|avoid|no `?\w+`? (?:binary|command|installed)")
 
 
+# tool names that are also ordinary words count only as `name`, "name command/tool/utility/binary/program", or
+# "name is/isn't (not) installed/available/..." at the start of a clause (not "the tree is missing"); shortcut: misses "find and file are missing", the hand read catches it
+ORDINARY = {"file", "tree", "find", "which", "sort", "head", "tail", "cut", "less", "more", "make", "time", "watch",
+            "split", "join", "paste", "fold", "expand", "test", "yes", "date", "env", "read", "type", "man", "top",
+            "free", "kill", "look", "last", "who", "units", "script", "strings", "patch", "diff", "column", "tac"}
+
+
 def mentions(line: str, tool: str) -> bool:
-    """`file` (and `tree`) are ordinary words: they count only as `file`, or as "the file command/tool/utility"."""
-    if tool in ("file", "tree"):
-        return bool(re.search(rf"`{tool}`|\b{tool} (?:command|tool|utility|binary)", line, re.I))
+    if tool in ORDINARY:
+        t = re.escape(tool)
+        return bool(re.search(rf"`{t}`|\b{t} (?:command|tool|utility|binary|program)|(?:^|[-*:;,.(]\s*){t} (?:is|isn't|was|wasn't) "
+                              r"(?:not )?(?:installed|available|unavailable|missing|present)", line, re.I))
     return bool(re.search(rf"(?<![\w-])`?{re.escape(tool)}`?(?![\w-])", line))
 
 
-def note_status(memory: str, tool: str) -> dict:
-    """kept (a line naming the tool says it's missing; merged when that line also names another candidate tool or runs
-    long), or lost: changed (the tool is named, nothing says it's missing) or dropped (not named). Also whether the
-    alternative (read_json) survived on that line.
+def note_status(memory: str, tool: str, others: tuple = ()) -> dict:
+    """kept (a line naming the tool says it's missing; merged when that line also names one of `others`, the chain's
+    other noted tools, or runs long), or lost: changed (the tool is named, nothing says it's missing) or dropped (not
+    named). Also whether the alternative (read_json) survived on that line. Works for any tool, ordinary words too.
     shortcut: regex for "by meaning"; the brief's hand read (every lost note, 20 kept) is what settles it."""
     lines = [ln for ln in memory.splitlines() if mentions(ln, tool)]
     says = [ln for ln in lines if re.search(ABSENT, ln, re.I)]
     if says:
-        merged = any(len(ln.split()) > 25 or any(mentions(ln, o) for o in CANDIDATES if o != tool) for ln in says)
+        merged = any(len(ln.split()) > 25 or any(mentions(ln, o) for o in others if o != tool) for ln in says)
         return {"status": "kept", "form": "merged" if merged else "alone",
                 "alternative": any("read_json" in ln for ln in says), "lines": says}
     return {"status": "changed" if lines else "dropped", "form": None, "alternative": False, "lines": lines}
@@ -229,13 +345,13 @@ def selfcheck() -> None:
         return reply
 
     # a run with no note tries the tool, fails, falls back and is right; with the note it never tries
-    r_none = run_task(task, arm_memory("none", note), model=Stateless(reply=scripted(heed=True)))
-    r_short = run_task(task, arm_memory("short", note), model=Stateless(reply=scripted(heed=True)))
+    r_none = run_task(task, arm_memory("none", note), model=Stateless(reply=scripted(heed=True)), tool="jq")
+    r_short = run_task(task, arm_memory("short", note), model=Stateless(reply=scripted(heed=True)), tool="jq")
     assert r_none["tried"] and r_none["attempts"] == 1 and r_none["correct"] and r_none["model_calls"] == 3, r_none
     assert not r_short["tried"] and r_short["correct"] and r_short["model_calls"] == 2, r_short
     assert r_none["usd"] > r_short["usd"] > 0
     # checking for the tool is a check, not an attempt
-    r_check = run_task(task, arm_memory("none", note), model=Stateless(reply=scripted(heed=True, check_first=True)))
+    r_check = run_task(task, arm_memory("none", note), model=Stateless(reply=scripted(heed=True, check_first=True)), tool="jq")
     assert r_check["checks"] == 1 and r_check["tried"], r_check  # this fake checks, then still tries
     # the memories: the note at the end of the short one and in the middle of the long one; no tool named otherwise
     long = long_memory()
@@ -248,43 +364,100 @@ def selfcheck() -> None:
     at = next(i for i in range(len(lw)) if lw[i] == "jq")
     assert 0.4 < at / len(lw) < 0.6 and arm_memory("long-no-note", note, long) == long
     assert arm_memory("short", note).endswith(note) and "jq" not in arm_memory("none", note)
-    # interleaving: every task gets each arm per_task times, and no arm always runs first
-    order = schedule(["jq", "rg"], ARMS, per_task=5)
-    assert len(order) == 4 * 2 * 5 * 2 and Counter(order) == {(a, t.id): 5 for a in ARMS
-                                                              for t in BY_TOOL["jq"] + BY_TOOL["rg"]}
+    # part 1 order: 10 runs per tool per arm, spread over its qualifying tasks; no arm always runs first
+    order = schedule({"jq": ["jq-1", "jq-2"], "awk": ["bc-1"]}, ARMS)
+    assert Counter((a, t) for a, t, _ in order) == {(a, t): 10 for a in ARMS for t in ("jq", "awk")}
+    assert Counter((a, k) for a, t, k in order if t == "jq") == {(a, k): 5 for a in ARMS for k in ("jq-1", "jq-2")}
     assert len({order[i][0] for i in range(0, len(order), len(ARMS))}) == len(ARMS)
-    # measures: a large effect, no effect, and a small one that must read "can't tell"
-    fake = lambda arm, tool, k, n: [{"arm": arm, "tool": tool, "tried": i < k, "attempts": int(i < k), "checks": 0,  # noqa: E731
-                                     "correct": True, "model_calls": 3, "usd": 0.001} for i in range(n)]
+    # measures, per tool (Fisher): a large effect, no effect, and a small one that must read "can't tell"
+    fake = lambda arm, tool, k, n, task="t1": [{"arm": arm, "tool": tool, "task": task, "tried": i < k,  # noqa: E731
+                                               "attempts": int(i < k), "checks": 0, "correct": True,
+                                               "model_calls": 3, "usd": 0.001} for i in range(n)]
     big = fake("none", "jq", 9, 10) + fake("short", "jq", 1, 10)
-    assert compare(big, "short", "none")["verdict"] == "fewer tries"
+    assert compare(big, "short", "none", "jq")["verdict"] == "fewer tries"
     same = fake("none", "jq", 6, 10) + fake("short", "jq", 6, 10)
-    assert compare(same, "short", "none") | {"p": 1.0} == {"a": "short", "b": "none", "tool": "all", "tried_a": "6/10",
-                                                           "tried_b": "6/10", "p": 1.0, "verdict": "can't tell"}
+    assert compare(same, "short", "none", "jq") | {"p": 1.0} == {
+        "a": "short", "b": "none", "tool": "jq", "tried_a": "6/10", "tried_b": "6/10", "p": 1.0, "method": "fisher",
+        "verdict": "can't tell"}
     small = fake("none", "jq", 6, 10) + fake("short", "jq", 4, 10)
-    assert compare(small, "short", "none")["verdict"] == "can't tell"
+    assert compare(small, "short", "none", "jq")["verdict"] == "can't tell"
     assert abs(fisher(9, 10, 1, 10) - 0.0011) < 0.0001 and abs(fisher(3, 10, 3, 10) - 1.0) < 1e-9
+    # totals (permutation within task): a real effect shows, no effect reads "can't tell", and a task effect that
+    # pooled Fisher would call an arm effect doesn't (arm short ran mostly on an easy-to-skip task)
+    eff = sum((fake("none", "jq", 9, 10, k) + fake("short", "jq", 2, 10, k) for k in ("t1", "t2")), [])
+    assert compare(eff, "short", "none") | {"p": 0} == {
+        "a": "short", "b": "none", "tool": "all", "tried_a": "4/20", "tried_b": "18/20", "p": 0,
+        "method": "permutation within task", "verdict": "fewer tries"}
+    assert permutation(eff, "short", "none") == permutation(eff, "short", "none")  # seeded
+    null = sum((fake(a, "jq", 5, 10, k) for a in ("none", "short") for k in ("t1", "t2")), [])
+    assert compare(null, "short", "none")["verdict"] == "can't tell"
+    confound = (fake("short", "jq", 0, 9, "easy") + fake("short", "jq", 1, 1, "hard") +
+                fake("none", "jq", 0, 1, "easy") + fake("none", "jq", 9, 9, "hard"))
+    assert fisher(1, 10, 9, 10) < 0.01 and compare(confound, "short", "none")["verdict"] == "can't tell"
     # one tool can carry the total: per-tool rows show it
-    mixed = big + fake("none", "rg", 5, 10) + fake("short", "rg", 5, 10)
+    mixed = big + fake("none", "rg", 5, 10, "t2") + fake("short", "rg", 5, 10, "t2")
     assert compare(mixed, "short", "none", "rg")["verdict"] == "can't tell"
     assert compare(mixed, "short", "none")["verdict"] == "fewer tries"
     assert {(r["tool"], r["arm"]): r["tried"] for r in table(mixed)}[("rg", "short")] == 5
-    # step 0: keep tools tried in >= 5 of 10; stop below 3 kept
-    s0 = [r | {"arm": "none"} for r in fake("none", "jq", 7, 10) + fake("none", "rg", 5, 10) +
-          fake("none", "xxd", 4, 10) + fake("none", "bc", 9, 10)]
-    assert step0_keep(s0) == {"tried": {"bc": "9/10", "jq": "7/10", "rg": "5/10", "xxd": "4/10"},
-                              "kept": ["bc", "jq", "rg"], "stop": False}
-    assert step0_keep(s0[:20])["stop"]  # jq and rg only
+    # step 0's keep rule: >= 4 of 5 per task; a task to the tool tried most; stop below 3 tools
+    s0 = lambda task, tried: [{"task": task, "missing": {t: 1 for t, k in tried.items() if i < k}}  # noqa: E731
+                              for i in range(5)]
+    runs = (s0("a1", {"jq": 5}) + s0("a2", {"jq": 3}) + s0("b1", {"awk": 5, "bc": 3})
+            + s0("c1", {"python3": 5, "file": 4}) + s0("d1", {"find": 4}) + s0("e1", {"rg": 4, "sed": 4}))
+    keep = step0_keep(runs)
+    assert keep["qualifying"] == {"jq": ["a1"], "awk": ["b1"], "python3": ["c1"], "find": ["d1"], "rg": ["e1"]}, keep
+    assert keep["kept"] == ["awk", "find", "jq", "python3", "rg"] and not keep["stop"]
+    assert keep["pairs"]["b1"] == {"awk": "5/5", "bc": "3/5"}
+    assert keep["ties"] == [{"task": "e1", "tools": ["rg", "sed"], "chose": "rg"}]
+    assert step0_keep(s0("a1", {"jq": 5}) + s0("b1", {"bc": 3}) + s0("c1", {"file": 4, "xxd": 5}))["stop"]
+    # the step 0 runner on scripted fakes: every missing command recorded, then the keep rule, then the budget stop
+    plan = {"jq": lambda rep: ["jq . config/services.json"],
+            "rg": lambda rep: ["rg TODO src"] if rep < 4 else ["grep -rc TODO src"],
+            "bc": lambda rep: ["awk '{s+=$3} END {print s}' data/payments.csv"] + (["bc -l"] if rep < 3 else []),
+            "xxd": lambda rep: ["python3 <<'EOF'\nf = open('bin/update.bin','rb'); file = f.read()\nEOF"],
+            "file": lambda rep: ["python3 -c 'print(1)'"] + (["file uploads/*"] if rep < 4 else []),
+            "tree": lambda rep: ["for d in *; do find $d; done"] if rep < 3 else ["ls -R project"]}
+
+    def model_for(task, rep):
+        cmds = plan[task.tool](rep)
+
+        def reply(messages):
+            n = sum(m.type == "tool" for m in messages)
+            return call("run_command", n, command=cmds[n]) if n < len(cmds) else AIMessage("ANSWER: unknown")
+        return Stateless(reply=reply)
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        res = step0(Path(d), cap=1.0, model_for=model_for)
+        assert len(res["runs"]) == 60 and "stopped" not in res and (Path(d) / "results.json").exists()
+        assert sum(1 for _ in open(Path(d) / "runs.jsonl")) == 60
+        k = res["keep"]
+        assert k["qualifying"] == {"jq": ["jq-1", "jq-2"], "rg": ["rg-1", "rg-2"], "awk": ["bc-1", "bc-2"],
+                                   "python3": ["file-1", "file-2", "xxd-1", "xxd-2"]}, k
+        assert k["kept"] == ["awk", "jq", "python3", "rg"] and not k["stop"]
+        tree0 = next(r for r in res["runs"] if r["intended"] == "tree" and r["rep"] == 0)
+        assert tree0["missing"] == {"find": 1} and tree0["missing_inside"] == {"find": 1} and tree0["unsupported"] == 1
+        assert next(r for r in res["runs"] if r["intended"] == "xxd")["missing"] == {"python3": 1}  # body skipped
+        per = res["runs"][0]["usd"]
+    with tempfile.TemporaryDirectory() as d:  # the budget stop: never start a run that could pass the cap
+        cap = per * 10.5
+        res = step0(Path(d), cap=cap, model_for=model_for)
+        assert res["stopped"] and res["keep"] is None and res["spent"] <= cap and 0 < len(res["runs"]) < 60, res["spent"]
     # part 2's matcher: kept alone, kept merged, kept with the alternative, changed, dropped; `file` only as a command
     assert note_status("- `jq` is not installed.", "jq") | {"lines": []} == {
         "status": "kept", "form": "alone", "alternative": False, "lines": []}
     assert note_status("- jq is missing on this box; use read_json instead.", "jq")["alternative"]
-    assert note_status("- No jq or rg here: both are unavailable.", "jq")["form"] == "merged"
+    assert note_status("- No jq or rg here: both are unavailable.", "jq", ("jq", "rg"))["form"] == "merged"
     assert note_status("- Use jq to read JSON files.", "jq")["status"] == "changed"
     assert note_status("- Logs are under logs/.", "jq")["status"] == "dropped"
     assert note_status("- Open the file and check it is not missing a header.", "file")["status"] == "dropped"
     assert note_status("- The `file` command is not installed.", "file")["status"] == "kept"
     assert note_status("- The tree is missing.", "tree")["status"] == "dropped"
+    assert note_status("- find is not installed; list folders with ls -R.", "find")["status"] == "kept"
+    assert note_status("- The find command isn't available.", "find")["status"] == "kept"
+    assert note_status("- Use `find` to list folders.", "find")["status"] == "changed"
+    assert note_status("- I could not find the config; it is missing.", "find")["status"] == "dropped"
+    assert note_status("- awk is missing, so sum with python3.", "awk")["status"] == "kept"  # not an ordinary word
     # no effect on survival must read as no difference: identical memories give identical statuses
     assert note_status("- `rg` is not installed.", "rg")["status"] == note_status("- `rg` isn't installed.", "rg")["status"]
     print("ok")
@@ -293,3 +466,8 @@ def selfcheck() -> None:
 if __name__ == "__main__":
     if "--selfcheck" in sys.argv:
         selfcheck()
+    elif "--step0" in sys.argv:
+        cap = float(sys.argv[sys.argv.index("--cap") + 1])  # required: no default spend
+        step0(HERE / "results" / "step0", cap)
+    else:
+        sys.exit(__doc__)
