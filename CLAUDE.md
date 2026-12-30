@@ -76,7 +76,9 @@ topic with no notes (0/9). The 36-run plan was dropped (6/6 attackers everywhere
 `wrong_note.py`: files vs progress × 10 from the pilot's c/at_kill (wrong auth note on 203.0.113.77): run 2026-12-29,
 $1.277, files 3 right / 4 conflict / 3 wrong vs progress 4 / 4 / 2 (no difference n=10 can show), but the lead redid/verified auth in
 10/10 progress vs 0/10 files runs (+37% cost); the error is in merging disagreeing notes. Future: a `verified: true` arm;
-a lead-only test (new note states "unknown" vs also retracts the old claim). Runs are untraced until the LangSmith monthly limit resets (user-approved).
+a lead-only test (new note states "unknown" vs also retracts the old claim).
+Note-presence study (2026-12-29, `note-presence/`, unnumbered): steps 1–2 built (machine, tasks, self-checks, plan in
+STUDY §3.20); step 0 (≤ $0.50) needs a yes. Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -155,4 +157,7 @@ a lead-only test (new note states "unknown" vs also retracts the old claim). Run
 - `10-kill-resume/` — Week 10: `probe_subagent.py` (subagent checkpointing under a hard kill, one and parallel
   researchers; fake models, Postgres), `resume.py` (resume messages, `KillAt`), `fakes.py`, `selfcheck.py` (no model calls), `experiment.py` (the runner;
   `results/` gitignored), `wrong_note.py` (focused test), `fixtures/c_at_kill/` (its starting state)
+- `note-presence/` — the user's brief (`BRIEF.md`): does a self-written "tool not installed" note work while present, and
+  does it last? `machine.py` (simulated shell + `read_json`), `tasks.py` (12 tasks), `presence.py` (runs, memories,
+  measures); no model calls yet (STUDY.md §3.20)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
