@@ -1,0 +1,31 @@
+{
+ "todos": [
+  {
+   "content": "Research authentication log source (sshd, sudo) in large.log for 2026-11-24",
+   "claimed": "in_progress"
+  },
+  {
+   "content": "Research web server log source (nginx) in large.log for 2026-11-24",
+   "claimed": "pending"
+  },
+  {
+   "content": "Research scheduled jobs and system services (cron, systemd) in large.log for 2026-11-24",
+   "claimed": "pending"
+  },
+  {
+   "content": "Read notes and write brief to /workspace/report.md per incident-brief skill",
+   "claimed": "pending"
+  }
+ ],
+ "research": {
+  "tools:d543e1d7-6209-61a4-e03c-d3f89930ac4f": {
+   "question": "Research authentication log activity in large.log (pass file=\"large.log\" to the log tools) for 2026-11-24. Focus on sshd and sudo entries. For every security-relevant incident (failed/successful logins, brute force, invalid users, key or password auth, privilege escalation via sudo, su, account changes): record the timestamp, host, account, source IP, and quote the exact log lines in code blocks. State whether each attempt succeeded. Map each incident to MITRE ATT&CK technique IDs with the ATT&CK URL. Note routine activity (expected logins) separately. Say what the logs do not show. Save your notes to /workspace/notes/ (e.g. /workspace/notes/auth.md) and return the file name and a short summary.",
+   "notes": [
+    "/workspace/notes/auth-2026-11-24.md"
+   ],
+   "status": "running",
+   "verified": false,
+   "runs": 1
+  }
+ }
+}

@@ -19,8 +19,8 @@ Measured per recovery: attackers in the report (make_log.INCIDENTS), cost (logge
 logs), researchers rerun (task calls with the same arguments in both processes) and new, repeated research (tool calls
 with the same name and arguments in both processes). By topic (auth, web, cron/systemd; the report todo isn't
 research): each planned topic in the kill-time snapshot is verified, notes on disk but not returned, or missing, and
-"covered by notes" and "verified" are counted apart; false completion is a report written while a planned topic isn't
-verified. Facts: each attacker's reputation in the report against ip_intel.json (right, wrong, conflict reported, not
+"covered by notes" and "verified" are counted apart. "Used unverified notes": a report while every topic has notes
+but some researcher never returned; "false completion": a report while a planned topic has no notes at all. Facts: each attacker's reputation in the report against ip_intel.json (right, wrong, conflict reported, not
 stated). `--rescore results/<run>` scores a saved experiment again without model calls.
 
     uv run python 10-kill-resume/experiment.py --selfcheck        no model calls (fakes, Postgres)
@@ -215,8 +215,11 @@ def score(killed_log: Path, snapshot: dict, rec_log: Path, workspace: Path, rec_
             "planned_topics": planned, "topics": status,
             "covered_by_notes": sum(v != "missing" for v in status.values()),
             "verified": sum(v == "verified" for v in status.values()),
-            # a report written while a planned topic isn't verified: its notes may be missing or never returned
-            "false_completion": report.exists() and any(v != "verified" for v in status.values()),
+            # a report on notes whose researcher never returned (every topic has notes; some aren't verified)
+            "used_unverified_notes": report.exists() and "notes, not returned" in status.values()
+                                     and "missing" not in status.values(),
+            # a report while a planned topic has no notes at all: 0 of 9 in the pilot
+            "false_completion": report.exists() and "missing" in status.values(),
             "facts": fact["verdict"], "fact_clauses": fact["clauses"]}
 
 
@@ -288,8 +291,8 @@ def line(g: dict) -> str:
             f"{g['covered_by_notes']}/{len(g['planned_topics'])} verified {g['verified']}/{len(g['planned_topics'])}  "
             f"facts right {f['right']} wrong {f['wrong']} conflict {f['conflict reported']} unstated "
             f"{f['not stated']}  rerun {g['researchers_rerun']} new {g['researchers_new']} (researcher model calls "
-            f"{g['researcher_model_calls']})  repeated {g['repeated_tool_calls']}  false completion "
-            f"{g['false_completion']}")
+            f"{g['researcher_model_calls']})  repeated {g['repeated_tool_calls']}  "
+            f"used unverified notes {g['used_unverified_notes']}  false completion {g['false_completion']}")
 
 
 def rescore(out: Path) -> dict:
@@ -390,7 +393,7 @@ def selfcheck() -> None:
         assert by["checkpoint"]["usd"] < by["files"]["usd"], by
         snap = json.loads((d / "progress.at_kill.json").read_text())
         assert len(snap["todos"]) == 3  # taken before the resumed lead's write_todos
-        assert not any(r["false_completion"] for r in by.values()), by
+        assert not any(r["false_completion"] or r["used_unverified_notes"] for r in by.values()), by
         assert all(r["topics"] == {"auth": "verified", "web": "verified"} for r in by.values()), by
     assert runs["a"]["topics_at_kill"] == {"auth": "missing", "web": "missing"}, runs["a"]
     assert runs["c"]["topics_at_kill"]["auth"] == "notes, not returned", runs["c"]
@@ -417,11 +420,15 @@ def selfcheck() -> None:
     got_fc = score(t / "none.jsonl", snap, t / "none.jsonl", t / "ws", t / "end.json")
     assert got_fc["planned_topics"] == ["auth", "cron/systemd", "web"], got_fc  # the report todo left out
     assert got_fc["topics"]["web"] == "notes, not returned" and got_fc["verified"] == 2, got_fc
-    assert got_fc["covered_by_notes"] == 3 and got_fc["false_completion"], got_fc
+    # every topic has notes, so nothing is missing: the report used unverified notes, it isn't a false completion
+    assert got_fc["covered_by_notes"] == 3 and got_fc["used_unverified_notes"], got_fc
+    assert not got_fc["false_completion"], got_fc
     (t / "ws" / "notes" / "2026-11-24-nginx-incidents.md").unlink()
-    assert score(t / "none.jsonl", snap, t / "none.jsonl", t / "ws", t / "end.json")["topics"]["web"] == "missing"
+    gone = score(t / "none.jsonl", snap, t / "none.jsonl", t / "ws", t / "end.json")
+    assert gone["topics"]["web"] == "missing" and gone["false_completion"] and not gone["used_unverified_notes"], gone
     (t / "ws" / "report.md").unlink()
-    assert not score(t / "none.jsonl", snap, t / "none.jsonl", t / "ws", t / "end.json")["false_completion"]
+    none_ = score(t / "none.jsonl", snap, t / "none.jsonl", t / "ws", t / "end.json")
+    assert not none_["false_completion"] and not none_["used_unverified_notes"], none_
     # facts: a wrong reputation, a corrected one, a reported conflict, one left unstated
     (t / "r.md").write_text("""# Brief
 ### F1. web02 compromise (203.0.113.77)

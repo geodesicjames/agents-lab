@@ -71,7 +71,9 @@ run log, code-written progress mirror, thread/workspace pairing); `10-kill-resum
 self-checks; the parallel probe; `experiment.py` (one killed run per kill point a/b/c, forked into files / progress /
 checkpoint recoveries, snapshot at the kill, leak check, `--selfcheck`). Pilot run 2026-12-29 ($0.561, a setup check):
 every kill fired, no leaks; rescored by topic and by reputation facts (`--rescore`); `lookup_ip` now echoes its IP (results
-before/after not directly comparable). Next: discuss more paid runs (the 36 need a yes). Runs are untraced until the LangSmith monthly limit resets (user-approved).
+before/after not directly comparable). "False completion" split: used unverified notes (3/9) vs a planned
+topic with no notes (0/9). The 36-run plan was dropped (6/6 attackers everywhere can't separate recoveries); instead
+`wrong_note.py`: files vs progress × 10 from the pilot's c/at_kill (wrong auth note on 203.0.113.77), $1.75 cap. Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -106,7 +108,7 @@ before/after not directly comparable). Next: discuss more paid runs (the 36 need
   researcher returns (files and checkpoint disagree); recover with files as they are, files
   + a code-written progress file mirroring the todo list, or a Postgres checkpoint. Measure attackers found, research
   repeated, cost, false completion (a confident report missing planned work). "Start over" = cost before the kill + a
-  normal run. 4 runs per cell, 36 runs ≈ $2–3 on Haiku. Opt-in parameters in `research.py` (no 06b); experiment in
+  normal run. (The 36-run plan was dropped after the pilot; see §3.19.) Opt-in parameters in `research.py` (no 06b); experiment in
   `10-kill-resume/` (STUDY.md §3.19). Also 05's approvals with a Postgres checkpointer (resume a paused batch in a new process).
 - **Week 11 — Ship it (moved from Week 9, then Week 10, 2026-12-24).** Containerize the project.
 - **Week 5 — Agentic RAG, memory, multi-agent (built).** Retrieval as a tool the agent calls on
@@ -149,5 +151,5 @@ before/after not directly comparable). Next: discuss more paid runs (the 36 need
   stream.py's runner; `EXPECTED` per-alert predictions), `stream2b.py` (stream2 with the partner note naming its behaviour)
 - `10-kill-resume/` — Week 10: `probe_subagent.py` (subagent checkpointing under a hard kill, one and parallel
   researchers; fake models, Postgres), `resume.py` (resume messages, `KillAt`), `fakes.py`, `selfcheck.py` (no model calls), `experiment.py` (the runner;
-  `results/` gitignored)
+  `results/` gitignored), `wrong_note.py` (focused test), `fixtures/c_at_kill/` (its starting state)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
