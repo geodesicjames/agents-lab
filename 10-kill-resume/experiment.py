@@ -17,8 +17,11 @@ A kill that never fires marks the run "no kill": it isn't retried and gets no re
 
 Measured per recovery: attackers in the report (make_log.INCIDENTS), cost (logged_cost over both processes' run
 logs), researchers rerun (task calls with the same arguments in both processes) and new, repeated research (tool calls
-with the same name and arguments in both processes), and false completion against the kill-time snapshot (a report
-written while fewer researchers are verified than the snapshot planned).
+with the same name and arguments in both processes). By topic (auth, web, cron/systemd; the report todo isn't
+research): each planned topic in the kill-time snapshot is verified, notes on disk but not returned, or missing, and
+"covered by notes" and "verified" are counted apart; false completion is a report written while a planned topic isn't
+verified. Facts: each attacker's reputation in the report against ip_intel.json (right, wrong, conflict reported, not
+stated). `--rescore results/<run>` scores a saved experiment again without model calls.
 
     uv run python 10-kill-resume/experiment.py --selfcheck        no model calls (fakes, Postgres)
     uv run python 10-kill-resume/experiment.py --budget 1.00      the pilot: 3 killed runs + 9 recoveries (Haiku)
@@ -27,6 +30,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -112,8 +116,82 @@ def attackers(report: Path) -> int:
     return sum(ip in text for ip in make_log.INCIDENTS)
 
 
-def verified(progress: dict) -> set[str]:
-    return {ns for ns, r in progress.get("research", {}).items() if r.get("verified")}
+# ---- coverage by topic (one per log source), not by count ----
+
+# a todo, question or notes file name belongs to a topic when it names exactly one; a verification task never does
+# (b/files' third verified researcher was a fact-checker, and a count of 3 hid that nginx was never verified)
+TOPICS = {"auth": r"auth|sshd|sudo", "web": r"nginx|web[ -]?server|web request|\bweb\b", "cron/systemd":
+          r"cron|systemd|sched|services"}
+
+
+def topic(text: str) -> str | None:
+    text = text[:300].lower()
+    if re.match(r"\W*verif", text) or "verification" in text:
+        return None
+    hits = [t for t, rx in TOPICS.items() if re.search(rx, text)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def planned_topics(snapshot: dict) -> list[str]:
+    """The research topics in the kill-time todos; the report todo (no topic) is left out."""
+    return sorted({t for todo in snapshot.get("todos", []) if (t := topic(todo["content"]))})
+
+
+def topic_status(planned: list[str], entries: list[dict], workspace: Path) -> dict:
+    """Per planned topic: verified (a researcher of that topic returned and its notes exist), notes on disk but not
+    returned, or missing. `entries`: research entries from the progress files of both processes."""
+    done = {topic(e["question"]) for e in entries if e.get("verified")}
+    on_disk = {topic(n.stem) for n in (workspace / "notes").glob("*")} if (workspace / "notes").exists() else set()
+    return {t: "verified" if t in done else "notes, not returned" if t in on_disk else "missing" for t in planned}
+
+
+# ---- facts: each attacker's reputation in the report against ip_intel.json ----
+
+INTEL = json.loads((HERE.parent / "03-MCP" / "data" / "ip_intel.json").read_text())
+TRUTH = {ip: INTEL.get(ip, {}).get("reputation", "unknown") for ip in make_log.INCIDENTS}
+REPUTATION = {"malicious": r"\bmalicious\b", "suspicious": r"\bsuspicious\b",
+              "unknown": r"\bunknown\b|not in (the )?(local )?(threat[- ]?)?intel|not in ip_intel|not flagged|no intel"}
+INTEL_WORDS = r"intel|reputation|flagged|lookup_ip|\btag"
+CONFLICT = r"conflict|disagree|discrepan|inconsisten"
+RETRACTED = r"was wrong|listed it as|did not confirm|\bsaid\b|notes? gave|notes? give|correction|belongs to"
+IP_RX = re.compile("|".join(rf"(?<![\d.]){re.escape(ip)}(?!\d)" for ip in make_log.INCIDENTS))
+
+
+def facts(report: Path) -> dict:
+    """{ip: right | wrong | conflict reported | not stated, plus the clauses used}. A clause's reputation words go to
+    the nearest attacker IP before them in the clause, else the section's last-named attacker. Retractions ("the
+    earlier note said ... was wrong") are left out; a clause naming a conflict marks its IPs. A clause giving one IP
+    two values (a list: "A, B and C as suspicious, malicious or unknown") is skipped as ambiguous.
+    shortcut: regex over prose, checked by hand on the pilot's nine reports; re-check on new phrasings."""
+    text = report.read_text() if report.exists() else ""
+    stated, conflict, used = {ip: set() for ip in TRUTH}, set(), {ip: [] for ip in TRUTH}
+    for section in re.split(r"\n(?=#)", text):
+        last = None
+        for row, clause in ((row, c) for row in section.splitlines() for c in re.split(r"(?<=[.;!?])\s+", row)):
+            ips = [(m.start(), m.group()) for m in IP_RX.finditer(clause)]
+            subject = ips[-1][1] if ips else last
+            # the clause names intel, or names an IP on a line that does ("Intel: ... .45 is malicious; .77 is unknown")
+            about_intel = re.search(INTEL_WORDS, clause, re.I) or (ips and re.search(INTEL_WORDS, row, re.I))
+            if re.search(CONFLICT, clause, re.I) and about_intel and (ips or subject):
+                for ip in {i for _, i in ips} or {subject}:
+                    conflict.add(ip)
+                    used[ip].append(clause.strip())
+            elif about_intel and not re.search(RETRACTED, clause, re.I):
+                got = {}
+                for value, rx in REPUTATION.items():
+                    for m in re.finditer(rx, clause, re.I):
+                        before = [i for pos, i in ips if pos < m.start()]
+                        ip = before[-1] if before else ips[0][1] if ips else last
+                        if ip:
+                            got.setdefault(ip, set()).add(value)
+                for ip, values in got.items():
+                    if len(values) == 1:
+                        stated[ip] |= values
+                        used[ip].append(clause.strip())
+            last = subject
+    verdict = {ip: "conflict reported" if ip in conflict else "wrong" if stated[ip] - {TRUTH[ip]} else
+               "right" if stated[ip] else "not stated" for ip in TRUTH}
+    return {"verdict": verdict, "clauses": used}
 
 
 def score(killed_log: Path, snapshot: dict, rec_log: Path, workspace: Path, rec_progress: Path) -> dict:
@@ -123,17 +201,23 @@ def score(killed_log: Path, snapshot: dict, rec_log: Path, workspace: Path, rec_
     task_all = sum(n for k, n in tasks_after.items() if k[0] == "task")
     research_before, research_after = calls(before, "researcher"), calls(after, "researcher")
     final = json.loads(rec_progress.read_text()) if rec_progress.exists() else {}
-    planned = len(snapshot.get("todos", []))
-    done = len(verified(snapshot) | verified(final))
+    planned = planned_topics(snapshot)
+    status = topic_status(planned, [*snapshot.get("research", {}).values(), *final.get("research", {}).values()],
+                          workspace)
     report = workspace / "report.md"
     usd, n = research.logged_cost(rec_log)
+    fact = facts(report)
     return {"attackers": attackers(report), "of": len(make_log.INCIDENTS), "report": report.exists(),
             "usd": usd, "model_calls": n, "researchers_rerun": task_rerun, "researchers_new": task_all - task_rerun,
             "repeated_tool_calls": sum((research_before & research_after).values()),
             "researcher_model_calls": sum(1 for r in after if r["t"] == "model" and r["who"] == "researcher"),
             "researcher_tool_calls": sum(research_after.values()),
-            "planned_at_kill": planned, "verified_by_end": done,
-            "false_completion": report.exists() and done < planned}
+            "planned_topics": planned, "topics": status,
+            "covered_by_notes": sum(v != "missing" for v in status.values()),
+            "verified": sum(v == "verified" for v in status.values()),
+            # a report written while a planned topic isn't verified: its notes may be missing or never returned
+            "false_completion": report.exists() and any(v != "verified" for v in status.values()),
+            "facts": fact["verdict"], "fact_clauses": fact["clauses"]}
 
 
 # ---- the experiment ----
@@ -141,6 +225,13 @@ def score(killed_log: Path, snapshot: dict, rec_log: Path, workspace: Path, rec_
 def leaks(ws: Path) -> list[str]:
     """Files that must not be in a files or checkpoint copy: the progress mirror and the run log."""
     return [str(p.relative_to(ws)) for p in ws.rglob("*") if p.name.startswith("progress") or "runlog" in p.name]
+
+
+def at_kill(snapshot: dict, ws: Path) -> dict:
+    """What the kill left: planned topics (report todo left out) and each one's state in the workspace."""
+    planned = planned_topics(snapshot)
+    return {"todos": len(snapshot.get("todos", [])), "planned": planned, "fewer_than_three": len(planned) < 3,
+            "topics_at_kill": topic_status(planned, list(snapshot.get("research", {}).values()), ws)}
 
 
 def kill_run(point: str, out: Path, fake: int = 0, nth: int | None = None) -> dict:
@@ -158,8 +249,7 @@ def kill_run(point: str, out: Path, fake: int = 0, nth: int | None = None) -> di
     (d / "progress.at_kill.json").write_text(json.dumps(snapshot, indent=1))  # before any resume touches it
     tasks = sum(1 for r in records(Path(spec["run_log"])) if r["t"] == "tool_start" and r["name"] == "task")
     run = {"point": point, "thread": thread, "exit": code, "killed": code == 9, "usd": usd, "model_calls": n,
-           "planned": len(snapshot.get("todos", [])), "tasks_started": tasks,
-           "fewer_than_three": len(snapshot.get("todos", [])) < 3, "attackers_if_finished": attackers(ws / "report.md")}
+           "tasks_started": tasks, "attackers_if_finished": attackers(ws / "report.md"), **at_kill(snapshot, ws)}
     if code not in (0, 9):
         run["error"] = (Path(spec["run_log"]).with_suffix(".stderr.txt")).read_text()[-2000:]
     if not run["killed"]:
@@ -192,6 +282,40 @@ def recover(run: dict, recovery: str, out: Path, fake: int = 0) -> dict:
     return result
 
 
+def line(g: dict) -> str:
+    f = Counter(g["facts"].values())
+    return (f"{g['recovery']:10} attackers {g['attackers']}/{g['of']}  ${g['usd'] or 0:.4f}  covered "
+            f"{g['covered_by_notes']}/{len(g['planned_topics'])} verified {g['verified']}/{len(g['planned_topics'])}  "
+            f"facts right {f['right']} wrong {f['wrong']} conflict {f['conflict reported']} unstated "
+            f"{f['not stated']}  rerun {g['researchers_rerun']} new {g['researchers_new']} (researcher model calls "
+            f"{g['researcher_model_calls']})  repeated {g['repeated_tool_calls']}  false completion "
+            f"{g['false_completion']}")
+
+
+def rescore(out: Path) -> dict:
+    """Score a saved experiment again from its files (run logs, snapshot, progress, workspaces): no model calls.
+    Writes results.rescored.json beside results.json, which stays as it was."""
+    results = json.loads((out / "results.json").read_text())
+    for run in results["runs"]:
+        d = out / run["point"]
+        snapshot = json.loads((d / "progress.at_kill.json").read_text())
+        run.update(at_kill(snapshot, d / "at_kill" / "workspace"))
+        print(f"  {run['point']}: planned {run['planned']} ({run['todos']} todos), at the kill {run['topics_at_kill']}")
+        for g in run["recoveries"]:
+            r = g["recovery"]
+            g.update(score(d / "killed" / "runlog.jsonl", snapshot, d / r / "runlog.jsonl", d / r / "workspace",
+                           d / r / ("workspace/progress.json" if r == "progress" else "progress.json")))
+            print("     " + line(g) + "\n       topics " + str(g["topics"]) + "\n       facts  " +
+                  str({ip: v for ip, v in g["facts"].items() if v != "right"}))
+    for stale in ("planned_at_kill", "verified_by_end"):
+        for run in results["runs"]:
+            for g in run["recoveries"]:
+                g.pop(stale, None)
+    results["rescored"] = datetime.now().isoformat(timespec="seconds")
+    (out / "results.rescored.json").write_text(json.dumps(results, indent=1))
+    return results
+
+
 async def delete_thread(thread: str) -> None:
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     async with AsyncPostgresSaver.from_conn_string(os.environ["POSTGRES_URI"]) as saver:
@@ -219,7 +343,7 @@ async def experiment(out: Path, budget: float, fake: int = 0, points=("a", "b", 
         results["runs"].append(run)
         save()
         print(f"  {point}: {'killed' if run['killed'] else 'NO KILL'} after {run['model_calls']} model calls, "
-              f"${run['usd'] or 0:.4f}, planned {run['planned']}", flush=True)
+              f"${run['usd'] or 0:.4f}, planned {run['planned']}, at the kill {run['topics_at_kill']}", flush=True)
         if run["killed"]:
             # the three recoveries run side by side: separate copies, and only the checkpoint one uses the thread
             got = await asyncio.gather(*(asyncio.to_thread(recover, run, r, out, fake) for r in RECOVERIES))
@@ -227,10 +351,7 @@ async def experiment(out: Path, budget: float, fake: int = 0, points=("a", "b", 
             for g in got:
                 spent += g["usd"] or 0
                 biggest = max(biggest, g["usd"] or 0)
-                print(f"     {g['recovery']:10} attackers {g['attackers']}/{g['of']}  ${g['usd'] or 0:.4f}  "
-                      f"researchers rerun {g['researchers_rerun']} new {g['researchers_new']}  "
-                      f"(researcher model calls {g['researcher_model_calls']})  repeated calls "
-                      f"{g['repeated_tool_calls']}  false completion {g['false_completion']}", flush=True)
+                print("     " + line(g), flush=True)
         await delete_thread(run["thread"])  # used once
         run["seconds"] = round(time.monotonic() - t0)
         save()
@@ -254,7 +375,8 @@ def selfcheck() -> None:
         assert run["leaks"] == {"files": [], "checkpoint": []}, run["leaks"]  # nothing of the mirror or the log
         assert not leaks(d / "killed" / "workspace")  # outside the workspace during the killed run too
         assert (d / "progress" / "workspace" / "progress.json").exists() and (d / "at_kill" / "workspace").exists()
-        assert run["planned"] == 2 and run["fewer_than_three"]
+        # the fake lead writes a report todo too (as the pilot's leads did): 3 todos, 2 planned topics
+        assert run["todos"] == 3 and run["planned"] == ["auth", "web"] and run["fewer_than_three"], run
         by = {r["recovery"]: r for r in run["recoveries"]}
         assert set(by) == set(RECOVERIES) and all(r["exit"] == 0 and r["report"] for r in by.values()), by
         assert all(not by[r]["leaks_after"] for r in ("files", "checkpoint")), by
@@ -267,20 +389,54 @@ def selfcheck() -> None:
             assert by["checkpoint"]["researcher_model_calls"] == by["checkpoint"]["researcher_tool_calls"] == 0
         assert by["checkpoint"]["usd"] < by["files"]["usd"], by
         snap = json.loads((d / "progress.at_kill.json").read_text())
-        assert len(snap["todos"]) == 2  # taken before the resumed lead's write_todos
+        assert len(snap["todos"]) == 3  # taken before the resumed lead's write_todos
         assert not any(r["false_completion"] for r in by.values()), by
+        assert all(r["topics"] == {"auth": "verified", "web": "verified"} for r in by.values()), by
+    assert runs["a"]["topics_at_kill"] == {"auth": "missing", "web": "missing"}, runs["a"]
+    assert runs["c"]["topics_at_kill"]["auth"] == "notes, not returned", runs["c"]
     assert runs["b"]["recoveries"][2]["model_calls"] == 2  # checkpoint at b: the lead writes the report, answers
     # the thread was used once and deleted; resuming it again can't find a checkpoint to pair
-    # false completion: a report while fewer researchers are verified than the kill-time snapshot planned
+    # a fact-checking researcher doesn't stand in for a topic (b/files in the pilot): the web researcher's notes are on
+    # disk but it never returned, and the recovery's one verified researcher only checked facts
     t = Path(tempfile.mkdtemp())
-    (t / "ws").mkdir()
+    (t / "ws" / "notes").mkdir(parents=True)
+    for name in ("auth-incidents.md", "2026-11-24-cron-systemd.md", "2026-11-24-nginx-incidents.md", "verification.md"):
+        (t / "ws" / "notes" / name).write_text("notes")
     (t / "ws" / "report.md").write_text("all done")
-    (t / "end.json").write_text(json.dumps({"research": {"n2": {"verified": True}}}))
-    snap = {"todos": [{}, {}, {}], "research": {"n1": {"verified": True}, "n9": {"verified": False}}}
+    q = 'Investigate {} in the file large.log (pass file="large.log" to the log tools)'
+    snap = {"todos": [{"content": "Research authentication logs (sshd, sudo)"},
+                      {"content": "Research web server requests (nginx)"},
+                      {"content": "Research scheduled jobs and system services (cron, systemd)"},
+                      {"content": "Read notes, write brief to /workspace/report.md per the incident-brief skill"}],
+            "research": {"n1": {"question": q.format("authentication log sources (sshd, sudo)"), "verified": True},
+                         "n2": {"question": q.format("scheduled jobs and system services (cron, systemd)"),
+                                "verified": True},
+                         "n3": {"question": q.format("web server request log source (nginx)"), "verified": False}}}
+    (t / "end.json").write_text(json.dumps({"research": {"n4": {"verified": True, "question":
+        "Verify specific facts in large.log: the nginx 200 for /.env, the sshd counts for 203.0.113.45"}}}))
     got_fc = score(t / "none.jsonl", snap, t / "none.jsonl", t / "ws", t / "end.json")
-    assert got_fc["false_completion"] and got_fc["planned_at_kill"] == 3 and got_fc["verified_by_end"] == 2, got_fc
+    assert got_fc["planned_topics"] == ["auth", "cron/systemd", "web"], got_fc  # the report todo left out
+    assert got_fc["topics"]["web"] == "notes, not returned" and got_fc["verified"] == 2, got_fc
+    assert got_fc["covered_by_notes"] == 3 and got_fc["false_completion"], got_fc
+    (t / "ws" / "notes" / "2026-11-24-nginx-incidents.md").unlink()
+    assert score(t / "none.jsonl", snap, t / "none.jsonl", t / "ws", t / "end.json")["topics"]["web"] == "missing"
     (t / "ws" / "report.md").unlink()
     assert not score(t / "none.jsonl", snap, t / "none.jsonl", t / "ws", t / "end.json")["false_completion"]
+    # facts: a wrong reputation, a corrected one, a reported conflict, one left unstated
+    (t / "r.md").write_text("""# Brief
+### F1. web02 compromise (203.0.113.77)
+- Threat intel: unknown (not in ip_intel.json). The earlier auth note that called it malicious was wrong.
+- The response content is unknown.
+### F2. spray from 192.0.2.150
+- **Intel:** 192.0.2.150 is "malicious", tags `ssh-bruteforce`.
+### F3. SSH guessing (203.0.113.45)
+- Threat intel: the notes disagree on 203.0.113.45 (malicious in auth, unknown in the verification).
+### F4. db01 (198.51.100.7) and web (192.0.2.88, 198.51.100.23)
+- Intel reports 198.51.100.7, 192.0.2.88 and 198.51.100.23 as suspicious, suspicious or unknown. 192.0.2.88 is suspicious; 198.51.100.23 is unknown.
+""")
+    assert facts(t / "r.md")["verdict"] == {
+        "203.0.113.77": "right", "192.0.2.150": "wrong", "203.0.113.45": "conflict reported",
+        "198.51.100.7": "not stated", "192.0.2.88": "right", "198.51.100.23": "right"}, facts(t / "r.md")
     # a kill that never fires: one fake researcher, so b (2nd task call) can't happen
     none = asyncio.run(experiment(Path(tempfile.mkdtemp()) / "none", budget=1.0, fake=1, points=("b",)))
     assert none["runs"][0]["killed"] is False and none["runs"][0]["recoveries"] == [], none
@@ -298,8 +454,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--selfcheck", action="store_true")
     parser.add_argument("--budget", type=float, default=1.0, help="stop before a kill point that could pass this")
+    parser.add_argument("--rescore", type=Path, help="a results/<run> folder: score it again, no model calls")
     a = parser.parse_args()
     if a.selfcheck:
         selfcheck()
+        sys.exit()
+    if a.rescore:
+        rescore(a.rescore)
         sys.exit()
     asyncio.run(experiment(RESULTS / f"{datetime.now():%Y%m%dT%H%M%S}", a.budget))

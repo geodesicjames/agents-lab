@@ -81,7 +81,8 @@ async def check_in_process() -> None:
     usd, n = research.logged_cost(ws / "harness" / "runlog.jsonl")
     assert n == len(models) == len(r["sizes"]) and usd and usd > 0, (n, usd)
     progress = json.loads((ws / "harness" / "progress.json").read_text())
-    assert progress["todos"] == [{"content": "Authentication (sshd, sudo)", "claimed": "in_progress"}], progress
+    assert progress["todos"] == [{"content": "Research authentication (sshd, sudo)", "claimed": "in_progress"},
+                                {"content": "Read the notes, write /workspace/report.md", "claimed": "pending"}], progress
     [entry] = progress["research"].values()
     assert entry["status"] == "returned" and entry["verified"] and entry["notes"] == [fakes.NOTES], entry
     assert entry["runs"] == 1

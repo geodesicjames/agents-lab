@@ -69,8 +69,9 @@ resumes from its own checkpoint after a hard kill (Postgres, `durability="sync"`
 Built (no model calls): opt-in resume parameters in 06's `run()` (checkpointer/thread/resume, workspace reuse, durable
 run log, code-written progress mirror, thread/workspace pairing); `10-kill-resume/` resume messages, kill trigger, fakes,
 self-checks; the parallel probe; `experiment.py` (one killed run per kill point a/b/c, forked into files / progress /
-checkpoint recoveries, snapshot at the kill, leak check, `--selfcheck`). Next: the pilot (3 killed + 9 recoveries, $1 cap,
-a setup check, not a finding; show results before more runs), then the 36 runs (≈ $2–3, needs a yes). Runs are untraced until the LangSmith monthly limit resets (user-approved).
+checkpoint recoveries, snapshot at the kill, leak check, `--selfcheck`). Pilot run 2026-12-29 ($0.561, a setup check):
+every kill fired, no leaks; rescored by topic and by reputation facts (`--rescore`); `lookup_ip` now echoes its IP (results
+before/after not directly comparable). Next: discuss more paid runs (the 36 need a yes). Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,

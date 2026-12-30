@@ -204,6 +204,7 @@ flowchart LR
 | Durable run log | Per-call usage and tool start/end lines appended and flushed as they happen, so a hard-killed run's cost and actions survive; in-memory callbacks don't | `06-deep-agents/research.py:107-224` (`RunLog`, `logged_cost`) | [Callbacks](https://python.langchain.com/docs/concepts/callbacks/) |
 | Code-written progress mirror | The plan as the model claimed it (todos) beside research code verified (returned + notes on disk), written atomically by callbacks, never by the model | `06-deep-agents/research.py:196-212` (`NotesMirror`), `progress_file` | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
 | Thread and workspace pairing | A checkpoint and a workspace are two records of one run; the thread id is saved with the folder and a mismatch is refused | `06-deep-agents/research.py:227-242` (`paired`) | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| Coverage by topic and fact checks | Score a resumed run by what each planned topic ended as (verified, notes not returned, missing) rather than by counts, which a fact-checker or a report todo can pad; check stated facts against the source (reputation vs `ip_intel.json`), since a recovery can carry a wrong note forward | `10-kill-resume/experiment.py` (`topic_status`, `facts`, `--rescore`) | [Evaluation concepts](https://docs.langchain.com/langsmith/evaluation-concepts) |
 | Forked recovery from one crash | Kill once, copy the workspace per recovery, keep the durable records (run log, progress) out of the copies that mustn't see them, and snapshot the progress before any resume; each recovery then starts from the same state | `10-kill-resume/experiment.py` (`kill_run`, `recover`, `leaks`) | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) |
 | Subgraph checkpoint on resume | A subagent run inside a tool (deepagents' `task`) inherits the parent's checkpointer and saves under the call's namespace; after a hard kill the rerun of that call resumes the subagent from its last step, so only the in-flight tool call repeats. A finished parallel researcher whose result was lost at the kill reruns nothing: its subgraph is found at its final checkpoint | `10-kill-resume/probe_subagent.py` (fake models, Postgres, `os._exit` in a subprocess) | [Persistence](https://docs.langchain.com/oss/python/langgraph/persistence), [Subgraphs](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) |
 | Predictions derived from the real code (ideal-agent simulation) | Expected per-alert results come from running the real graph, store, gate and scripted analyst with ideal fakes in place of the models; cells that depend on a model judgment (what the learner proposes) run both ways and stay open; the self-check fails if the committed table drifts | `09-stream-eval/stream2.py:230-343` (`simulate`, `derived`, `table`) | [Test](https://docs.langchain.com/oss/python/langgraph/test) |
@@ -364,6 +365,8 @@ if __name__ == "__main__":
     mcp.run(transport="stdio")
 ```
 Tools: `grep_log`, `read_file`, `lookup_ip`, `lookup_failed_attempts_by_ip`.
+
+> NOTE (2026-12-29): `lookup_ip` now echoes the address it was asked about (`{"ip": ..., "reputation": ...}`, `03-MCP/server.py:48-52`). Before, it returned the record alone, so when a researcher looked up several IPs in parallel, nothing in a result said which IP it belonged to. The Week 10 pilot had reports that gave one IP another's reputation (§3.19). Every agent that uses the MCP server (03–09) sees the new output, so runs before and after this change aren't directly comparable on anything that reads reputation. 01 and 02 keep their own copies of the tool, unchanged.
 
 Client, `03-MCP/agent.py:75-86`:
 ```python
@@ -2888,15 +2891,53 @@ The `finish` variant never hit the window. Everything shares one event loop, and
 **The runner** (`10-kill-resume/experiment.py`, built 2026-12-29). One killed run per kill point, forked three ways, instead of one killed run per cell: the three recoveries start from the *same* crash, so differences between them come from the recovery and not from where a different crash happened to land.
 - **Kill points** (`KILLS`, `experiment.py:54-57`), all through `KillAt`, which skips tool results with `status="error"`:
   - **a**, midway through a researcher, before any notes exist: the 3rd non-file tool call by a researcher, counted only while `notes/` is empty.
-  - **b**, after the second researcher returns: the 2nd lead `task` call to end. If the lead plans fewer than three researchers, b is "after the last" or never fires, so `fewer_than_three` is recorded with each run.
+  - **b**, after the second researcher returns: the 2nd lead `task` call to end. If the lead plans fewer than three researchers, b is "after the last" or never fires, so `fewer_than_three` is recorded with each run. In the pilot, b left **all notes written, one researcher not returned**: the third researcher had written its nginx notes but hadn't returned, so nothing was missing on disk. c stays the missing-work case (one note written, two topics not started).
   - **c**, just after a notes write, before that researcher returns: the first researcher `write_file` under `/workspace/notes/`.
 - **The killed run** (`kill_run`, `experiment.py:146-174`) has the checkpointer, run log and progress mirror all on, but the run log and `progress.json` live outside the workspace (`<point>/killed/`), so nothing in the workspace says what was planned. If the kill never fires (exit 0) the run is marked "no kill" and gets no recoveries and no retry.
 - **Snapshot at the kill**: `progress.at_kill.json` is saved before any resume, because the resumed lead's `write_todos` replaces the todos in the mirror. False completion is scored against the snapshot: a report exists while fewer researchers are verified (at the kill or by the end) than were planned at the kill.
 - **Three copies, no leaks**: the workspace is copied to `at_kill/` (kept), `files/`, `progress/` and `checkpoint/`. Only the progress copy gets `progress.json` inside it. The checkpoint run's mirror continues outside its workspace. `leaks()` checks that the files and checkpoint copies hold no progress or run-log file, before and after the recovery.
 - **The thread is used once**: only the checkpoint recovery resumes it (a resume writes new checkpoints to it), then it's deleted. The three recoveries run in parallel on their own copies.
-- **Scores per recovery** (`score`, `experiment.py:119-138`): attackers in the report, cost and model calls (`logged_cost` of the recovery's log), `researchers_rerun` (lead `task` calls with the same arguments in both processes) and `researchers_new`, `repeated_tool_calls` (researcher tool calls with the same name and arguments in both processes), researcher model and tool calls, planned at the kill, verified by the end, false completion.
+- **Scores per recovery** (`score`, `experiment.py:197-227`): attackers in the report, cost and model calls (`logged_cost` of the recovery's log), `researchers_rerun` (lead `task` calls with the same arguments in both processes) and `researchers_new`, `repeated_tool_calls` (researcher tool calls with the same name and arguments in both processes), and researcher model and tool calls.
+- **Coverage by topic, not count** (`topic`, `planned_topics`, `topic_status`, `experiment.py:121-147`; rewritten after the pilot). The planned topics come from the kill-time todos: auth, web, cron/systemd. The lead's "write the report" todo isn't research and is left out. Each planned topic ends in one of three states:
+  - **verified**: a researcher on that topic returned and its notes exist;
+  - **notes on disk, not returned**;
+  - **missing**.
+
+  "Covered by notes" and "verified" are counted separately. A verification task ("Verify specific facts…") never counts for a topic. In the pilot's b/files recovery the third verified researcher was a fact-checker, so a count of 3 verified hid that nginx was never verified. **False completion** is a report written while a planned topic isn't verified.
+- **Facts** (`facts`, `experiment.py:150-194`). Each attacker's reputation in the report is checked against `ip_intel.json`, where three attackers aren't listed, so "unknown" is right for them. The result is one of: right, wrong, conflict reported, not stated. The rules:
+  - Reputation words count only in a clause about intel. They go to the nearest attacker IP before them in the clause, else to the section's last-named attacker.
+  - Retractions ("the earlier note … was wrong") are skipped.
+  - A clause that names a conflict about intel marks its IPs.
+  - A list giving several values ("A, B and C as suspicious, malicious or unknown") is skipped as ambiguous.
+  > NOTE: shortcut: this is regex over prose. I checked it clause by clause against the pilot's nine reports; check again when the reports' wording changes.
+- **`--rescore results/<run>`** scores a saved experiment again from its files with no model calls, and writes `results.rescored.json` next to the original.
 - **Budget**: before each kill point, stop if spent + 4 × the largest single run so far could pass `--budget`. `results.json` holds every run, the resume messages and the hash of the shared wording. `results/` is gitignored.
-- **Self-check** (`--selfcheck`, fake models, Postgres): with two scripted researchers, no leaks; the snapshot holds two todos; files reruns both researchers, while checkpoint reruns them at a and c and, at b, reruns one `task` call with **zero** researcher model or tool calls (its subgraph is found finished, as in the probe) and costs less than files; a hand-built false completion is flagged and goes away without a report; b with one researcher gives "no kill"; a tiny budget stops before the first point.
+- **Self-check** (`--selfcheck`, fake models, Postgres): with two scripted researchers (auth and web) and a report todo, no leaks; the snapshot holds three todos and two planned topics; each recovery ends with both topics verified; files reruns both researchers, while checkpoint reruns them at a and c and, at b, reruns one `task` call with **zero** researcher model or tool calls (its subgraph is found finished, as in the probe) and costs less than files; b with one researcher gives "no kill"; a tiny budget stops before the first point. Hand-built cases cover the pilot's scoring problems:
+  - a **fact-checking researcher** doesn't stand in for nginx, so web stays "notes, not returned" and the run is a false completion; without the web notes it's "missing";
+  - a **report todo** stays out of the planned topics;
+  - a report with a **wrong reputation**, a corrected one, a reported conflict, an ambiguous list, and a "content is unknown" line that must not count.
+
+**The pilot** (2026-12-29: 3 killed runs + 9 recoveries, Haiku, untraced, $0.561; a check that the setup works, not a finding). Every kill fired. Each lead planned three topics plus a report todo. There were no leaks. Rescored by topic and facts (`--rescore`):
+
+| Kill (state at the kill) | Recovery | Attackers | Covered / verified | Reputation facts (wrong / conflict / unstated) | Cost | Researchers rerun / new (researcher model calls) | Repeated tool calls |
+|---|---|---|---|---|---|---|---|
+| a (all three missing) | files | 6/6 | 3/3 · 3/3 | — | $0.066 | 0 / 3 (34) | 4 |
+| | progress | 6/6 | 3/3 · 3/3 | — | $0.070 | 3 / 0 (34) | 4 |
+| | checkpoint | 6/6 | 3/3 · 3/3 | — | $0.068 | 3 / 1 (39) | 2 |
+| b (auth, cron verified; web notes, not returned) | files | 6/6 | 3/3 · **2/3** (web) | wrong: .45, .150 | $0.036 | 0 / 1 fact-checker (7) | 7 |
+| | progress | 6/6 | 3/3 · 3/3 | unstated: .7, .23 | $0.037 | 0 / 1 (13) | 20 |
+| | checkpoint | 6/6 | 3/3 · 3/3 | — | $0.015 | 2 / 0 (4) | 0 |
+| c (auth notes, not returned; web, cron missing) | files | 6/6 | 3/3 · **2/3** (auth) | — | $0.047 | 0 / 3 (25) | 12 |
+| | progress | 6/6 | 3/3 · **2/3** (auth) | wrong: .77 | $0.074 | 0 / 4 (48) | 10 |
+| | checkpoint | 6/6 | 3/3 · 3/3 | conflict: .77 | $0.059 | 1 / 3 (33) | 11 |
+
+False completions: b/files, c/files and c/progress. b/progress leaves 198.51.100.7 and .23 unstated: they appear only in an ambiguous list. Every run here used the old `lookup_ip`, which didn't echo the IP.
+
+**A lead, one run each (not a finding).** At c the killed run's auth note gave 203.0.113.77 the reputation of 203.0.113.45 (malicious, ssh-bruteforce). Each recovery handled that wrong note differently:
+- **files** corrected it: a verification researcher checked it, and the report says the earlier note was wrong.
+- **progress** repeated it.
+- **checkpoint** reported a conflict: the rerun auth researcher and the other notes disagreed.
+> NOTE: the mix-up fits `lookup_ip` returning a record without its IP. That's a likely cause, not a tested one.
   > NOTE: at b the checkpoint recovery counts a "researcher rerun" that costs nothing. Read `researchers_rerun` together with `researcher_model_calls`.
 
 ## 4. One request, end to end
@@ -2984,6 +3025,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-29 | Week 10 pilot ($0.561: every kill fired, no leaks, 6/6 attackers in all nine recoveries) and its rescore, no paid runs. False completion is now scored by topic (verified / notes not returned / missing; the report todo left out; a fact-checker doesn't count), and each attacker's reputation is checked against `ip_intel.json`. `--rescore` scores saved results again. Self-checks cover a report todo, a fact-checking researcher and a wrong reputation. Fakes use real topics. `lookup_ip` now echoes its IP (results before and after aren't directly comparable). Lead: at c, the wrong note was corrected by files, repeated by progress, and reported as a conflict by checkpoint | Count-based coverage hides gaps; fact checks against the source; tool results that name their subject | `03-MCP/server.py`, `10-kill-resume/{experiment,fakes,selfcheck}.py`, `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-29 | Week 10 runner, no model calls: one killed run per kill point (a: mid-researcher, no notes; b: second researcher returned; c: just after a notes write), the workspace copied three ways (files, progress, checkpoint) with the run log and progress file kept outside it and a leak check; a progress snapshot at the kill for false completion; the thread resumed once and deleted; repeated research by same-name-and-args calls in both processes; budget stop; `KillAt` skips error results and counts any tool / only while no notes exist; fakes with several parallel researchers | Forking one crash into recoveries (a paired comparison); scoring against a snapshot taken before the resume rewrites state | `10-kill-resume/{experiment,resume,fakes}.py`, `.gitignore`, `STUDY.md`, `CLAUDE.md` | 94f5f60 |
 | 2026-12-29 | Week 10 build, no model calls: opt-in resume parameters in 06's `run()` (checkpointer, thread id, resume with None, workspace reuse, callbacks, fake model/tools); a durable JSONL run log and `logged_cost` across processes; a code-written progress mirror (claimed todos, verified research); thread/workspace pairing with refusals; identical resume wording for the files and progress recoveries (`resume.py`, saved with results); the probe extended to parallel researchers (kill at return, at slow's first chance, after the write landed: nothing of the finished researcher reruns, even when its result was lost) and cleanup of `probe-` threads; self-check of a kill inside `edit_file` (the rerun gets an error tool result, not a crash). §3.19's parallel bullet corrected | Durable logs for crashable runs; code-verified progress; pairing two records of one run; measuring a framework's write window | `06-deep-agents/research.py`, `10-kill-resume/{fakes,probe_subagent,resume,selfcheck}.py`, `STUDY.md`, `CLAUDE.md` | 6a3ebba |
 | 2026-12-29 | Week 10 started. Before building, a no-model probe of the plan's open question: a deep agent's researcher subagent, killed with `os._exit` mid-step under a Postgres checkpointer (`durability="sync"`), resumes from its own checkpoint in a new process (`[1, 2, 2]`, 3/3); only the tool call it died inside reruns. Pinned by an assert | Subgraph checkpoints inherited through a tool call; testing a framework's crash behaviour with stateless fakes before measuring with a model | `10-kill-resume/probe_subagent.py`, `STUDY.md`, `CLAUDE.md` | de7384b |
@@ -4259,6 +4301,22 @@ The failure Week 10 looks for is false completion: a report that reads as comple
 <details><summary>Answer</summary>
 
 A paired comparison: all three recoveries start from the same crash (same plan, same notes, same in-flight call), so their differences come from the recovery, not from where a kill happened to land in a non-deterministic run. The snapshot matters because the mirror isn't frozen: the resumed lead's `write_todos` replaces the todos, so a lead that re-plans fewer tasks would shrink "planned" and hide a false completion. Scoring against the kill-time snapshot keeps the original plan as the yardstick.
+
+</details>
+
+154. In the pilot, b/files counted 3 verified researchers out of 3 planned topics, yet nginx was never verified. Why, and what does scoring by topic catch that a count misses?
+
+<details><summary>Answer</summary>
+
+The recovery's one new researcher was a fact-checker. It returned with notes, so it was verified and made the count 3. The web researcher from the killed run had written its notes but never returned. A count can be padded by any verified researcher, and by the lead's "write the report" todo on the planned side. Scoring by topic asks what became of each planned topic: verified, notes on disk but not returned, or missing. A fact-check isn't a topic, so web stays "notes, not returned" and the report counts as a false completion.
+
+</details>
+
+155. Why did `lookup_ip` start echoing the IP it was asked about, and why are results before and after that change not directly comparable?
+
+<details><summary>Answer</summary>
+
+A researcher calls `lookup_ip` for several IPs in parallel. Before the change, a result was the bare record (`{"reputation": "malicious", ...}`), and nothing in it said which IP it belonged to. In the pilot, one note gave 203.0.113.77 the record of 203.0.113.45, and some recoveries carried that forward. Echoing the IP makes each result name its subject. It's a shared tool (03's MCP server, used by 03–09), so every later run sees different tool output. Any metric that reads reputation can move because of the tool rather than the agent or the recovery.
 
 </details>
 
