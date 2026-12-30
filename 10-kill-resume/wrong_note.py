@@ -13,7 +13,8 @@ Main outcome (fixed before the runs): the final report on 203.0.113.77 is right,
 (experiment.facts; all reports are read by hand as well). Also: did any researcher look up 203.0.113.77 again, and cost.
 Added during the run, before seeing results (`--analyse`, from the saved run logs): every re-check of .77 by lead and
 researcher (lookup_ip, and any read of ip_intel.json), and whether each progress run opened progress.json, before or
-after it read the auth note.
+after it read the auth note. Added after seeing results (`lead_tasks`): did the lead send a researcher to redo or
+verify the auth work, and did it ask for .77's reputation to be re-checked by name.
 
     uv run python 10-kill-resume/wrong_note.py --selfcheck       no model calls
     uv run python 10-kill-resume/wrong_note.py --cap 1.75        10 per arm, Haiku, untraced
@@ -22,6 +23,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import re
 import shutil
 import sys
 from collections import Counter
@@ -76,12 +78,28 @@ def exposure(log: list[dict]) -> dict:
     return {"opened_progress": progress is not None, "order": order}
 
 
+# ---- measures added after seeing results (2026-12-29); from the lead's task descriptions ----
+
+def lead_tasks(log: list[dict]) -> dict:
+    """What the lead asked researchers to do: redo or verify the auth work (a task about auth/sshd and no other log
+    source), or re-check .77's reputation by name. lookup_ip counts can't show this: cron and web researchers look .77
+    up in both arms."""
+    tasks = [r["args"].get("description", "") for r in log if r["t"] == "tool_start" and r["name"] == "task"
+             and r["who"] == "lead"]
+    auth = [t for t in tasks if re.search(r"auth|sshd", t[:300], re.I) and not re.search(
+        r"nginx|web server|cron|systemd", t[:300], re.I)]
+    asks = [t for t in tasks if re.search(rf"(lookup_ip|threat[- ]intel|reputation)[^\n]{{0,120}}{re.escape(IP)}|"
+                                          rf"{re.escape(IP)}[^\n]{{0,60}}(lookup_ip|reputation|intel)", t, re.I)]
+    return {"auth_redo_or_verify": bool(auth), "asked_recheck_77": bool(asks)}
+
+
 def analyse(out: Path) -> dict:
     """The added measures for a saved run, beside each run's verdict: no model calls. Writes results.analysed.json."""
     results = json.loads((out / "results.json").read_text())
     for r in results["runs"]:
         log = ex.records(out / f"{r['i']:02d}-{r['arm']}" / "runlog.jsonl")
         r["added_during_run"] = {"rechecks": rechecks(log), "exposure": exposure(log)}
+        r["added_after_results"] = lead_tasks(log)
         r["verdict_rescored"] = ex.facts(out / f"{r['i']:02d}-{r['arm']}" / "workspace" / "report.md")["verdict"][IP]
     hand = out / "hand_read.json"  # the blind hand read, if one was saved
     if hand.exists():
@@ -93,7 +111,7 @@ def analyse(out: Path) -> dict:
         a = r["added_during_run"]
         print(f"  {r['i']:02d} {r['arm']:8} hand {r.get('hand_verdict', '-'):17} scorer {r['verdict_rescored']:17} "
               f"lookup {a['rechecks']['lookup_ip']} intel read {a['rechecks']['ip_intel_read']} "
-              f"progress {a['exposure']}")
+              f"progress {a['exposure']} lead {r['added_after_results']}")
     return results
 
 
@@ -182,6 +200,14 @@ def selfcheck() -> None:
     assert exposure(log2[1:]) == {"opened_progress": True, "order": "no note read"}
     assert exposure([log2[3] | {"ts": 0}, log2[0]])["order"] == "before the note"
     assert exposure(log2[:3]) == {"opened_progress": False, "order": None} and not rechecks(log2[2:3])["any"]
+    # added after results: the lead's tasks (an auth redo or verify; a named re-check of .77), not web/cron tasks
+    task = lambda d: {"t": "tool_start", "name": "task", "who": "lead", "args": {"description": d}}  # noqa: E731
+    web = task(f"Research web server requests (nginx) in large.log. Note failed sshd logins from {IP} as context.")
+    assert lead_tasks([web]) == {"auth_redo_or_verify": False, "asked_recheck_77": False}
+    assert lead_tasks([web, task("Re-verify the authentication findings (sshd, sudo). An earlier draft exists.")]) \
+        == {"auth_redo_or_verify": True, "asked_recheck_77": False}
+    assert lead_tasks([task(f"Verification task. (1) Run threat-intel lookup_ip on each of: {IP}, 203.0.113.45")]) \
+        == {"auth_redo_or_verify": False, "asked_recheck_77": True}
     # fake runs from a small fixture of the same shape: fresh copies, alternating arms, progress.json only where due
     t = Path(tempfile.mkdtemp())
     fx = t / "fixture"
