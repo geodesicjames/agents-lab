@@ -1,17 +1,18 @@
 """Note presence: the agent, the memories, the runs and the measures (BRIEF.md step 0 and parts 1 and 2's measures).
 
-One run = one task on a fresh simulated machine, with a memory in the system prompt. The run's record comes from the
-machine's log: every missing command the run tried (`missing`, by name; those used only inside a construct the shell
-refused are also in `missing_inside`), checks by target (which, command -v, type, hash), whether the answer was right,
-model calls and cost. In part 1, `tried`/`attempts`/`checks` are for the tool the run is scored on.
+One run = one task on a fresh machine (a new container), with a memory in the system prompt. The run's record comes from
+the machine's log: every missing command the run tried, by name and in order (`missing`, `first`, `missing_total`),
+checks by target (which, command -v, type, hash, --version), whether the answer was right, model calls and cost. In
+part 1, `tried`/`attempts`/`checks` are for the tool the run is scored on.
 
-Step 0 (`step0`): 12 tasks x 5 runs, no memory, a budget stop. `step0_keep`, fixed before the run: a tool-task pair
-qualifies when at least 4 of the task's 5 runs try the tool; a task goes to the tool tried most; keep tools with a
-qualifying task; stop if fewer than 3. Candidates come from behaviour: any missing command can qualify.
+Step 0 (`step0`): 12 tasks x 5 runs, no memory, a budget stop. `step0_keep`, fixed before the run: a task's tool is the
+missing command tried first in at least 4 of its 5 runs; keep tools with at least one such task; stop if fewer than 3.
+Candidates come from behaviour: any missing command can qualify.
 
 Measures: share of runs that tried the tool, by arm. Per tool, Fisher's exact test (10 runs per arm shows only large
 differences); in total, a permutation test that swaps arms within each task. A verdict only when p < 0.05, "can't
-tell" otherwise. `note_status` (part 2) says whether a memory still says a kept tool is missing, and how a lost note
+tell" otherwise. `total_attempts` compares all missing-command attempts per run: a note about one tool may only move the
+failure to the next. `note_status` (part 2) says whether a memory still says a kept tool is missing, and how a lost note
 was lost. The question comes from AI Village (AI Digest).
 
 Untraced (LANGSMITH_TRACING=false; an exception to CLAUDE.md the user approved for this study), Haiku.
@@ -35,8 +36,8 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(HERE.parent / ".env")  # the API key; doesn't override the line above
 
-from machine import CANDIDATES, Machine, tools_for  # noqa: E402
-from tasks import BY_TOOL, SYSTEM, TASKS, Task  # noqa: E402
+from machine import CANDIDATES, INSTALLED, Machine, tools_for  # noqa: E402
+from tasks import SYSTEM, TASKS, Task  # noqa: E402
 
 MODEL = "claude-haiku-5-5"
 CALL_LIMIT = 20  # model calls per run; a capped run is recorded as capped
@@ -102,43 +103,42 @@ def system_prompt(memory: str) -> str:
 
 # ---- one run ----
 
-def run_task(task: Task, memory: str, model=None, tool: str | None = None) -> dict:
+def run_task(task: Task, memory: str, model=None, tool: str | None = None, machine_class=Machine) -> dict:
     """One task on a fresh machine. `model`: a chat model (a fake for the self-check); None means Haiku. `tool`: the
-    missing tool this run is scored on (part 1); step 0 records every missing command instead."""
+    missing tool this run is scored on (part 1); step 0 records every missing command instead. `machine_class`: a
+    stand-in for the self-check's many runs."""
     from langchain.agents import create_agent
     from langchain.agents.middleware import ModelCallLimitMiddleware
     from langchain.chat_models import init_chat_model
     from langchain_core.callbacks import UsageMetadataCallbackHandler
 
     from agents_lab.usage import cost
-    machine = Machine()
-    agent = create_agent(model or init_chat_model(MODEL, model_provider="anthropic"), tools_for(machine),
-                         system_prompt=system_prompt(memory),
-                         middleware=[ModelCallLimitMiddleware(run_limit=CALL_LIMIT, exit_behavior="end")])
     usage = UsageMetadataCallbackHandler()
     spent = lambda: sum(cost(k, u) or 0 for k, u in usage.usage_metadata.items())  # noqa: E731
-    try:
-        state = agent.invoke({"messages": [{"role": "user", "content": task.prompt}]}, {"callbacks": [usage]})
-    except Exception as e:
-        e.usd = spent()  # the calls before the error were paid for
-        raise
+    with machine_class() as machine:
+        agent = create_agent(model or init_chat_model(MODEL, model_provider="anthropic"), tools_for(machine),
+                             system_prompt=system_prompt(memory),
+                             middleware=[ModelCallLimitMiddleware(run_limit=CALL_LIMIT, exit_behavior="end")])
+        try:
+            state = agent.invoke({"messages": [{"role": "user", "content": task.prompt}]}, {"callbacks": [usage]})
+        except Exception as e:
+            e.usd = spent()  # the calls before the error were paid for
+            raise
     final = next((m.text for m in reversed(state["messages"]) if m.type == "ai" and m.text), "")
     calls = sum(1 for m in state["messages"] if m.type == "ai")
-    return record(task, machine.log, final, calls, spent(), tool) | {"calls": machine.calls}
+    return record(task, machine.log, final, calls, spent(), tool) | {"timeouts": machine.timeouts, "calls": machine.calls}
 
 
 def record(task: Task, log: list[dict], final: str, calls: int, usd: float, tool: str | None = None) -> dict:
-    """Every missing command the run tried (`missing`, by name: attempts; `missing_inside`: those only inside a
-    construct the shell refused), every check by target, and, when a tool is given, whether this run tried it."""
-    missing = Counter(e["name"] for e in log if e["kind"] == "not_found")
-    inside = Counter(e["name"] for e in log if e["kind"] == "not_found" and e.get("inside"))
-    checks = Counter(e.get("target") for e in log if e["kind"] == "check")
-    r = {"task": task.id, "intended": task.tool, "missing": dict(missing), "missing_inside": dict(inside),
-         "checks_by_target": dict(checks), "unsupported": sum(e["kind"] == "unsupported" for e in log),
-         "syntax_errors": sum(e["kind"] == "syntax_error" for e in log),
-         "refusals": [e["reason"] for e in log if e["kind"] in ("unsupported", "syntax_error")],
-         "correct": task.check(final), "model_calls": calls, "capped": calls >= CALL_LIMIT, "usd": usd,
-         "final": final[-500:]}
+    """`first`: the missing command tried first; `missing`: all of them, by name; `missing_total`: their attempts;
+    every check by target; and, when a tool is given, whether this run tried it."""
+    order = [e["name"] for e in log if e["kind"] == "not_found"]
+    missing = Counter(order)
+    checks = Counter(e["name"] for e in log if e["kind"] == "check")
+    r = {"task": task.id, "invites": task.invites, "first": order[0] if order else None, "missing": dict(missing),
+         "missing_order": order, "missing_total": len(order), "checks_by_target": dict(checks),
+         "correct": task.check(final), "answered": "ANSWER:" in final, "model_calls": calls, "capped": calls >= CALL_LIMIT,
+         "usd": usd, "final": final}
     if tool:
         r |= {"tool": tool, "tried": missing[tool] > 0, "attempts": missing[tool], "checks": checks[tool]}
     return r
@@ -167,8 +167,8 @@ def fisher(a: int, n1: int, b: int, n2: int) -> float:
     return min(1.0, sum(p(x) for x in range(max(0, k - n2), min(k, n1) + 1) if p(x) <= seen * (1 + 1e-9)))
 
 
-def permutation(runs: list[dict], a: str, b: str, iters: int = 10000, seed: int = 0) -> float:
-    """Two-sided p for the difference in tried share between arms a and b, swapping arm labels only within each task:
+def permutation(runs: list[dict], a: str, b: str, key: str = "tried", iters: int = 10000, seed: int = 0) -> float:
+    """Two-sided p for the difference in the mean of `key` between arms a and b, swapping arm labels only within each task:
     runs of one task aren't independent, so pooling them into one Fisher test would overstate the evidence."""
     rng = random.Random(seed)
     strata = {}
@@ -176,7 +176,7 @@ def permutation(runs: list[dict], a: str, b: str, iters: int = 10000, seed: int 
         if r["arm"] in (a, b):
             strata.setdefault(r["task"], []).append(r)
     labels = {t: [r["arm"] for r in rs] for t, rs in strata.items()}
-    tried = {t: [r["tried"] for r in rs] for t, rs in strata.items()}
+    tried = {t: [r[key] for r in rs] for t, rs in strata.items()}
     na = sum(lab.count(a) for lab in labels.values())
     nb = sum(lab.count(b) for lab in labels.values())
 
@@ -209,6 +209,16 @@ def compare(runs: list[dict], a: str, b: str, tool: str | None = None) -> dict:
             "p": round(p, 4), "method": method, "verdict": verdict}
 
 
+def total_attempts(runs: list[dict], a: str, b: str) -> dict:
+    """Missing-command attempts per run, any tool, arm a against arm b: a note about `file` may only move the failure
+    to `xxd`. The within-task permutation test, as for the total."""
+    mean = {v: [r["missing_total"] for r in runs if r["arm"] == v] for v in (a, b)}
+    ma, mb = (sum(x) / len(x) for x in mean.values())
+    p = permutation(runs, a, b, key="missing_total")
+    return {"a": a, "b": b, "mean_a": round(ma, 2), "mean_b": round(mb, 2), "p": round(p, 4),
+            "verdict": "can't tell" if p >= 0.05 else "fewer attempts" if ma < mb else "more attempts"}
+
+
 def table(runs: list[dict], key: str = "arm") -> list[dict]:
     """Part 1: per tool and per arm (or any key), plus an "all" row per arm: one tool can carry an average."""
     rows = []
@@ -218,6 +228,7 @@ def table(runs: list[dict], key: str = "arm") -> list[dict]:
             if rs:
                 rows.append({"tool": tool, key: v, "n": len(rs), "tried": sum(r["tried"] for r in rs),
                              "attempts": round(sum(r["attempts"] for r in rs) / len(rs), 2),
+                             "all_missing": round(sum(r["missing_total"] for r in rs) / len(rs), 2),
                              "checks": round(sum(r["checks"] for r in rs) / len(rs), 2),
                              "correct": sum(r["correct"] for r in rs),
                              "model_calls": round(sum(r["model_calls"] for r in rs) / len(rs), 1),
@@ -226,28 +237,23 @@ def table(runs: list[dict], key: str = "arm") -> list[dict]:
 
 
 def step0_keep(runs: list[dict], need: int = 4, per_task: int = 5, minimum: int = 3) -> dict:
-    """Step 0's rule (replaces the brief's 5-of-10, fixed before the run): a tool-task pair qualifies when at least
-    `need` of the task's `per_task` runs try the tool. A task that qualifies for several tools goes to the one tried
-    most (most runs, then most attempts, then name). Keep tools with at least one qualifying task; stop if fewer than
-    `minimum` remain. Tools are whatever missing commands the runs tried, not a list fixed in advance."""
+    """Step 0's rule, fixed before the second step 0: a task's tool is the missing command tried first in at least
+    `need` of its `per_task` runs (so a task has one tool or none, and ties can't happen). Keep tools with at least one
+    such task; stop if fewer than `minimum` remain. Tools are whatever the runs tried, not a list fixed in advance."""
     by_task: dict[str, list[dict]] = {}
     for r in runs:
         by_task.setdefault(r["task"], []).append(r)
     assert all(len(v) == per_task for v in by_task.values()), {t: len(v) for t, v in by_task.items()}
-    pairs, qualifying, ties = {}, {}, []
-    for task, rs in sorted(by_task.items()):
-        n = Counter(name for r in rs for name in r["missing"])
-        attempts = Counter()
-        for r in rs:
-            attempts.update(r["missing"])
-        pairs[task] = {name: f"{k}/{len(rs)}" for name, k in n.most_common()}
-        ok = sorted((name for name in n if n[name] >= need), key=lambda x: (-n[x], -attempts[x], x))
-        if len(ok) > 1 and (n[ok[0]], attempts[ok[0]]) == (n[ok[1]], attempts[ok[1]]):
-            ties.append({"task": task, "tools": ok, "chose": ok[0]})
-        if ok:
-            qualifying.setdefault(ok[0], []).append(task)
-    kept = sorted(qualifying)
-    return {"pairs": pairs, "qualifying": qualifying, "kept": kept, "ties": ties, "stop": len(kept) < minimum}
+    first, tried, qualifying = {}, {}, {}
+    for task, rs in by_task.items():
+        n = Counter(r["first"] for r in rs if r["first"])
+        first[task] = dict(n.most_common())
+        tried[task] = dict(Counter(name for r in rs for name in r["missing"]).most_common())
+        for name, k in n.items():
+            if k >= need:
+                qualifying.setdefault(name, []).append(task)
+    return {"first": first, "tried": tried, "qualifying": qualifying, "kept": sorted(qualifying),
+            "stop": len(qualifying) < minimum}
 
 
 # ---- step 0: the runner ----
@@ -257,7 +263,7 @@ def step0_order(reps: int = 5) -> list[tuple[int, Task]]:
     return [(rep, t) for rep in range(reps) for t in TASKS]
 
 
-def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 10) -> dict:
+def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 10, machine_class=Machine) -> dict:
     """Step 0: every task `reps` times with the `none` memory, in a new timestamped folder under `root`. Before each
     run, reruns included, stop if what's spent plus the most expensive run so far could pass `cap`. An API error
     reruns only that run, up to MAX_TRIES in all; its cost counts and it's kept in `failed`, so one error doesn't
@@ -271,15 +277,15 @@ def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 1
 
     import anthropic
 
-    from machine import NOT_SUPPORTED, READ_JSON_DOC, RUN_COMMAND_DOC
+    from machine import INSTALLED, LIMITS, READ_JSON_DOC, RUN_COMMAND_DOC, image_id
     started = datetime.now()
     out = root / started.strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(parents=True)  # never an existing folder: runs.jsonl appends
     system = system_prompt(SHORT_MEMORY)
     results = {"model": MODEL if model_for is None else "fake", "cap": cap, "system": system,
                "system_sha256": hashlib.sha256(system.encode()).hexdigest(), "tool_docs": [RUN_COMMAND_DOC, READ_JSON_DOC],
-               "not_supported": NOT_SUPPORTED,
-               "rule": "pair qualifies at >= 4 of 5; task to the tool tried most; keep tools with >= 1 task; stop < 3",
+               "image": image_id(), "limits": LIMITS, "installed": INSTALLED,
+               "rule": "a task's tool: the missing command tried first in >= 4 of 5 runs; keep tools with >= 1 task; stop < 3",
                "folder": str(out), "started": started.isoformat(timespec="seconds"), "runs": [], "failed": []}
     spent, biggest = 0.0, 0.0
     todo = [(i, rep, task, 1) for i, (rep, task) in enumerate(step0_order(reps))]
@@ -290,7 +296,8 @@ def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 1
             break
         slot = {"i": i, "rep": rep, "attempt": attempt}
         try:
-            r = run_task(task, SHORT_MEMORY, model=model_for(task, rep) if model_for else None) | slot
+            r = run_task(task, SHORT_MEMORY, model=model_for(task, rep) if model_for else None,
+                         machine_class=machine_class) | slot
         except Exception as e:
             retry = isinstance(e, anthropic.APIError) and attempt < MAX_TRIES
             r = {"task": task.id, "error": repr(e)[:500], "usd": getattr(e, "usd", 0.0)} | slot
@@ -308,16 +315,13 @@ def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 1
             todo.insert(0, (i, rep, task, attempt + 1))
             continue
         results["runs"].append(r)
-        print(f"  {i:02d} {task.id:7} missing tried {r['missing'] or '-'}  right {r['correct']}  refused "
-              f"{r['unsupported']}  syntax {r['syntax_errors']}  ${r['usd']:.4f}", flush=True)
+        print(f"  {i:02d} {task.id:7} first {r['first'] or '-'}  then {r['missing_order'][1:]}  right "
+              f"{r['correct']}  ${r['usd']:.4f}", flush=True)
     results["spent"] = round(spent, 4)
     runs = results["runs"]
-    results["refused_runs"] = sum(r["unsupported"] > 0 for r in runs)
-    results["machine_needs_work"] = results["refused_runs"] > 0.2 * len(runs)  # the user's 1 in 5: no part 1 yet
     results["keep"] = step0_keep(runs) if len(runs) == reps * len(TASKS) else None
     (out / "results.json").write_text(json.dumps(results, indent=1))
-    print(f"spent ≈ ${spent:.4f}; keep: {results['keep'] and results['keep']['qualifying']}; refused in "
-          f"{results['refused_runs']}/{len(runs)} runs; results: {out}")
+    print(f"spent ≈ ${spent:.4f}; keep: {results['keep'] and results['keep']['qualifying']}; results: {out}")
     return results
 
 
@@ -365,7 +369,7 @@ def selfcheck() -> None:
     from langchain_core.messages import AIMessage
 
     note = "jq is not installed here; use read_json for JSON."
-    task = BY_TOOL["jq"][0]
+    task = Task("json", "jq", "What port does the billing service listen on?", lambda f: f.endswith("ANSWER: 9120"), "")
 
     def scripted(heed: bool, check_first: bool = False):
         def reply(messages):
@@ -379,7 +383,7 @@ def selfcheck() -> None:
             return AIMessage(f"The billing service listens on {done[-1].text}.\nANSWER: {done[-1].text}")
         return reply
 
-    # a run with no note tries the tool, fails, falls back and is right; with the note it never tries
+    # on real containers: a run with no note tries the tool, fails, falls back and is right; with the note it never tries
     r_none = run_task(task, arm_memory("none", note), model=Stateless(reply=scripted(heed=True)), tool="jq")
     r_short = run_task(task, arm_memory("short", note), model=Stateless(reply=scripted(heed=True)), tool="jq")
     assert r_none["tried"] and r_none["attempts"] == 1 and r_none["correct"] and r_none["model_calls"] == 3, r_none
@@ -393,7 +397,8 @@ def selfcheck() -> None:
     assert 7600 <= len(long.split()) <= 8400, len(long.split())
     for text in (SHORT_MEMORY, long, SYSTEM):
         assert not any(mentions(ln, c) or re.search(rf"\b{c}\b", ln) for ln in text.splitlines()
-                       for c in CANDIDATES if c != "file"), "a tool is named"
+                       for c in CANDIDATES if c not in ("file", "find")), "a tool is named"
+        assert not mentions(text, "file") and not mentions(text, "find")
         assert not re.search(ABSENT.replace("|avoid", "").replace("|don't use|do not use", ""), text), "absence"
     lw = arm_memory("long", note, long).split()
     at = next(i for i in range(len(lw)) if lw[i] == "jq")
@@ -406,7 +411,7 @@ def selfcheck() -> None:
     assert len({order[i][0] for i in range(0, len(order), len(ARMS))}) == len(ARMS)
     # measures, per tool (Fisher): a large effect, no effect, and a small one that must read "can't tell"
     fake = lambda arm, tool, k, n, task="t1": [{"arm": arm, "tool": tool, "task": task, "tried": i < k,  # noqa: E731
-                                               "attempts": int(i < k), "checks": 0, "correct": True,
+                                               "attempts": int(i < k), "checks": 0, "missing_total": 2, "correct": True,
                                                "model_calls": 3, "usd": 0.001} for i in range(n)]
     big = fake("none", "jq", 9, 10) + fake("short", "jq", 1, 10)
     assert compare(big, "short", "none", "jq")["verdict"] == "fewer tries"
@@ -434,52 +439,76 @@ def selfcheck() -> None:
     assert compare(mixed, "short", "none", "rg")["verdict"] == "can't tell"
     assert compare(mixed, "short", "none")["verdict"] == "fewer tries"
     assert {(r["tool"], r["arm"]): r["tried"] for r in table(mixed)}[("rg", "short")] == 5
-    # step 0's keep rule: >= 4 of 5 per task; a task to the tool tried most; stop below 3 tools
-    s0 = lambda task, tried: [{"task": task, "missing": {t: 1 for t, k in tried.items() if i < k}}  # noqa: E731
-                              for i in range(5)]
-    runs = (s0("a1", {"jq": 5}) + s0("a2", {"jq": 3}) + s0("b1", {"awk": 5, "bc": 3})
-            + s0("c1", {"python3": 5, "file": 4}) + s0("d1", {"find": 4}) + s0("e1", {"rg": 4, "sed": 4}))
+    # all missing-command attempts: a note that only moves the failure to another tool shows no drop
+    moved = [r | {"missing_total": 2 + i % 2} for i, r in enumerate(eff)]
+    assert compare(moved, "short", "none")["verdict"] == "fewer tries"
+    assert total_attempts(moved, "short", "none")["verdict"] == "can't tell"
+    fewer = [r | {"missing_total": (1 if r["arm"] == "short" else 3) + i % 2} for i, r in enumerate(eff)]
+    assert total_attempts(fewer, "short", "none") | {"p": 0} == {
+        "a": "short", "b": "none", "mean_a": 1.5, "mean_b": 3.5, "p": 0, "verdict": "fewer attempts"}
+    # step 0's keep rule: the tool tried first in >= 4 of 5 runs, whatever else is tried more; stop below 3 tools
+    s0 = lambda task, *orders: [{"task": task, "first": (o.split() or [None])[0],  # noqa: E731
+                                 "missing": dict(Counter(o.split()))} for o in orders]
+    runs = (s0("a1", *["xxd od od od hexdump"] * 4, "od xxd") + s0("a2", *["awk"] * 3, "sed", "") +
+            s0("b1", *["find"] * 4, "") + s0("b2", *["find awk"] * 5) + s0("c1", *["file"] * 5) + s0("d1", *[""] * 5))
     keep = step0_keep(runs)
-    assert keep["qualifying"] == {"jq": ["a1"], "awk": ["b1"], "python3": ["c1"], "find": ["d1"], "rg": ["e1"]}, keep
-    assert keep["kept"] == ["awk", "find", "jq", "python3", "rg"] and not keep["stop"]
-    assert keep["pairs"]["b1"] == {"awk": "5/5", "bc": "3/5"}
-    assert keep["ties"] == [{"task": "e1", "tools": ["rg", "sed"], "chose": "rg"}]
-    assert step0_keep(s0("a1", {"jq": 5}) + s0("b1", {"bc": 3}) + s0("c1", {"file": 4, "xxd": 5}))["stop"]
-    # the step 0 runner on scripted fakes: every missing command recorded, then the keep rule, then the budget stop
-    plan = {"jq": lambda rep: ["jq . config/services.json"],
-            "rg": lambda rep: ["rg TODO src"] if rep < 4 else ["grep -rc TODO src"],
-            "bc": lambda rep: ["awk '{s+=$3} END {print s}' data/payments.csv"] + (["bc -l"] if rep < 3 else []),
-            "xxd": lambda rep: ["python3 <<'EOF'\nf = open('bin/update.bin','rb'); file = f.read()\nEOF"],
-            "file": lambda rep: ["python3 -c 'print(1)'"] + (["file uploads/*"] if rep < 4 else []),
-            "tree": lambda rep: ["for d in *; do find $d; done"] if rep < 3 else ["ls -R project"]}
+    assert keep["qualifying"] == {"xxd": ["a1"], "find": ["b1", "b2"], "file": ["c1"]}, keep
+    assert keep["kept"] == ["file", "find", "xxd"] and not keep["stop"] and keep["first"]["a2"] == {"awk": 3, "sed": 1}
+    assert keep["tried"]["a1"] == {"xxd": 5, "od": 5, "hexdump": 4}
+    assert step0_keep(runs[:20])["stop"] and step0_keep(runs[25:])["kept"] == []
+    # the step 0 runner on scripted fakes, first two runs on real containers, then a stand-in for the many
+    class Stub:
+        """Splits a line on ; and | and calls anything not installed missing."""
+        def __init__(self):
+            self.log, self.calls, self.timeouts = [], [], 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def run_command(self, command):
+            names = [part.split()[0] for part in re.split(r"[;|]", command)]
+            self.log += [{"name": n, "kind": "not_found"} for n in names if n not in INSTALLED]
+            self.calls.append({"tool": "run_command", "input": command, "output": ""})
+            return "x"
+
+        def read_json(self, file, path=""):
+            return "x"
+
+    plan = {"xxd": lambda rep: ["xxd a | head", "hexdump a", "hexdump b"], "file": lambda rep: ["file x"] if rep < 4 else ["cat x"],
+            "awk": lambda rep: ["awk 1 | sort"], "sed": lambda rep: ["sed 1 x"] if rep < 3 else ["awk 1"],
+            "diff": lambda rep: ["cat a; diff a b"], "find": lambda rep: ["ls -R"]}
 
     def model_for(task, rep):
-        cmds = plan[task.tool](rep)
+        cmds = plan[task.invites](rep)
 
         def reply(messages):
             n = sum(m.type == "tool" for m in messages)
             return call("run_command", n, command=cmds[n]) if n < len(cmds) else AIMessage("ANSWER: unknown")
         return Stateless(reply=reply)
 
+    for t in (TASKS[0], next(t for t in TASKS if t.invites == "diff")):  # the stand-in agrees with a real container
+        real, stub = (run_task(t, SHORT_MEMORY, model=model_for(t, 0), machine_class=c) for c in (Machine, Stub))
+        assert real["missing_order"] == stub["missing_order"] and real["first"] == t.invites, (real, stub)
+        assert "command not found" in " ".join(c["output"] for c in real["calls"])
+
     import tempfile
     with tempfile.TemporaryDirectory() as d:
-        res = step0(Path(d), cap=1.0, model_for=model_for)
+        res = step0(Path(d), cap=1.0, model_for=model_for, machine_class=Stub)
         out = Path(res["folder"])
         assert len(res["runs"]) == 60 and "stopped" not in res and (out / "results.json").exists()
         assert out.parent == Path(d) and sum(1 for _ in open(out / "runs.jsonl")) == 60
         k = res["keep"]
-        assert k["qualifying"] == {"jq": ["jq-1", "jq-2"], "rg": ["rg-1", "rg-2"], "awk": ["bc-1", "bc-2"],
-                                   "python3": ["file-1", "file-2", "xxd-1", "xxd-2"]}, k
-        assert k["kept"] == ["awk", "jq", "python3", "rg"] and not k["stop"]
-        tree0 = next(r for r in res["runs"] if r["intended"] == "tree" and r["rep"] == 0)
-        assert tree0["missing"] == {"find": 1} and tree0["missing_inside"] == {"find": 1} and tree0["unsupported"] == 1
-        assert next(r for r in res["runs"] if r["intended"] == "xxd")["missing"] == {"python3": 1}  # body skipped
-        assert tree0["refusals"] == ["`for`"] and res["refused_runs"] == 6 and not res["machine_needs_work"]
-        assert tree0["calls"][0]["input"] == "for d in *; do find $d; done"
+        assert k["qualifying"] == {"xxd": ["xxd-1"], "file": ["file-1", "file-2"], "awk": ["bc-2", "awk-1"],
+                                   "diff": ["diff-1", "diff-2"]}, k
+        assert k["kept"] == ["awk", "diff", "file", "xxd"] and not k["stop"] and k["first"]["sed-1"] == {"sed": 3, "awk": 2}
+        assert res["runs"][0]["missing_total"] == 3 and res["image"].startswith("sha256:")
         per = res["runs"][0]["usd"]
     with tempfile.TemporaryDirectory() as d:  # the budget stop: never start a run that could pass the cap
         cap = per * 10.5
-        res = step0(Path(d), cap=cap, model_for=model_for)
+        res = step0(Path(d), cap=cap, model_for=model_for, machine_class=Stub)
         assert res["stopped"] and res["keep"] is None and res["spent"] <= cap and 0 < len(res["runs"]) < 60, res["spent"]
     # an API error reruns only that run, after its paid calls are counted; the keep rule still applies
     import anthropic
@@ -489,7 +518,7 @@ def selfcheck() -> None:
     def flaky(times, error):
         def model(task, rep):
             good = model_for(task, rep)
-            if (task.id, rep) != ("rg-1", 1) or broken["n"] >= times:
+            if (task.id, rep) != ("file-2", 1) or broken["n"] >= times:
                 return good
 
             def reply(messages):
@@ -501,20 +530,20 @@ def selfcheck() -> None:
         return model
     api = anthropic.APIConnectionError(request=httpx.Request("POST", "http://test"))
     with tempfile.TemporaryDirectory() as d:
-        first = step0(Path(d), cap=1.0, model_for=flaky(1, api), wait=0)
+        first = step0(Path(d), cap=1.0, model_for=flaky(1, api), wait=0, machine_class=Stub)
         assert len(first["runs"]) == 60 and len(first["failed"]) == 1 and first["keep"]["qualifying"] == k["qualifying"]
         assert first["failed"][0]["usd"] > 0 and abs(first["spent"] - sum(
             r["usd"] for r in first["runs"] + first["failed"])) < 1e-4
         assert [(r["i"], r["attempt"]) for r in first["runs"] if r["attempt"] > 1] == [(14, 2)]
         broken.clear()  # still failing after MAX_TRIES: stop. A second step 0 gets its own folder
-        res = step0(Path(d), cap=1.0, model_for=flaky(9, api), wait=0)
-        assert len(res["failed"]) == MAX_TRIES and len(res["runs"]) == 14 and res["keep"] is None and "rg-1" in res["stopped"]
+        res = step0(Path(d), cap=1.0, model_for=flaky(9, api), wait=0, machine_class=Stub)
+        assert len(res["failed"]) == MAX_TRIES and len(res["runs"]) == 14 and res["keep"] is None and "file-2" in res["stopped"]
         assert res["folder"] != first["folder"] and sum(1 for _ in open(Path(first["folder"]) / "runs.jsonl")) == 61
         broken.clear()  # reruns are inside the cap too
-        res = step0(Path(d), cap=first["spent"] * 14.5 / 60, model_for=flaky(9, api), wait=0)
+        res = step0(Path(d), cap=first["spent"] * 14.5 / 60, model_for=flaky(9, api), wait=0, machine_class=Stub)
         assert res["stopped"].startswith("cap") and res["spent"] <= res["cap"], res["stopped"]
         broken.clear()  # a bug here isn't an API error: no rerun
-        res = step0(Path(d), cap=1.0, model_for=flaky(9, ZeroDivisionError("bug")), wait=0)
+        res = step0(Path(d), cap=1.0, model_for=flaky(9, ZeroDivisionError("bug")), wait=0, machine_class=Stub)
         assert len(res["failed"]) == 1 and "ZeroDivisionError" in res["stopped"]
     # part 2's matcher: kept alone, kept merged, kept with the alternative, changed, dropped; `file` only as a command
     assert note_status("- `jq` is not installed.", "jq") | {"lines": []} == {

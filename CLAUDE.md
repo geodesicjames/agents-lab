@@ -77,10 +77,11 @@ topic with no notes (0/9). The 36-run plan was dropped (6/6 attackers everywhere
 $1.277, files 3 right / 4 conflict / 3 wrong vs progress 4 / 4 / 2 (no difference n=10 can show), but the lead redid/verified auth in
 10/10 progress vs 0/10 files runs (+37% cost); the error is in merging disagreeing notes. Future: a `verified: true` arm;
 a lead-only test (new note states "unknown" vs also retracts the old claim).
-Note-presence study (2026-12-29, `note-presence/`, unnumbered; question from AI Village, AI Digest): steps 1–2 built;
-2026-12-30 machine fixed (one quote-aware lexer, builtins, per-stage pipe errors, honest "not supported"), keep rule by tool–task pair (≥ 4/5, from
-behaviour), within-task permutation totals, step 0 runner with budget stop (plan in STUDY §3.20); step 0 run 2026-12-30 ($0.058): 15/60 runs
-hit "not supported here" (> 1 in 5), so part 1 is on hold until the machine is fixed. Runs are untraced until the LangSmith monthly limit resets (user-approved).
+Note-presence study (2026-12-29, `note-presence/`, unnumbered; question from AI Village, AI Digest; STUDY §3.20). First step 0
+(2026-12-30, $0.058) stopped: 25% of runs hit something the simulated shell refused. Since then: real bash in a locked-down
+Docker container (Docker Desktop must be running), a new task set, checkers that score only the text after ANSWER:, and a new
+rule (a task's tool = the missing command tried first in ≥ 4 of 5 runs; stop below 3 tools). The second step 0 (60 runs, ≤ $0.50)
+needs a yes; the first one's runs aren't used later. Runs are untraced (user-approved for this study).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -160,6 +161,7 @@ hit "not supported here" (> 1 in 5), so part 1 is on hold until the machine is f
   researchers; fake models, Postgres), `resume.py` (resume messages, `KillAt`), `fakes.py`, `selfcheck.py` (no model calls), `experiment.py` (the runner;
   `results/` gitignored), `wrong_note.py` (focused test), `fixtures/c_at_kill/` (its starting state)
 - `note-presence/` — the user's brief (`BRIEF.md`): does a self-written "tool not installed" note work while present, and
-  does it last? `machine.py` (simulated shell + `read_json`), `tasks.py` (12 tasks), `presence.py` (runs, memories,
-  measures, `--step0 --cap X`; `results/` gitignored); step 0 run (STUDY.md §3.20)
+  does it last? `image/` (the container: bash, 14 commands, the missing-command hook), `machine.py` (`--build`, one container
+  per run, `read_json`), `tasks.py` (12 tasks, checkers), `presence.py` (runs, memories, measures, `--step0 --cap X`;
+  `results/` gitignored), `fixtures/` (the first step 0's answers, hand-read)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
