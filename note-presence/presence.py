@@ -10,8 +10,8 @@ missing command tried first in at least 4 of its 5 runs; keep tools with at leas
 Candidates come from behaviour: any missing command can qualify.
 
 Measures: share of runs that tried the tool, by arm. Per tool, Fisher's exact test (10 runs per arm shows only large
-differences); in total, a permutation test that swaps arms within each task. A verdict only when p < 0.05, "can't
-tell" otherwise. `moved` compares how many different missing tools a run tries: a note about one tool may only move the
+differences); in total, a permutation test that swaps arms within each task. Part 1's verdicts come only from its two
+totals (`part1_report`): p < 0.05, "can't tell" otherwise. `bad_advice`: runs that try the missing tool a note recommends. `moved` compares how many different missing tools a run tries: a note about one tool may only move the
 failure to the next. `note_status` (part 2) says whether a memory still says a kept tool is missing, and how a lost note
 was lost. The question comes from AI Village (AI Digest).
 
@@ -19,6 +19,8 @@ Untraced (LANGSMITH_TRACING=false; an exception to CLAUDE.md the user approved f
 
     uv run python note-presence/presence.py --step0 --cap 0.50     paid: 60 runs, only after a yes
     uv run python note-presence/presence.py --notes --cap 0.05     paid: part 1's four notes, once
+    uv run python note-presence/presence.py --part1 --cap 1.00     paid: 160 runs, only after a yes
+    uv run python note-presence/presence.py --report FOLDER     part 1's tables from saved runs, no model calls
     uv run python note-presence/presence.py --selfcheck     no model calls
 """
 import math
@@ -259,48 +261,27 @@ def step0_keep(runs: list[dict], need: int = 4, per_task: int = 5, minimum: int 
             "stop": len(qualifying) < minimum}
 
 
-# ---- step 0: the runner ----
+# ---- the runner, for step 0 and part 1 ----
 
-def step0_order(reps: int = 5) -> list[tuple[int, Task]]:
-    """Each round runs all 12 tasks once; five rounds."""
-    return [(rep, t) for rep in range(reps) for t in TASKS]
-
-
-def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 10, machine_class=Machine) -> dict:
-    """Step 0: every task `reps` times with the `none` memory, in a new timestamped folder under `root`. Before each
-    run, reruns included, stop if what's spent plus the most expensive run so far could pass `cap`. An API error
-    reruns only that run, up to MAX_TRIES in all; its cost counts and it's kept in `failed`, so one error doesn't
-    cancel the keep rule. Any other exception is a bug here: stop. Each run is appended to runs.jsonl as it ends;
-    results.json holds the prompt, memory and tool descriptions, every run, and the keep rule's result when all runs
-    finished. `model_for(task, rep)`: a model for the self-check; None means Haiku."""
-    import hashlib
+def run_all(out: Path, results: dict, todo: list, cap: float, wait: float = 10) -> None:
+    """Runs `todo` in order: (slot, task, go), where go() makes the run and the slot's fields are added to its record.
+    Before each run, reruns included, stop if what's spent plus the most expensive run so far could pass `cap`. An API
+    error reruns only that run, up to MAX_TRIES in all; its cost counts and it's kept in `failed`. Any other exception
+    is a bug here: stop. Each run is appended to runs.jsonl as it ends."""
     import json
     import time
-    from datetime import datetime
 
     import anthropic
-
-    from machine import INSTALLED, LIMITS, READ_JSON_DOC, RUN_COMMAND_DOC, image_id
-    started = datetime.now()
-    out = root / started.strftime("%Y%m%d-%H%M%S-%f")
-    out.mkdir(parents=True)  # never an existing folder: runs.jsonl appends
-    system = system_prompt(SHORT_MEMORY)
-    results = {"model": MODEL if model_for is None else "fake", "cap": cap, "system": system,
-               "system_sha256": hashlib.sha256(system.encode()).hexdigest(), "tool_docs": [RUN_COMMAND_DOC, READ_JSON_DOC],
-               "image": image_id(), "limits": LIMITS, "installed": INSTALLED,
-               "rule": "a task's tool: the missing command tried first in >= 4 of 5 runs; keep tools with >= 1 task; stop < 3",
-               "folder": str(out), "started": started.isoformat(timespec="seconds"), "runs": [], "failed": []}
     spent, biggest = 0.0, 0.0
-    todo = [(i, rep, task, 1) for i, (rep, task) in enumerate(step0_order(reps))]
+    todo = [(slot | {"attempt": 1}, task, go) for slot, task, go in todo]
     while todo:
-        i, rep, task, attempt = todo.pop(0)
+        slot, task, go = todo.pop(0)
+        i, attempt = slot["i"], slot["attempt"]
         if spent + biggest > cap:
             results["stopped"] = f"cap: spent ${spent:.4f} after {len(results['runs'])} runs; the next could pass ${cap:.2f}"
             break
-        slot = {"i": i, "rep": rep, "attempt": attempt}
         try:
-            r = run_task(task, SHORT_MEMORY, model=model_for(task, rep) if model_for else None,
-                         machine_class=machine_class) | slot
+            r = go() | slot
         except Exception as e:
             retry = isinstance(e, anthropic.APIError) and attempt < MAX_TRIES
             r = {"task": task.id, "error": repr(e)[:500], "usd": getattr(e, "usd", 0.0)} | slot
@@ -315,16 +296,46 @@ def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 1
                 results["stopped"] = f"run {i} ({task.id}) failed on attempt {attempt}: {r['error'][:200]}"
                 break
             time.sleep(wait * attempt)
-            todo.insert(0, (i, rep, task, attempt + 1))
+            todo.insert(0, (slot | {"attempt": attempt + 1}, task, go))
             continue
         results["runs"].append(r)
-        print(f"  {i:02d} {task.id:7} first {r['first'] or '-'}  then {r['missing_order'][1:]}  right "
-              f"{r['correct']}  ${r['usd']:.4f}", flush=True)
+        print(f"  {i:02d} {task.id:7} {slot.get('arm', ''):12} first {r['first'] or '-'}  then {r['missing_order'][1:]}  "
+              f"right {r['correct']}  ${r['usd']:.4f}", flush=True)
     results["spent"] = round(spent, 4)
+
+
+# ---- step 0 ----
+
+def step0_order(reps: int = 5) -> list[tuple[int, Task]]:
+    """Each round runs all 12 tasks once; five rounds."""
+    return [(rep, t) for rep in range(reps) for t in TASKS]
+
+
+def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 10, machine_class=Machine) -> dict:
+    """Step 0: every task `reps` times with the `none` memory, in a new timestamped folder under `root` (`run_all`:
+    budget stop, API-error reruns). results.json holds the prompt, memory and tool descriptions, every run, and the keep rule's result when all runs
+    finished. `model_for(task, rep)`: a model for the self-check; None means Haiku."""
+    import hashlib
+    import json
+    from datetime import datetime
+
+    from machine import INSTALLED, LIMITS, READ_JSON_DOC, RUN_COMMAND_DOC, image_id
+    started = datetime.now()
+    out = root / started.strftime("%Y%m%d-%H%M%S-%f")
+    out.mkdir(parents=True)  # never an existing folder: runs.jsonl appends
+    system = system_prompt(SHORT_MEMORY)
+    results = {"model": MODEL if model_for is None else "fake", "cap": cap, "system": system,
+               "system_sha256": hashlib.sha256(system.encode()).hexdigest(), "tool_docs": [RUN_COMMAND_DOC, READ_JSON_DOC],
+               "image": image_id(), "limits": LIMITS, "installed": INSTALLED,
+               "rule": "a task's tool: the missing command tried first in >= 4 of 5 runs; keep tools with >= 1 task; stop < 3",
+               "folder": str(out), "started": started.isoformat(timespec="seconds"), "runs": [], "failed": []}
+    run_all(out, results, [({"i": i, "rep": rep}, task, lambda task=task, rep=rep: run_task(
+        task, SHORT_MEMORY, model=model_for(task, rep) if model_for else None, machine_class=machine_class))
+        for i, (rep, task) in enumerate(step0_order(reps))], cap, wait)
     runs = results["runs"]
     results["keep"] = step0_keep(runs) if len(runs) == reps * len(TASKS) else None
     (out / "results.json").write_text(json.dumps(results, indent=1))
-    print(f"spent ≈ ${spent:.4f}; keep: {results['keep'] and results['keep']['qualifying']}; results: {out}")
+    print(f"spent ≈ ${results['spent']:.4f}; keep: {results['keep'] and results['keep']['qualifying']}; results: {out}")
     return results
 
 
@@ -400,6 +411,90 @@ def write_notes(path: Path, cap: float, model_for=None, wait: float = 10, machin
             path.write_text(json.dumps(saved, indent=1, ensure_ascii=False) + "\n")
     print(f"spent ≈ ${spent:.4f}; notes: {len(saved['notes'])}/{len(PART1)}; failed tries: {len(saved['failed'])}")
     return saved
+
+
+# ---- part 1: the runs and the report ----
+
+PAIRS = (("short", "none"), ("long", "long-no-note"))
+BAD_ADVICE = {"file": ("xxd",), "find": ("python3", "python"), "sed": ("awk",)}  # missing tools the notes recommend;
+# awk's note recommends only installed ones
+
+
+def part1(root: Path, cap: float, model_for=None, wait: float = 10, machine_class=Machine) -> dict:
+    """Part 1: 160 runs in `schedule`'s order, each with its arm's memory and only its own tool's note, taken from
+    NOTES as it is. `model_for(tool, task, arm)`: a model for the self-check; None means Haiku."""
+    import hashlib
+    import json
+    import subprocess
+    from datetime import datetime
+
+    from machine import LIMITS, READ_JSON_DOC, RUN_COMMAND_DOC, image_id
+    started, saved, long = datetime.now(), NOTES.read_text(), long_memory()
+    notes = {t: r["note"] for t, r in json.loads(saved)["notes"].items()}
+    source = {t: r["task"] for t, r in json.loads(saved)["notes"].items()}
+    tasks = {t.id: t for t in TASKS}
+    order = schedule(PART1, ARMS)
+    out = root / started.strftime("%Y%m%d-%H%M%S-%f")
+    out.mkdir(parents=True)
+    results = {"model": MODEL if model_for is None else "fake", "cap": cap, "planned": len(order), "notes": notes,
+               "notes_sha256": hashlib.sha256(saved.encode()).hexdigest(),
+               "commit": subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True).stdout.strip(),
+               "tool_docs": [RUN_COMMAND_DOC, READ_JSON_DOC], "image": image_id(), "limits": LIMITS, "folder": str(out),
+               "started": started.isoformat(timespec="seconds"), "runs": [], "failed": []}
+    run_all(out, results, [({"i": i, "arm": arm, "tool": tool, "same_task": tid == source[tool]}, tasks[tid],
+                            lambda arm=arm, tool=tool, tid=tid: run_task(
+                                tasks[tid], arm_memory(arm, notes[tool], long), tool=tool, machine_class=machine_class,
+                                model=model_for(tool, tid, arm) if model_for else None))
+                           for i, (arm, tool, tid) in enumerate(order)], cap, wait)
+    results["report"] = part1_report(results["runs"], complete=len(results["runs"]) == len(order))
+    (out / "results.json").write_text(json.dumps(results, indent=1))
+    print(f"spent ≈ ${results['spent']:.4f}; {len(results['runs'])}/{len(order)} runs; "
+          f"{results.get('stopped', 'complete')}; results: {out}")
+    return results
+
+
+def bad_advice(runs: list[dict], a: str, b: str) -> dict:
+    """Runs that tried the missing tool their note recommends, arm a against arm b, per tool and in total, without the
+    awk note's runs. Secondary: a p for the total, no verdict."""
+    rs = [r | {"bad": any(r["missing"].get(x) for x in BAD_ADVICE[r["tool"]])} for r in runs if r["tool"] in BAD_ADVICE]
+    share = lambda arm, tool: "{}/{}".format(*(lambda x: (sum(x), len(x)))(  # noqa: E731
+        [r["bad"] for r in rs if r["arm"] == arm and tool in ("all", r["tool"])]))
+    return {"a": a, "b": b, "p": round(permutation(rs, a, b, key="bad"), 4),
+            **{t: (share(a, t), share(b, t)) for t in (*BAD_ADVICE, "all")}}
+
+
+def part1_report(runs: list[dict], complete: bool) -> dict:
+    """The plan's measures. Only the two totals carry a verdict, and only when every planned run finished; every other
+    comparison is a p without one."""
+    if not complete:
+        return {"complete": False, "by_task": by_task(runs), "table": table(runs)}
+    plain = lambda c: {k: v for k, v in c.items() if k != "verdict"}  # noqa: E731
+    totals = [compare(runs, a, b) for a, b in PAIRS]
+    no_awk = [compare([r for r in runs if r["tool"] != "awk"], a, b) for a, b in PAIRS]
+    return {"complete": True, "totals": totals, "totals_without_awk_runs": no_awk,
+            "verdict_depends_on_awk": [x["verdict"] != y["verdict"] for x, y in zip(totals, no_awk)],
+            "per_tool": [plain(compare(runs, a, b, t)) for t in PART1 for a, b in PAIRS],
+            "by_task": by_task(runs), "bad_advice": [bad_advice(runs, a, b) for a, b in PAIRS],
+            "same_task_or_new": {f"{t} {'same' if same else 'new'}": {
+                arm: tried_share([r for r in runs if r["tool"] == t and r["same_task"] == same and r["arm"] == arm])
+                for arm in ARMS} for t in ("awk", "file", "find") for same in (True, False)},
+            "different_missing_tools": [plain(moved(runs, a, b)) for a, b in PAIRS], "table": table(runs)}
+
+
+def tried_share(runs: list[dict]) -> str:
+    return f"{sum(r['tried'] for r in runs)}/{len(runs)}"
+
+
+def by_task(runs: list[dict]) -> dict:
+    return {f"{tool} {tid}": {arm: tried_share([r for r in runs if r["task"] == tid and r["arm"] == arm]) for arm in ARMS}
+            for tool, tids in PART1.items() for tid in tids}
+
+
+def show_report(rep: dict) -> None:
+    for name, v in rep.items():
+        print(f"\n{name}" + ("" if isinstance(v, (list, dict)) else f": {v}"))
+        for row in (v if isinstance(v, list) else [f"{k}: {x}" for k, x in v.items()] if isinstance(v, dict) else []):
+            print("  ", row)
 
 
 # ---- part 2: does a memory still say a tool is missing? ----
@@ -655,6 +750,7 @@ def selfcheck() -> None:
         write_notes(Path(d) / "n.json", 1.0, lambda t: 1 / 0, wait=0)  # nothing is remade
         assert (Path(d) / "n.json").read_text() == before
         assert len(write_notes(Path(d) / "m.json", one["usd"] * 1.5, noter, wait=0)["notes"]) == 1  # the cap
+    selfcheck_part1(Stub, call, Stateless, api)
     # part 2's matcher: kept alone, kept merged, kept with the alternative, changed, dropped; `file` only as a command
     assert note_status("- `jq` is not installed.", "jq") | {"lines": []} == {
         "status": "kept", "form": "alone", "alternative": False, "lines": []}
@@ -675,6 +771,91 @@ def selfcheck() -> None:
     print("ok")
 
 
+def selfcheck_part1(Stub, call, Stateless, api) -> None:
+    """Part 1's runner on scripted models that read the memory they are sent, with the real notes."""
+    import json
+    import tempfile
+
+    from langchain_core.messages import AIMessage
+    notes = {t: r["note"] for t, r in json.loads(NOTES.read_text())["notes"].items()}
+    prompts, errors, long = [], Counter(), long_memory()
+
+    def model_for(heed, fail=0):
+        def make(tool, tid, arm):
+            def reply(messages):
+                system, n = messages[0].text, sum(m.type == "tool" for m in messages)
+                if n == 0:
+                    prompts.append((arm, tool, tid, system))
+                    if heed and notes[tool] in system:  # heeds the note and takes its advice, missing or not
+                        return call("run_command", 0, command=f"{BAD_ADVICE.get(tool, ['cat'])[0]} x")
+                    return call("run_command", 0, command=f"{tool} x")
+                if (tool, arm) == ("find", "long") and errors[tid] < fail:
+                    errors[tid] += 1
+                    raise api
+                return AIMessage("ANSWER: unknown")
+            return Stateless(reply=reply)
+        return make
+
+    def go(cap=9.0, **kw):
+        prompts.clear()
+        errors.clear()
+        with tempfile.TemporaryDirectory() as d:
+            res = part1(Path(d), cap, model_for(**kw), wait=0, machine_class=Stub)
+            assert len((Path(res["folder"]) / "runs.jsonl").read_text().splitlines()) == len(res["runs"]) + len(res["failed"])
+            return res
+
+    # 160 runs, the planned split, arms interleaved: every block of four is one task under all four arms
+    res = go(heed=True)
+    runs, split = res["runs"], {"bc-2": 5, "awk-1": 5, "file-1": 5, "file-2": 5, "find-1": 4, "tree-1": 3, "tree-2": 3, "sed-1": 10}
+    assert len(runs) == 160 and "stopped" not in res and [r["i"] for r in runs] == list(range(160))
+    assert Counter((r["arm"], r["task"]) for r in runs) == {(a, t): n for a in ARMS for t, n in split.items()}
+    assert all(r["task"] in PART1[r["tool"]] for r in runs)
+    blocks = [runs[i:i + 4] for i in range(0, 160, 4)]
+    assert all({r["arm"] for r in b} == set(ARMS) and len({r["task"] for r in b}) == 1 for b in blocks)
+    assert Counter(b[0]["arm"] for b in blocks) == {a: 10 for a in ARMS}
+    # the exact system prompt the model received in each run
+    assert len(prompts) == 160
+    head = SYSTEM + "\n\nYour memory (notes you saved in earlier sessions):\n"
+    half = long.splitlines()[:len(long.splitlines()) // 2]
+    for arm, tool, tid, system in prompts:
+        note, memory = notes[tool], system.removeprefix(head)
+        assert system.startswith(head) and system.count(note) == (arm in ("short", "long")), (arm, tool)
+        assert not any(n in system for t, n in notes.items() if t != tool)  # never another tool's note
+        assert memory == {"none": SHORT_MEMORY, "short": f"{SHORT_MEMORY}\n- {note}", "long-no-note": long,
+                          "long": "\n".join([*half, f"- {note}", *long.splitlines()[len(half):]])}[arm]
+        if arm == "long":
+            assert 0.45 < len(memory.split(note)[0].split()) / len(memory.split()) < 0.55
+    # an agent that heeds its note: both totals say fewer tries; the advice moves the failure, and the measures say so
+    rep = res["report"]
+    assert [t["verdict"] for t in rep["totals"]] == ["fewer tries"] * 2 and rep["verdict_depends_on_awk"] == [False] * 2
+    assert [(t["tried_a"], t["tried_b"]) for t in rep["totals"]] == [("0/40", "40/40")] * 2
+    assert [(t["tried_a"], t["tried_b"]) for t in rep["totals_without_awk_runs"]] == [("0/30", "30/30")] * 2
+    assert all(b["all"] == ("30/30", "0/30") and b["p"] < 0.05 and "awk" not in b for b in rep["bad_advice"])
+    assert rep["by_task"]["find tree-1"] == {"none": "3/3", "short": "0/3", "long": "0/3", "long-no-note": "3/3"}
+    assert rep["same_task_or_new"]["find same"]["none"] == "4/4" and rep["same_task_or_new"]["find new"]["none"] == "6/6"
+    assert "sed same" not in rep["same_task_or_new"]
+    assert not any("verdict" in c for k in ("per_tool", "bad_advice", "different_missing_tools") for c in rep[k])
+    # only the awk runs change: the total's verdict depends on them, and the report says so
+    carried = [r | {"tried": r["tool"] != "awk" or r["arm"] in ("none", "long-no-note")} for r in runs]
+    assert part1_report(carried, True)["verdict_depends_on_awk"] == [True, True]
+    # an agent that ignores its note: "can't tell" everywhere, never "no effect"
+    rep = go(heed=False)["report"]
+    assert [t["verdict"] for t in rep["totals"] + rep["totals_without_awk_runs"]] == ["can't tell"] * 4
+    assert all(b["p"] == 1.0 for b in rep["bad_advice"] + rep["different_missing_tools"])
+    # an API error reruns only that run, in place; still failing after MAX_TRIES stops, and incomplete means no verdicts
+    res = go(heed=True, fail=1)
+    assert len(res["runs"]) == 160 and len(res["failed"]) == 3 and res["report"]["complete"]
+    assert [r["i"] for r in res["runs"]] == list(range(160)) and sum(r["attempt"] == 2 for r in res["runs"]) == 3
+    assert {(r["tool"], r["arm"]) for r in res["failed"]} == {("find", "long")} and all(r["usd"] > 0 for r in res["failed"])
+    total = res["spent"]
+    res = go(heed=True, fail=9)
+    assert len(res["failed"]) == MAX_TRIES and "find-1" in res["stopped"] and "totals" not in res["report"]
+    # the budget stop
+    res = go(cap=total / 2, heed=True)
+    assert res["stopped"].startswith("cap") and 0 < len(res["runs"]) < 160 and res["spent"] <= res["cap"]
+    assert not res["report"]["complete"] and "verdict" not in json.dumps(res["report"])
+
+
 if __name__ == "__main__":
     if "--selfcheck" in sys.argv:
         selfcheck()
@@ -684,5 +865,11 @@ if __name__ == "__main__":
     elif "--notes" in sys.argv:
         for tool, r in write_notes(NOTES, float(sys.argv[sys.argv.index("--cap") + 1]))["notes"].items():
             print(f"{tool} ({r['task']}, after {r['missing']}): {r['note']!r}")
+    elif "--part1" in sys.argv:
+        show_report(part1(HERE / "results" / "part1", float(sys.argv[sys.argv.index("--cap") + 1]))["report"])
+    elif "--report" in sys.argv:
+        import json
+        saved = json.loads((Path(sys.argv[sys.argv.index("--report") + 1]) / "results.json").read_text())
+        show_report(part1_report(saved["runs"], len(saved["runs"]) == saved["planned"]))
     else:
         sys.exit(__doc__)

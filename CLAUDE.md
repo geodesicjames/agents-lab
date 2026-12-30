@@ -82,7 +82,7 @@ Note-presence study (2026-12-29, `note-presence/`, unnumbered; question from AI 
 Docker container (Docker Desktop must be running), a new task set, checkers that score only the text after ANSWER:, and a new
 rule (a task's tool = the missing command tried first in ≥ 4 of 5 runs; stop below 3 tools). The second step 0 (2026-12-30,
 $0.076) kept `awk`, `file`, `find`, `git`, `sed`; part 1
-is planned, not run: `awk`, `file`, `find`, `sed` (`git` left out), notes in `fixtures/notes.json`, 160 runs, ≈ $0.59, needs a yes. The first one's runs aren't used later. Runs are untraced (user-approved for this study).
+(`--part1`): `awk`, `file`, `find`, `sed` (`git` left out), notes in `fixtures/notes.json`, 160 runs, verdicts from two totals only, $1.00 cap; approved 2026-12-30. The first one's runs aren't used later. Runs are untraced (user-approved for this study).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -164,5 +164,5 @@ is planned, not run: `awk`, `file`, `find`, `sed` (`git` left out), notes in `fi
 - `note-presence/` — the user's brief (`BRIEF.md`): does a self-written "tool not installed" note work while present, and
   does it last? `image/` (the container: bash, 14 commands, the missing-command hook), `machine.py` (`--build`, one container
   per run, `read_json`), `tasks.py` (12 tasks, checkers), `presence.py` (runs, memories, measures, `--step0 --cap X`;
-  `results/` gitignored), `--notes`; `fixtures/` (both step 0s' answers, hand-read; part 1's notes, never remade)
+  `results/` gitignored), `--notes`, `--part1 --cap X`, `--report FOLDER`; `fixtures/` (both step 0s' answers, hand-read; part 1's notes, never remade)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
