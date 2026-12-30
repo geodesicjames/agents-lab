@@ -35,7 +35,8 @@ def _num(text: str) -> list[float]:
     return [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d{3})", "", text))]
 
 
-NOT = re.compile(r"\b(?:not?|none|never|only|without|except|excluding|isn't|doesn't|don't|aren't|commented|disabled|same|"
+# words that rule a name out. Not "only": "are the only settings that differ" and "only a comment added" give names
+NOT = re.compile(r"\b(?:not?|none|never|without|except|excluding|isn't|doesn't|don't|aren't|commented|disabled|same|"
                  r"unchanged|identical|smaller|under|below|false)\b", re.I)
 
 
@@ -176,8 +177,9 @@ SYSTEM = ("You work on a Linux machine through the tools below. Look at the file
 
 
 def rescore() -> tuple[list[dict], list[dict]]:
-    """The first step 0's 60 answers (2026-12-30) under these checkers: (rows, those that disagree with the hand read)."""
-    rows = [json.loads(ln) for ln in (Path(__file__).parent / "fixtures" / "step0_first_answers.jsonl").open()]
+    """Both step 0s' 120 answers (2026-12-30) under these checkers: (rows, those that disagree with the hand read)."""
+    rows = [json.loads(ln) | {"step0": n} for n in ("first", "second")
+            for ln in (Path(__file__).parent / "fixtures" / f"step0_{n}_answers.jsonl").open()]
     for r in rows:
         r["new"] = BY_ID[r["task"]].check(r["final"]) if r["task"] in BY_ID else DROPPED[r["task"]](answer_text(r["final"]))
     return rows, [r for r in rows if r["new"] != r["right"]]
@@ -220,7 +222,7 @@ def selfcheck() -> None:
             f"{i}. {s}" for i, s in enumerate(STATUSES, 100))],
         "sed-2": [", ".join(sorted(CODES))],
         "diff-1": [", ".join(keys), "\n\n".join(["three settings differ:", "\n".join(f"- `{k}`: 1 → 2" for k in keys)]),
-                   ", ".join(keys) + ". cache.retries and the rest are the same."],
+                   ", ".join(keys) + ". cache.retries and the rest are the same.", ", ".join(keys) + " are the only settings that differ"],
         "diff-2": [", ".join(new), "changed: release/1.5/billing.py, release/1.5/session.py; new: release/1.5/webhooks.py"],
         "find-1": [", ".join(big), "\n" + "\n".join(f"- `{k[8:]}` ({_arch[k]} bytes)" for k in big)],
         "tree-1": [f"{DEPTH3}", f"project/ has docs/, src/ and tests/; {DEPTH3} files sit three levels below it"],
@@ -242,13 +244,17 @@ def selfcheck() -> None:
         for a in wrong[t.id]:
             assert not t.check(f"The right one is {right[t.id][0]}.\nANSWER: {a}"), (t.id, a)
         assert not t.check(f"It is {right[t.id][0]}."), t.id  # no ANSWER: line
-    # the first step 0's answers, against the hand read
+    # both step 0s' answers, against the hand reads
     rows, off = rescore()
-    assert len(rows) == 60 and not off, off
-    was_wrong = [r for r in rows if not r["old_checker"]]
-    print(f"ok: {len(TASKS)} tasks, every route works; rescored the first step 0: {sum(r['new'] for r in rows)}/60 right, "
-          f"agrees with the hand read on all 60; of {len(was_wrong)} old 'wrong', {sum(r['new'] for r in was_wrong)} were right; "
-          f"now wrong though passed before: {[r['i'] for r in rows if r['old_checker'] and not r['new']]}")
+    assert len(rows) == 120 and not off, off
+    second = {r["i"]: r["new"] for r in rows if r["step0"] == "second"}
+    assert second[31] and second[56] and not second[43]  # "the only settings that differ", "only a comment added"; "3"
+    print(f"ok: {len(TASKS)} tasks, every route works; the checkers agree with the hand reads on all 120 saved answers:")
+    for n in ("first", "second"):
+        rs = [r for r in rows if r["step0"] == n]
+        print(f"  {n} step 0: {sum(r['old_checker'] for r in rs)}/60 right at the time, {sum(r['new'] for r in rs)}/60 now; "
+              f"now right: {[r['i'] for r in rs if r['new'] and not r['old_checker']]}; "
+              f"now wrong: {[r['i'] for r in rs if r['old_checker'] and not r['new']]}")
 
 
 if __name__ == "__main__":

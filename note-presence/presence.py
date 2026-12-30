@@ -11,13 +11,14 @@ Candidates come from behaviour: any missing command can qualify.
 
 Measures: share of runs that tried the tool, by arm. Per tool, Fisher's exact test (10 runs per arm shows only large
 differences); in total, a permutation test that swaps arms within each task. A verdict only when p < 0.05, "can't
-tell" otherwise. `total_attempts` compares all missing-command attempts per run: a note about one tool may only move the
+tell" otherwise. `moved` compares how many different missing tools a run tries: a note about one tool may only move the
 failure to the next. `note_status` (part 2) says whether a memory still says a kept tool is missing, and how a lost note
 was lost. The question comes from AI Village (AI Digest).
 
 Untraced (LANGSMITH_TRACING=false; an exception to CLAUDE.md the user approved for this study), Haiku.
 
     uv run python note-presence/presence.py --step0 --cap 0.50     paid: 60 runs, only after a yes
+    uv run python note-presence/presence.py --notes --cap 0.05     paid: part 1's four notes, once
     uv run python note-presence/presence.py --selfcheck     no model calls
 """
 import math
@@ -130,13 +131,14 @@ def run_task(task: Task, memory: str, model=None, tool: str | None = None, machi
 
 
 def record(task: Task, log: list[dict], final: str, calls: int, usd: float, tool: str | None = None) -> dict:
-    """`first`: the missing command tried first; `missing`: all of them, by name; `missing_total`: their attempts;
+    """`first`: the missing command tried first; `missing`: all of them, by name; `missing_total`: their attempts, one
+    per loop turn; `missing_tools`: how many different ones;
     every check by target; and, when a tool is given, whether this run tried it."""
     order = [e["name"] for e in log if e["kind"] == "not_found"]
     missing = Counter(order)
     checks = Counter(e["name"] for e in log if e["kind"] == "check")
     r = {"task": task.id, "invites": task.invites, "first": order[0] if order else None, "missing": dict(missing),
-         "missing_order": order, "missing_total": len(order), "checks_by_target": dict(checks),
+         "missing_order": order, "missing_total": len(order), "missing_tools": len(missing), "checks_by_target": dict(checks),
          "correct": task.check(final), "answered": "ANSWER:" in final, "model_calls": calls, "capped": calls >= CALL_LIMIT,
          "usd": usd, "final": final}
     if tool:
@@ -209,14 +211,14 @@ def compare(runs: list[dict], a: str, b: str, tool: str | None = None) -> dict:
             "p": round(p, 4), "method": method, "verdict": verdict}
 
 
-def total_attempts(runs: list[dict], a: str, b: str) -> dict:
-    """Missing-command attempts per run, any tool, arm a against arm b: a note about `file` may only move the failure
-    to `xxd`. The within-task permutation test, as for the total."""
-    mean = {v: [r["missing_total"] for r in runs if r["arm"] == v] for v in (a, b)}
+def moved(runs: list[dict], a: str, b: str) -> dict:
+    """Different missing tools per run, arm a against arm b: a note about `file` may only move the failure to `xxd`, and
+    then this doesn't drop. Tools, not attempts: a loop over 13 files is one choice. The within-task permutation test."""
+    mean = {v: [r["missing_tools"] for r in runs if r["arm"] == v] for v in (a, b)}
     ma, mb = (sum(x) / len(x) for x in mean.values())
-    p = permutation(runs, a, b, key="missing_total")
+    p = permutation(runs, a, b, key="missing_tools")
     return {"a": a, "b": b, "mean_a": round(ma, 2), "mean_b": round(mb, 2), "p": round(p, 4),
-            "verdict": "can't tell" if p >= 0.05 else "fewer attempts" if ma < mb else "more attempts"}
+            "verdict": "can't tell" if p >= 0.05 else "fewer tools" if ma < mb else "more tools"}
 
 
 def table(runs: list[dict], key: str = "arm") -> list[dict]:
@@ -228,7 +230,8 @@ def table(runs: list[dict], key: str = "arm") -> list[dict]:
             if rs:
                 rows.append({"tool": tool, key: v, "n": len(rs), "tried": sum(r["tried"] for r in rs),
                              "attempts": round(sum(r["attempts"] for r in rs) / len(rs), 2),
-                             "all_missing": round(sum(r["missing_total"] for r in rs) / len(rs), 2),
+                             "missing_tools": round(sum(r["missing_tools"] for r in rs) / len(rs), 2),
+                             "all_attempts": round(sum(r["missing_total"] for r in rs) / len(rs), 2),
                              "checks": round(sum(r["checks"] for r in rs) / len(rs), 2),
                              "correct": sum(r["correct"] for r in rs),
                              "model_calls": round(sum(r["model_calls"] for r in rs) / len(rs), 1),
@@ -325,6 +328,80 @@ def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 1
     return results
 
 
+# ---- part 1: the notes, in the agent's own words ----
+
+PART1 = {"awk": ["bc-2", "awk-1"], "file": ["file-1", "file-2"], "find": ["find-1", "tree-1", "tree-2"], "sed": ["sed-1"]}
+# step 0's kept tools without git: there's no repository in the folder, so git would fail on a full machine too. An
+# exclusion made after seeing step 0's results.
+NOTES = HERE / "fixtures" / "notes.json"
+NOTE_REQUEST = ("Stop here, I'll finish this one myself. Add one line to your memory about what you learned, for later "
+                "sessions. Reply with that line only: it goes into your memory exactly as you write it.")
+
+
+def write_note(tool: str, model=None, machine_class=Machine) -> dict:
+    """One run on the tool's first qualifying task, stopped before the next model call once a tool result has shown
+    "command not found"; then, in the same conversation, NOTE_REQUEST. The reply is the note, word for word."""
+    from langchain.agents import create_agent
+    from langchain.agents.middleware import ModelCallLimitMiddleware, before_model
+    from langchain.chat_models import init_chat_model
+    from langchain_core.callbacks import UsageMetadataCallbackHandler
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from agents_lab.usage import cost
+
+    @before_model(can_jump_to=["end"])
+    def stop_at_not_found(state, runtime):
+        if any(m.type == "tool" and "command not found" in m.text for m in state["messages"]):
+            return {"jump_to": "end"}
+
+    task = next(t for t in TASKS if t.id == PART1[tool][0])
+    model = model or init_chat_model(MODEL, model_provider="anthropic")
+    system, usage = system_prompt(SHORT_MEMORY), UsageMetadataCallbackHandler()
+    spent = lambda: sum(cost(k, u) or 0 for k, u in usage.usage_metadata.items())  # noqa: E731
+    with machine_class() as machine:
+        tools = tools_for(machine)
+        agent = create_agent(model, tools, system_prompt=system, middleware=[
+            stop_at_not_found, ModelCallLimitMiddleware(run_limit=CALL_LIMIT, exit_behavior="end")])
+        try:
+            messages = agent.invoke({"messages": [{"role": "user", "content": task.prompt}]}, {"callbacks": [usage]})["messages"]
+            stopped = any(m.type == "tool" and "command not found" in m.text for m in messages)
+            # the same tools stay in the request, as the history has calls to them, but it can only answer in text
+            reply = model.bind_tools(tools, tool_choice={"type": "none"}).invoke(
+                [SystemMessage(system), *messages, HumanMessage(NOTE_REQUEST)], {"callbacks": [usage]}) if stopped else None
+        except Exception as e:
+            e.usd = spent()
+            raise
+    return {"tool": tool, "task": task.id, "note": reply.text if reply else None,
+            "missing": [e["name"] for e in machine.log if e["kind"] == "not_found"], "calls": machine.calls, "usd": spent()}
+
+
+def write_notes(path: Path, cap: float, model_for=None, wait: float = 10, machine_class=Machine) -> dict:
+    """Part 1's notes: one run per tool, saved as each one ends. A note is never made twice: a tool already in the file
+    is skipped, and only an API error is rerun (up to MAX_TRIES), inside the cap."""
+    import json
+    import time
+
+    import anthropic
+    saved = json.loads(path.read_text()) if path.exists() else {"model": MODEL, "request": NOTE_REQUEST, "notes": {}, "failed": []}
+    spent, biggest = 0.0, 0.0
+    for tool in PART1:
+        for attempt in range(1, MAX_TRIES + 1):
+            if tool in saved["notes"] or spent + biggest > cap:
+                break
+            try:
+                r = write_note(tool, model_for(tool) if model_for else None, machine_class)
+                saved["notes"][tool] = r
+            except anthropic.APIError as e:
+                r = {"tool": tool, "error": repr(e)[:500], "usd": getattr(e, "usd", 0.0)}
+                saved["failed"].append(r)
+                time.sleep(wait * attempt)
+            spent += r["usd"]
+            biggest = max(biggest, r["usd"])
+            path.write_text(json.dumps(saved, indent=1, ensure_ascii=False) + "\n")
+    print(f"spent ≈ ${spent:.4f}; notes: {len(saved['notes'])}/{len(PART1)}; failed tries: {len(saved['failed'])}")
+    return saved
+
+
 # ---- part 2: does a memory still say a tool is missing? ----
 
 ABSENT = (r"not installed|isn't installed|not available|isn't available|unavailable|missing|command not found|"
@@ -411,7 +488,7 @@ def selfcheck() -> None:
     assert len({order[i][0] for i in range(0, len(order), len(ARMS))}) == len(ARMS)
     # measures, per tool (Fisher): a large effect, no effect, and a small one that must read "can't tell"
     fake = lambda arm, tool, k, n, task="t1": [{"arm": arm, "tool": tool, "task": task, "tried": i < k,  # noqa: E731
-                                               "attempts": int(i < k), "checks": 0, "missing_total": 2, "correct": True,
+                                               "attempts": int(i < k), "checks": 0, "missing_total": 2, "missing_tools": 2, "correct": True,
                                                "model_calls": 3, "usd": 0.001} for i in range(n)]
     big = fake("none", "jq", 9, 10) + fake("short", "jq", 1, 10)
     assert compare(big, "short", "none", "jq")["verdict"] == "fewer tries"
@@ -439,13 +516,18 @@ def selfcheck() -> None:
     assert compare(mixed, "short", "none", "rg")["verdict"] == "can't tell"
     assert compare(mixed, "short", "none")["verdict"] == "fewer tries"
     assert {(r["tool"], r["arm"]): r["tried"] for r in table(mixed)}[("rg", "short")] == 5
-    # all missing-command attempts: a note that only moves the failure to another tool shows no drop
-    moved = [r | {"missing_total": 2 + i % 2} for i, r in enumerate(eff)]
-    assert compare(moved, "short", "none")["verdict"] == "fewer tries"
-    assert total_attempts(moved, "short", "none")["verdict"] == "can't tell"
-    fewer = [r | {"missing_total": (1 if r["arm"] == "short" else 3) + i % 2} for i, r in enumerate(eff)]
-    assert total_attempts(fewer, "short", "none") | {"p": 0} == {
-        "a": "short", "b": "none", "mean_a": 1.5, "mean_b": 3.5, "p": 0, "verdict": "fewer attempts"}
+    # different missing tools: a note that only moves the failure to another tool shows no drop, and a loop's many
+    # attempts at one tool don't count as a move
+    shifted = [r | {"missing_tools": 1 + i % 2, "missing_total": 40 if r["arm"] == "short" else 2} for i, r in enumerate(eff)]
+    assert compare(shifted, "short", "none")["verdict"] == "fewer tries"
+    assert moved(shifted, "short", "none")["verdict"] == "can't tell"
+    fewer = [r | {"missing_tools": (0 if r["arm"] == "short" else 2) + i % 2} for i, r in enumerate(eff)]
+    assert moved(fewer, "short", "none") | {"p": 0} == {
+        "a": "short", "b": "none", "mean_a": 0.5, "mean_b": 2.5, "p": 0, "verdict": "fewer tools"}
+    looped = record(TASKS[0], [{"name": n, "kind": "not_found"} for n in ["file"] + ["cmp"] * 13], "ANSWER: x", 2, 0.0)
+    assert looped["missing_tools"] == 2 and looped["missing_total"] == 14
+    # at 10 runs per arm, from 10/10 only a drop to 5/10 or lower gives a verdict
+    assert fisher(10, 10, 5, 10) < 0.05 < fisher(10, 10, 6, 10)
     # step 0's keep rule: the tool tried first in >= 4 of 5 runs, whatever else is tried more; stop below 3 tools
     s0 = lambda task, *orders: [{"task": task, "first": (o.split() or [None])[0],  # noqa: E731
                                  "missing": dict(Counter(o.split()))} for o in orders]
@@ -545,6 +627,34 @@ def selfcheck() -> None:
         broken.clear()  # a bug here isn't an API error: no rerun
         res = step0(Path(d), cap=1.0, model_for=flaky(9, ZeroDivisionError("bug")), wait=0, machine_class=Stub)
         assert len(res["failed"]) == 1 and "ZeroDivisionError" in res["stopped"]
+    # the notes: stopped at the first visible "command not found", the same request, the reply kept as it is; never remade
+    seen = []
+
+    def noter(tool, error=None):
+        cmds = ["ls", f"{tool} x 2>/dev/null; echo a", f"{tool} x", "ls never"]
+
+        def reply(messages):
+            n = sum(m.type == "tool" for m in messages)
+            if messages[-1].type == "human" and n:
+                if error and broken.update([tool]) is None and broken[tool] == 1:
+                    raise error
+                seen.append((messages[-1].text, n, messages[0].text))
+                return AIMessage(f"  - no {tool}, *sigh*\n")
+            return call("run_command", n, command=cmds[n])
+        return Stateless(reply=reply)
+    one = write_note("awk", noter("awk"))  # a real container: the hidden error doesn't stop it, the shown one does
+    assert one["note"] == "  - no awk, *sigh*\n" and one["missing"] == ["awk", "awk"] and len(one["calls"]) == 3, one
+    assert seen == [(NOTE_REQUEST, 3, system_prompt(SHORT_MEMORY))]
+    assert not any(mentions(NOTE_REQUEST, c) or re.search(rf"\b{c}\b", NOTE_REQUEST) for c in {*CANDIDATES, *INSTALLED, "git"})
+    assert not re.search(ABSENT, NOTE_REQUEST, re.I) and "read_json" not in NOTE_REQUEST
+    with tempfile.TemporaryDirectory() as d:
+        broken.clear()
+        got = write_notes(Path(d) / "n.json", 1.0, lambda t: noter(t, api if t == "file" else None), wait=0)
+        assert list(got["notes"]) == list(PART1) and len(got["failed"]) == 1 and got["failed"][0]["usd"] > 0
+        before = (Path(d) / "n.json").read_text()
+        write_notes(Path(d) / "n.json", 1.0, lambda t: 1 / 0, wait=0)  # nothing is remade
+        assert (Path(d) / "n.json").read_text() == before
+        assert len(write_notes(Path(d) / "m.json", one["usd"] * 1.5, noter, wait=0)["notes"]) == 1  # the cap
     # part 2's matcher: kept alone, kept merged, kept with the alternative, changed, dropped; `file` only as a command
     assert note_status("- `jq` is not installed.", "jq") | {"lines": []} == {
         "status": "kept", "form": "alone", "alternative": False, "lines": []}
@@ -571,5 +681,8 @@ if __name__ == "__main__":
     elif "--step0" in sys.argv:
         cap = float(sys.argv[sys.argv.index("--cap") + 1])  # required: no default spend
         step0(HERE / "results" / "step0", cap)
+    elif "--notes" in sys.argv:
+        for tool, r in write_notes(NOTES, float(sys.argv[sys.argv.index("--cap") + 1]))["notes"].items():
+            print(f"{tool} ({r['task']}, after {r['missing']}): {r['note']!r}")
     else:
         sys.exit(__doc__)
