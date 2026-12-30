@@ -12,3 +12,4 @@ __pycache__/
 07-agent-sdk/workspace/
 .pytest_cache/
 09-stream-eval/results/
+10-kill-resume/results/

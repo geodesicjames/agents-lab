@@ -56,24 +56,36 @@ def call(name: str, i: int, **args) -> AIMessage:
 NOTES = "/workspace/notes/auth.md"
 
 
-def research_agent(messages) -> AIMessage:
+def scripted(researchers: int = 1):
     """06's lead and researcher, scripted (one model serves both, as in research.py: the researcher inherits it).
-    Lead: plan, one researcher, write the report, answer. Researcher: grep, write notes, edit them, reply."""
-    seen = tool_names(messages)
-    if role(messages) == "researcher":
-        if "grep_log" not in seen:
-            return call("grep_log", 1, pattern="sshd")
+    Lead: plan, `researchers` task calls in one step (they run in parallel), write the report, answer. Researcher:
+    grep, write its notes, edit them, reply. Researcher i writes notes/q<i>.md (auth.md when there is one)."""
+    def reply(messages) -> AIMessage:
+        seen = tool_names(messages)
+        if role(messages) == "researcher":
+            question = next((m.text for m in messages if m.type == "human"), "")
+            notes = NOTES if researchers == 1 else f"/workspace/notes/q{question.rsplit(' ', 1)[-1]}.md"
+            if "grep_log" not in seen:
+                return call("grep_log", 1, pattern="sshd")
+            if "write_file" not in seen:
+                return call("write_file", 2, file_path=notes, content="draft: failed SSH logins from 203.0.113.45\n")
+            if "edit_file" not in seen:
+                return call("edit_file", 3, file_path=notes, old_string="draft:", new_string="final:")
+            return AIMessage(f"{notes.rsplit('/', 1)[-1]}: failed SSH logins from 203.0.113.45 reviewed")
+        if "write_todos" not in seen:
+            return call("write_todos", 1, todos=[{"content": f"Authentication part {i}", "status": "in_progress"}
+                                                 for i in range(1, researchers + 1)] if researchers > 1 else
+                        [{"content": "Authentication (sshd, sudo)", "status": "in_progress"}])
+        if "task" not in seen:
+            questions = ["Which SSH logins failed or succeeded on 2026-11-24?"] if researchers == 1 else \
+                [f"Which SSH logins failed, part {i}" for i in range(1, researchers + 1)]
+            return AIMessage("", tool_calls=[{"id": f"task-{i}", "name": "task", "args": {
+                "description": q, "subagent_type": "researcher"}} for i, q in enumerate(questions, 1)])
         if "write_file" not in seen:
-            return call("write_file", 2, file_path=NOTES, content="draft: failed SSH logins from 203.0.113.45\n")
-        if "edit_file" not in seen:
-            return call("edit_file", 3, file_path=NOTES, old_string="draft:", new_string="final:")
-        return AIMessage("auth.md: failed SSH logins from 203.0.113.45 reviewed")
-    if "write_todos" not in seen:
-        return call("write_todos", 1, todos=[{"content": "Authentication (sshd, sudo)", "status": "in_progress"}])
-    if "task" not in seen:
-        return call("task", 2, description="Which SSH logins failed or succeeded on 2026-11-24?",
-                    subagent_type="researcher")
-    if "write_file" not in seen:
-        return call("write_file", 3, file_path="/workspace/report.md",
-                    content="# Brief\n\nFailed SSH logins from 203.0.113.45; details in the notes.\n")
-    return AIMessage("Failed SSH logins reviewed.\nOne researcher, one notes file.\n/workspace/report.md")
+            return call("write_file", 3, file_path="/workspace/report.md",
+                        content="# Brief\n\nFailed SSH logins from 203.0.113.45; details in the notes.\n")
+        return AIMessage("Failed SSH logins reviewed.\nResearch in the notes.\n/workspace/report.md")
+    return reply
+
+
+research_agent = scripted(1)

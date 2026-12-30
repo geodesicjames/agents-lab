@@ -68,7 +68,9 @@ Week 10 (started 2026-12-29): `10-kill-resume/probe_subagent.py` (no model calls
 resumes from its own checkpoint after a hard kill (Postgres, `durability="sync"`): only the in-flight tool call reruns.
 Built (no model calls): opt-in resume parameters in 06's `run()` (checkpointer/thread/resume, workspace reuse, durable
 run log, code-written progress mirror, thread/workspace pairing); `10-kill-resume/` resume messages, kill trigger, fakes,
-self-checks; the parallel probe. Next: a 9-run pilot (one per cell; ask first), then the 36 runs (≈ $2–3, needs a yes). Runs are untraced until the LangSmith monthly limit resets (user-approved).
+self-checks; the parallel probe; `experiment.py` (one killed run per kill point a/b/c, forked into files / progress /
+checkpoint recoveries, snapshot at the kill, leak check, `--selfcheck`). Next: the pilot (3 killed + 9 recoveries, $1 cap,
+a setup check, not a finding; show results before more runs), then the 36 runs (≈ $2–3, needs a yes). Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -145,5 +147,6 @@ self-checks; the parallel probe. Next: a 9-run pilot (one per cell; ask first), 
   gate; versions none / 05 / 05b / ceiling / L4; `results/` gitignored), `stream2.py` (item 8's harder stream, reusing
   stream.py's runner; `EXPECTED` per-alert predictions), `stream2b.py` (stream2 with the partner note naming its behaviour)
 - `10-kill-resume/` — Week 10: `probe_subagent.py` (subagent checkpointing under a hard kill, one and parallel
-  researchers; fake models, Postgres), `resume.py` (resume messages, `KillAt`), `fakes.py`, `selfcheck.py` (no model calls)
+  researchers; fake models, Postgres), `resume.py` (resume messages, `KillAt`), `fakes.py`, `selfcheck.py` (no model calls), `experiment.py` (the runner;
+  `results/` gitignored)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

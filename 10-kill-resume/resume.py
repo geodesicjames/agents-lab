@@ -7,6 +7,8 @@ isn't a second variable; `messages()` is saved with the results, since the messa
 """
 import hashlib
 import os
+from pathlib import Path
+
 from langchain_core.callbacks import AsyncCallbackHandler
 
 RECOVERIES = ("files", "progress", "checkpoint")
@@ -30,12 +32,17 @@ def messages(topic: str) -> dict:
 
 
 class KillAt(AsyncCallbackHandler):
-    """Dies like a crash (os._exit: no finally blocks, no flushes, no saver cleanup) when a tool call ends that
-    matches: `tool` by name, optionally `who` (lead | researcher) and a `path` prefix in its arguments. The tool has
-    run by then (a write is on disk), but LangGraph hasn't saved its step: the kill lands between the two records."""
+    """Dies like a crash (os._exit: no finally blocks, no flushes, no saver cleanup) when the `nth` tool call that
+    matches ends: `tool` by name (None: any tool not in `exclude`), optionally `who` (lead | researcher) and a `path`
+    prefix in its arguments. The tool has run by then (a write is on disk), but LangGraph hasn't saved its step: the
+    kill lands between the two records. A call that came back as an error isn't counted. `no_notes`: a workspace;
+    count only while its notes/ folder is empty (kill point a: midway through research, before any notes exist).
+    If it never fires, the run completes and the caller sees exit 0 ("no kill")."""
 
-    def __init__(self, tool: str, who: str = "", path: str = "", nth: int = 1, code: int = 9):
+    def __init__(self, tool: str | None, who: str = "", path: str = "", nth: int = 1, code: int = 9,
+                 exclude: tuple = (), no_notes: Path | None = None):
         self.tool, self.who, self.path, self.nth, self.code = tool, who, path, nth, code
+        self.exclude, self.no_notes = set(exclude), no_notes
         self.seen, self.starts = 0, {}
 
     async def on_tool_start(self, serialized, input_str, *, run_id, inputs=None, metadata=None, **kwargs):
@@ -44,7 +51,14 @@ class KillAt(AsyncCallbackHandler):
 
     async def on_tool_end(self, output, *, run_id, **kwargs):
         name, who, path = self.starts.pop(run_id, (None, "", ""))
-        if name == self.tool and (not self.who or who == self.who) and path.startswith(self.path):
-            self.seen += 1
-            if self.seen == self.nth:
-                os._exit(self.code)
+        if getattr(output, "status", "") == "error" or name is None:
+            return
+        if (self.tool is None and name in self.exclude) or (self.tool is not None and name != self.tool):
+            return
+        if (self.who and who != self.who) or not path.startswith(self.path):
+            return
+        if self.no_notes is not None and any((self.no_notes / "notes").glob("*")):
+            return
+        self.seen += 1
+        if self.seen == self.nth:
+            os._exit(self.code)
