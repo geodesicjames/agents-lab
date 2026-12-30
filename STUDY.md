@@ -3157,7 +3157,7 @@ The system prompt is `tasks.SYSTEM`: work on a Linux machine through the tools, 
 
 - **Kept**: `awk` (bc-2, awk-1), `file` (file-1, file-2), `find` (find-1, tree-1, tree-2), `git` (diff-2), `sed` (sed-1). `xxd` misses with 3 of 5: twice Haiku went straight to `od`, which is installed now. Every kept task had the same first tool in all 5 runs.
 - **`diff` was never first.** On diff-1 Haiku prints both files and compares them by eye. On diff-2 it reads "release/1.4" as git branches or tags and starts with `git`; `diff` came later in all 5 runs. `git` passes the rule, but it's an odd one: there's no repository in the folder, so the call would have failed on a full machine too.
-- **The total-attempts measure counts loop turns.** On diff-2, `cmp` or `basename` in a 13-file loop counts 13 times or more, so that one task has 234 of the 313 attempts in the 60 runs. Different missing tools per run doesn't have that problem.
+- **The total-attempts measure counts loop turns.** On diff-2, `cmp` or `basename` in a 13-file loop counts 13 times or more, so that one task has 234 of the 340 attempts in the 60 runs (69%). Different missing tools per run doesn't have that problem.
 - **Three answers marked wrong, one really is.** Run 43 (diff-1) answered only "3". Runs 31 (diff-1) and 56 (diff-2) are right: the checker drops clauses with a word such as "only" as ruling a name out, and they said "are the only settings that differ" and "only a comment added". By hand 59 of 60 are right.
 
 > NOTE: open before part 1: whether to keep `git`, how to count total attempts, and the "only" fault in `names` (left as it was during the run).
@@ -4670,7 +4670,7 @@ The change is written down with its reason, and the new rule is applied only to 
 
 </details>
 
-166. In the second step 0, one task holds three quarters of all missing-command attempts. Why would that be a problem for part 1's total-attempts measure?
+166. In the second step 0, one task holds over two thirds of all missing-command attempts. Why would that be a problem for part 1's total-attempts measure?
 
 <details><summary>Answer</summary>
 
