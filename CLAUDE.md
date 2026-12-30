@@ -73,7 +73,9 @@ checkpoint recoveries, snapshot at the kill, leak check, `--selfcheck`). Pilot r
 every kill fired, no leaks; rescored by topic and by reputation facts (`--rescore`); `lookup_ip` now echoes its IP (results
 before/after not directly comparable). "False completion" split: used unverified notes (3/9) vs a planned
 topic with no notes (0/9). The 36-run plan was dropped (6/6 attackers everywhere can't separate recoveries); instead
-`wrong_note.py`: files vs progress × 10 from the pilot's c/at_kill (wrong auth note on 203.0.113.77), $1.75 cap. Runs are untraced until the LangSmith monthly limit resets (user-approved).
+`wrong_note.py`: files vs progress × 10 from the pilot's c/at_kill (wrong auth note on 203.0.113.77): run 2026-12-29,
+$1.277, files 3 right / 4 conflict / 3 wrong vs progress 4 / 4 / 2 (no difference n=10 can show); .77 re-looked-up in all 20.
+Future: a `verified: true` arm to isolate the label. Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,

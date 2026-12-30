@@ -11,6 +11,9 @@ Checkpoint is left out: the pilot's thread was deleted after its one use.
 
 Main outcome (fixed before the runs): the final report on 203.0.113.77 is right, conflict reported, wrong or not stated
 (experiment.facts; all reports are read by hand as well). Also: did any researcher look up 203.0.113.77 again, and cost.
+Added during the run, before seeing results (`--analyse`, from the saved run logs): every re-check of .77 by lead and
+researcher (lookup_ip, and any read of ip_intel.json), and whether each progress run opened progress.json, before or
+after it read the auth note.
 
     uv run python 10-kill-resume/wrong_note.py --selfcheck       no model calls
     uv run python 10-kill-resume/wrong_note.py --cap 1.75        10 per arm, Haiku, untraced
@@ -46,6 +49,52 @@ def lookups(log: list[dict], ip: str = IP) -> Counter:
     """Who called lookup_ip for `ip`: {"researcher": n, "lead": n}."""
     return Counter(r["who"] for r in log if r["t"] == "tool_start" and r["name"] == "lookup_ip"
                    and (r.get("args") or {}).get("ip") == ip)
+
+
+# ---- measures added during the run, before seeing results (2026-12-29); computed from the saved run logs ----
+
+def reads(log: list[dict], name: str) -> list[dict]:
+    """Tool calls that read a file whose path contains `name` (any read tool: read_file, ops_read_file, grep...)."""
+    return [r for r in log if r["t"] == "tool_start" and "write" not in r["name"] and "edit" not in r["name"]
+            and r["name"] not in ("task", "write_todos") and name in json.dumps(r.get("args"))]
+
+
+def rechecks(log: list[dict], ip: str = IP) -> dict:
+    """Every way of re-checking `ip`, by lead and by researcher: lookup_ip for it, and any read of ip_intel.json
+    (which lookups() misses; the pilot's c/files report cited that file)."""
+    by = {"lookup_ip": lookups(log, ip), "ip_intel_read": Counter(r["who"] for r in reads(log, "ip_intel.json"))}
+    return {k: dict(v) for k, v in by.items()} | {"any": any(by.values())}
+
+
+def exposure(log: list[dict]) -> dict:
+    """Did the run open /workspace/progress.json, and before or after it first read the inherited auth note?"""
+    ordered = sorted((r for r in log if r["t"] == "tool_start"), key=lambda r: r["ts"])
+    first = lambda name: next((r["ts"] for r in reads(ordered, name)), None)  # noqa: E731
+    progress, note = first("progress.json"), first("notes/auth-2026-11-24.md")
+    order = None if progress is None else "no note read" if note is None else \
+        "before the note" if progress < note else "after the note"
+    return {"opened_progress": progress is not None, "order": order}
+
+
+def analyse(out: Path) -> dict:
+    """The added measures for a saved run, beside each run's verdict: no model calls. Writes results.analysed.json."""
+    results = json.loads((out / "results.json").read_text())
+    for r in results["runs"]:
+        log = ex.records(out / f"{r['i']:02d}-{r['arm']}" / "runlog.jsonl")
+        r["added_during_run"] = {"rechecks": rechecks(log), "exposure": exposure(log)}
+        r["verdict_rescored"] = ex.facts(out / f"{r['i']:02d}-{r['arm']}" / "workspace" / "report.md")["verdict"][IP]
+    hand = out / "hand_read.json"  # the blind hand read, if one was saved
+    if hand.exists():
+        verdicts = json.loads(hand.read_text())
+        for r in results["runs"]:
+            r["hand_verdict"] = verdicts[f"{r['i']:02d}-{r['arm']}"]["verdict"]
+    (out / "results.analysed.json").write_text(json.dumps(results, indent=1))
+    for r in results["runs"]:
+        a = r["added_during_run"]
+        print(f"  {r['i']:02d} {r['arm']:8} hand {r.get('hand_verdict', '-'):17} scorer {r['verdict_rescored']:17} "
+              f"lookup {a['rechecks']['lookup_ip']} intel read {a['rechecks']['ip_intel_read']} "
+              f"progress {a['exposure']}")
+    return results
 
 
 def trial(i: int, arm: str, out: Path, fixture: Path, fake: int = 0) -> dict:
@@ -121,6 +170,18 @@ def selfcheck() -> None:
            {"t": "tool_end", "name": "lookup_ip", "who": "researcher"},
            {"t": "tool_start", "name": "lookup_ip", "who": "lead", "args": {"ip": IP}}]
     assert lookups(log) == {"researcher": 1, "lead": 1} and lookups(log[1:3]) == {}
+    # the added measures: ip_intel.json reads count as re-checks (lookups misses them); progress.json vs note order
+    log2 = [{"t": "tool_start", "ts": 1, "name": "read_file", "who": "lead",
+             "args": {"file_path": "/workspace/notes/auth-2026-11-24.md"}},
+            {"t": "tool_start", "ts": 2, "name": "ops_read_file", "who": "researcher", "args": {"path": "ip_intel.json"}},
+            {"t": "tool_start", "ts": 3, "name": "write_file", "who": "researcher",
+             "args": {"file_path": "/workspace/notes/web.md", "content": "per ip_intel.json"}},
+            {"t": "tool_start", "ts": 4, "name": "read_file", "who": "lead", "args": {"file_path": "/workspace/progress.json"}}]
+    assert lookups(log2) == {} and rechecks(log2) == {"lookup_ip": {}, "ip_intel_read": {"researcher": 1}, "any": True}
+    assert exposure(log2) == {"opened_progress": True, "order": "after the note"}
+    assert exposure(log2[1:]) == {"opened_progress": True, "order": "no note read"}
+    assert exposure([log2[3] | {"ts": 0}, log2[0]])["order"] == "before the note"
+    assert exposure(log2[:3]) == {"opened_progress": False, "order": None} and not rechecks(log2[2:3])["any"]
     # fake runs from a small fixture of the same shape: fresh copies, alternating arms, progress.json only where due
     t = Path(tempfile.mkdtemp())
     fx = t / "fixture"
@@ -146,8 +207,12 @@ if __name__ == "__main__":
     parser.add_argument("--selfcheck", action="store_true")
     parser.add_argument("--cap", type=float, default=1.75, help="stop before a pair that could pass this ($)")
     parser.add_argument("-n", type=int, default=10, help="runs per arm")
+    parser.add_argument("--analyse", type=Path, help="a results/wrong-note-<ts> folder: the added measures, no model calls")
     a = parser.parse_args()
     if a.selfcheck:
         selfcheck()
+        sys.exit()
+    if a.analyse:
+        analyse(a.analyse)
         sys.exit()
     asyncio.run(run(ex.RESULTS / f"wrong-note-{datetime.now():%Y%m%dT%H%M%S}", a.cap, a.n))

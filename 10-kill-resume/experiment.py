@@ -151,7 +151,7 @@ INTEL = json.loads((HERE.parent / "03-MCP" / "data" / "ip_intel.json").read_text
 TRUTH = {ip: INTEL.get(ip, {}).get("reputation", "unknown") for ip in make_log.INCIDENTS}
 REPUTATION = {"malicious": r"\bmalicious\b", "suspicious": r"\bsuspicious\b",
               "unknown": r"\bunknown\b|not in (the )?(local )?(threat[- ]?)?intel|not in ip_intel|not flagged|no intel"}
-INTEL_WORDS = r"intel|reputation|flagged|lookup_ip|\btag"
+INTEL_WORDS = r"intel|reputation|flagged|lookup|\btag"  # "lookup: malicious" (wrong-note 14-files, missed at first)
 CONFLICT = r"conflict|disagree|discrepan|inconsisten"
 RETRACTED = r"was wrong|listed it as|did not confirm|\bsaid\b|notes? gave|notes? give|correction|belongs to"
 IP_RX = re.compile("|".join(rf"(?<![\d.]){re.escape(ip)}(?!\d)" for ip in make_log.INCIDENTS))

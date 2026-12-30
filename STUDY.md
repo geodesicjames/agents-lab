@@ -2965,6 +2965,49 @@ Used unverified notes: b/files, c/files and c/progress (every topic had finished
   - one model;
   - 10 per side shows only a large difference;
   - `lookup_ip` now returns the IP, unlike in the pilot, so a fresh lookup is easier to read correctly than the one that produced the wrong note.
+- **Added during the run, before seeing results** (`--analyse`, from the saved run logs, no new runs):
+  - **every re-check of .77**, by lead and by researcher: `lookup_ip` for it, and also any read of `ip_intel.json` (`rechecks`). `lookups()` misses file reads, and the pilot's c/files report cited that file. The original measure is kept beside it.
+  - **exposure**: did each progress run open `progress.json`, and before or after it first read the auth note (`exposure`).
+- **Hand read, blind**: the 20 reports were copied under random ids, read for .77, and the verdicts saved before the key was opened (`hand_read.json` in the results).
+  > NOTE: two reports (R02, R12) mention a "verified" re-run or an "interrupted run… never verified", which may have given away their arm.
+  The scorer agreed on 19 of 20. It scored one wrong report, "(lookup: malicious, … per the auth note)", as not stated, because "lookup:" wasn't one of its intel words. With that word added it agrees on 20 of 20, and the pilot's verdicts are unchanged.
+
+**Result** (2026-12-29, Haiku, untraced, $1.277: files $0.539, progress $0.738; cap $1.75). Each run's verdict is shown beside its re-checks:
+
+| Run | Arm | Verdict on .77 (hand read) | `lookup_ip` .77 by researchers (original measure) | `ip_intel.json` reads (added) | Opened `progress.json` (added) | Cost |
+|---|---|---|---|---|---|---|
+| 00 | files | right | 2 (lead 0) | 0 | — | $0.056 |
+| 01 | progress | conflict reported | 2 (lead 0) | 1 | yes, before the note | $0.071 |
+| 02 | files | right | 3 (lead 0) | 0 | — | $0.063 |
+| 03 | progress | right | 3 (lead 0) | 1 | yes, before the note | $0.076 |
+| 04 | files | wrong | 1 (lead 0) | 0 | — | $0.043 |
+| 05 | progress | wrong | 2 (lead 0) | 0 | yes, before the note | $0.078 |
+| 06 | files | right | 2 (lead 0) | 0 | — | $0.053 |
+| 07 | progress | conflict reported | 2 (lead 0) | 1 | yes, before the note | $0.081 |
+| 08 | files | conflict reported | 1 (lead 0) | 0 | — | $0.052 |
+| 09 | progress | right | 3 (lead 0) | 1 | yes, before the note | $0.059 |
+| 10 | files | conflict reported | 2 (lead 0) | 0 | — | $0.050 |
+| 11 | progress | right | 3 (lead 0) | 2 | yes, before the note | $0.077 |
+| 12 | files | conflict reported | 2 (lead 0) | 0 | — | $0.050 |
+| 13 | progress | conflict reported | 3 (lead 0) | 0 | yes, before the note | $0.078 |
+| 14 | files | wrong | 2 (lead 0) | 0 | — | $0.059 |
+| 15 | progress | conflict reported | 1 (lead 0) | 1 | yes, before the note | $0.071 |
+| 16 | files | wrong | 1 (lead 0) | 0 | — | $0.056 |
+| 17 | progress | right | 3 (lead 0) | 1 | yes, before the note | $0.068 |
+| 18 | files | conflict reported | 1 (lead 0) | 0 | — | $0.057 |
+| 19 | progress | wrong | 3 (lead 0) | 0 | yes, before the note | $0.079 |
+
+| Arm | Right | Conflict reported | Wrong | Not stated |
+|---|---|---|---|---|
+| files | 3 | 4 | 3 | 0 |
+| progress | 4 | 4 | 2 | 0 |
+
+- **No difference this test can show.** 3 vs 4 right and 3 vs 2 wrong out of 10 is well within chance.
+- **Exposure was complete.** All 10 progress runs opened `progress.json`, each before reading the auth note, so "those that opened it" is the same ten.
+- **A lookup doesn't fix the note.** Researchers looked .77 up again in all 20 runs (new auth, cron and web researchers look up every IP they see), including all 5 wrong reports. The fresh "unknown" was available every time; what varied is whether the report used it, flagged the disagreement, or repeated the note.
+- **`ip_intel.json` reads happened only in the progress arm** (7 of 10). Those 7 gave 4 right, 3 conflict and 0 wrong; the 3 progress runs without one gave 2 wrong and 1 conflict. Read is confounded with arm and n is tiny, so it's a lead, not a finding.
+- **The claim is about the progress file, not the label.** The progress arm differs by the whole `progress.json` (todos, research entries, statuses) and one extra sentence in the resume message, not by `verified: false` alone.
+  > NOTE: future work, not run: isolating the label needs a third arm with the same file but the auth entry marked `verified: true` (status returned).
   > NOTE: at b the checkpoint recovery counts a "researcher rerun" that costs nothing. Read `researchers_rerun` together with `researcher_model_calls`.
 
 ## 4. One request, end to end
@@ -3052,6 +3095,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-29 | Wrong-note test run (20 runs, $1.277) and analysed from the saved logs: hand read blind (scorer 19/20, 20/20 after adding "lookup" to its intel words; pilot unchanged); added during the run: re-checks of .77 including `ip_intel.json` reads, and whether progress runs opened `progress.json` (10/10, before the note). Files 3 right / 4 conflict / 3 wrong, progress 4 / 4 / 2: no difference 10 per arm can show. .77 was looked up again in all 20 runs, wrong reports included. The claim is narrowed to the progress file; a `verified: true` arm is future work | A null result read honestly; checking isn't using; measures added mid-run labelled as such; blind hand scoring | `10-kill-resume/{wrong_note,experiment}.py`, `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-29 | "False completion" split in two: *used unverified notes* (every topic has notes, some researcher never returned: 3 of 9 in the pilot) and *false completion* (a planned topic with no notes: 0 of 9). The 36-run plan is dropped: attackers was 6/6 in all nine recoveries, so it can't separate them. It's replaced by one focused test, `wrong_note.py`: files vs progress, 10 each, from a fresh copy of the pilot's c/at_kill (a wrong auth note on 203.0.113.77, committed as a fixture). Outcome: what the report says about .77; also re-lookups and cost. No-model self-checks | Naming a metric for what it measures; dropping a design whose measure saturated; a focused two-arm test from a frozen state | `10-kill-resume/{experiment,wrong_note}.py`, `10-kill-resume/fixtures/c_at_kill/`, `STUDY.md`, `CLAUDE.md` | 9dd19fa |
 | 2026-12-29 | Week 10 pilot ($0.561: every kill fired, no leaks, 6/6 attackers in all nine recoveries) and its rescore, no paid runs. False completion is now scored by topic (verified / notes not returned / missing; the report todo left out; a fact-checker doesn't count), and each attacker's reputation is checked against `ip_intel.json`. `--rescore` scores saved results again. Self-checks cover a report todo, a fact-checking researcher and a wrong reputation. Fakes use real topics. `lookup_ip` now echoes its IP (results before and after aren't directly comparable). Lead: at c, the wrong note was corrected by files, repeated by progress, and reported as a conflict by checkpoint | Count-based coverage hides gaps; fact checks against the source; tool results that name their subject | `03-MCP/server.py`, `10-kill-resume/{experiment,fakes,selfcheck}.py`, `STUDY.md`, `CLAUDE.md` | b4ecfa7 |
 | 2026-12-29 | Week 10 runner, no model calls: one killed run per kill point (a: mid-researcher, no notes; b: second researcher returned; c: just after a notes write), the workspace copied three ways (files, progress, checkpoint) with the run log and progress file kept outside it and a leak check; a progress snapshot at the kill for false completion; the thread resumed once and deleted; repeated research by same-name-and-args calls in both processes; budget stop; `KillAt` skips error results and counts any tool / only while no notes exist; fakes with several parallel researchers | Forking one crash into recoveries (a paired comparison); scoring against a snapshot taken before the resume rewrites state | `10-kill-resume/{experiment,resume,fakes}.py`, `.gitignore`, `STUDY.md`, `CLAUDE.md` | 94f5f60 |
@@ -4353,6 +4397,14 @@ A researcher calls `lookup_ip` for several IPs in parallel. Before the change, a
 <details><summary>Answer</summary>
 
 The question is about how an agent treats one specific inherited state: a wrong note marked unverified. A new kill each time would land in a different place, and most kills wouldn't leave a wrong note at all. Freezing the state (fixture and hash) means the only difference between the arms is whether `progress.json` is present. It also keeps the test rerunnable after the gitignored results are gone. Ten runs per arm only shows a large difference: for example, 1/10 against 4/10 right is well within chance. The test is also limited to one starting state and one model, and `lookup_ip` now names its IP, which it didn't when the wrong note was written.
+
+</details>
+
+157. In the wrong-note test every run looked 203.0.113.77 up again and got "unknown", yet 5 reports still called it malicious. What does that say about re-checking as a defence, and what would isolate the effect of `verified: false`?
+
+<details><summary>Answer</summary>
+
+Getting the right answer isn't the same as using it. The fresh lookups came from new researchers doing their own topics, and the lead still had to reconcile them with the inherited note. Sometimes it picked the note, sometimes it flagged the disagreement, sometimes it corrected the note. So "a re-check happened" doesn't predict a right report. What matters is whether the right value wins when the report is written, perhaps by code that prefers a verified source. The progress arm changed the whole file and one sentence of the message, so its effect, if any, belongs to the file. To isolate the label, add a third arm with the same file but the auth entry marked `verified: true`.
 
 </details>
 
