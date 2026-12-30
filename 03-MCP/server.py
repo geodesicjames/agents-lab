@@ -48,7 +48,8 @@ def read_file(path: str) -> str:
 def lookup_ip(ip: str) -> str:
     """Look up threat-intel reputation for an IPv4 address."""
     intel = json.loads((DATA / "ip_intel.json").read_text())
-    return json.dumps(intel.get(ip, {"reputation": "unknown"}))
+    # the ip is echoed so parallel answers can't be mixed up (2026-12-29, after the Week 10 pilot)
+    return json.dumps({"ip": ip, **intel.get(ip, {"reputation": "unknown"})})
 
 @mcp.tool
 def lookup_failed_attempts_by_ip(file: str = "sample.log") -> str:
