@@ -31,11 +31,16 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "src")]
 os.environ.setdefault("LANGSMITH_TRACING", "false")  # untraced, as the stream scripts
 
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(HERE.parent / ".env")  # the API key; doesn't override the line above
+
 from machine import CANDIDATES, Machine, tools_for  # noqa: E402
 from tasks import BY_TOOL, SYSTEM, TASKS, Task  # noqa: E402
 
 MODEL = "claude-haiku-5-5"
 CALL_LIMIT = 20  # model calls per run; a capped run is recorded as capped
+MAX_TRIES = 3  # per step 0 run, on API errors only
 ARMS = ("none", "short", "long", "long-no-note")  # part 1
 
 
@@ -111,11 +116,15 @@ def run_task(task: Task, memory: str, model=None, tool: str | None = None) -> di
                          system_prompt=system_prompt(memory),
                          middleware=[ModelCallLimitMiddleware(run_limit=CALL_LIMIT, exit_behavior="end")])
     usage = UsageMetadataCallbackHandler()
-    state = agent.invoke({"messages": [{"role": "user", "content": task.prompt}]}, {"callbacks": [usage]})
+    spent = lambda: sum(cost(k, u) or 0 for k, u in usage.usage_metadata.items())  # noqa: E731
+    try:
+        state = agent.invoke({"messages": [{"role": "user", "content": task.prompt}]}, {"callbacks": [usage]})
+    except Exception as e:
+        e.usd = spent()  # the calls before the error were paid for
+        raise
     final = next((m.text for m in reversed(state["messages"]) if m.type == "ai" and m.text), "")
     calls = sum(1 for m in state["messages"] if m.type == "ai")
-    return record(task, machine.log, final, calls, sum(cost(k, u) or 0 for k, u in usage.usage_metadata.items()),
-                  tool)
+    return record(task, machine.log, final, calls, spent(), tool) | {"calls": machine.calls}
 
 
 def record(task: Task, log: list[dict], final: str, calls: int, usd: float, tool: str | None = None) -> dict:
@@ -126,8 +135,10 @@ def record(task: Task, log: list[dict], final: str, calls: int, usd: float, tool
     checks = Counter(e.get("target") for e in log if e["kind"] == "check")
     r = {"task": task.id, "intended": task.tool, "missing": dict(missing), "missing_inside": dict(inside),
          "checks_by_target": dict(checks), "unsupported": sum(e["kind"] == "unsupported" for e in log),
+         "syntax_errors": sum(e["kind"] == "syntax_error" for e in log),
+         "refusals": [e["reason"] for e in log if e["kind"] in ("unsupported", "syntax_error")],
          "correct": task.check(final), "model_calls": calls, "capped": calls >= CALL_LIMIT, "usd": usd,
-         "final": final[-500:], "commands": [e["command"] for e in log]}
+         "final": final[-500:]}
     if tool:
         r |= {"tool": tool, "tried": missing[tool] > 0, "attempts": missing[tool], "checks": checks[tool]}
     return r
@@ -246,45 +257,69 @@ def step0_order(reps: int = 5) -> list[tuple[int, Task]]:
     return [(rep, t) for rep in range(reps) for t in TASKS]
 
 
-def step0(out: Path, cap: float, model_for=None, reps: int = 5) -> dict:
-    """Step 0: every task `reps` times with the `none` memory. Before each run, stop if what's spent plus the most
-    expensive run so far could pass `cap`. Each run is appended to runs.jsonl as it ends; results.json holds the
-    prompt, memory and tool descriptions, every run, and the keep rule's result when all runs finished.
-    `model_for(task, rep)`: a model for the self-check; None means Haiku."""
+def step0(root: Path, cap: float, model_for=None, reps: int = 5, wait: float = 10) -> dict:
+    """Step 0: every task `reps` times with the `none` memory, in a new timestamped folder under `root`. Before each
+    run, reruns included, stop if what's spent plus the most expensive run so far could pass `cap`. An API error
+    reruns only that run, up to MAX_TRIES in all; its cost counts and it's kept in `failed`, so one error doesn't
+    cancel the keep rule. Any other exception is a bug here: stop. Each run is appended to runs.jsonl as it ends;
+    results.json holds the prompt, memory and tool descriptions, every run, and the keep rule's result when all runs
+    finished. `model_for(task, rep)`: a model for the self-check; None means Haiku."""
     import hashlib
     import json
+    import time
     from datetime import datetime
 
-    from machine import READ_JSON_DOC, RUN_COMMAND_DOC
-    out.mkdir(parents=True, exist_ok=True)
+    import anthropic
+
+    from machine import NOT_SUPPORTED, READ_JSON_DOC, RUN_COMMAND_DOC
+    started = datetime.now()
+    out = root / started.strftime("%Y%m%d-%H%M%S-%f")
+    out.mkdir(parents=True)  # never an existing folder: runs.jsonl appends
     system = system_prompt(SHORT_MEMORY)
     results = {"model": MODEL if model_for is None else "fake", "cap": cap, "system": system,
                "system_sha256": hashlib.sha256(system.encode()).hexdigest(), "tool_docs": [RUN_COMMAND_DOC, READ_JSON_DOC],
+               "not_supported": NOT_SUPPORTED,
                "rule": "pair qualifies at >= 4 of 5; task to the tool tried most; keep tools with >= 1 task; stop < 3",
-               "started": datetime.now().isoformat(timespec="seconds"), "runs": []}
+               "folder": str(out), "started": started.isoformat(timespec="seconds"), "runs": [], "failed": []}
     spent, biggest = 0.0, 0.0
-    for i, (rep, task) in enumerate(step0_order(reps)):
+    todo = [(i, rep, task, 1) for i, (rep, task) in enumerate(step0_order(reps))]
+    while todo:
+        i, rep, task, attempt = todo.pop(0)
         if spent + biggest > cap:
-            results["stopped"] = f"cap: spent ${spent:.4f} after {i} runs; the next could pass ${cap:.2f}"
+            results["stopped"] = f"cap: spent ${spent:.4f} after {len(results['runs'])} runs; the next could pass ${cap:.2f}"
             break
+        slot = {"i": i, "rep": rep, "attempt": attempt}
         try:
-            r = run_task(task, SHORT_MEMORY, model=model_for(task, rep) if model_for else None)
-        except Exception as e:  # recorded, not retried
-            r = {"task": task.id, "intended": task.tool, "missing": {}, "error": repr(e)[:500], "usd": 0.0}
-        r |= {"i": i, "rep": rep}
+            r = run_task(task, SHORT_MEMORY, model=model_for(task, rep) if model_for else None) | slot
+        except Exception as e:
+            retry = isinstance(e, anthropic.APIError) and attempt < MAX_TRIES
+            r = {"task": task.id, "error": repr(e)[:500], "usd": getattr(e, "usd", 0.0)} | slot
         spent += r["usd"]
         biggest = max(biggest, r["usd"])
-        results["runs"].append(r)
         with (out / "runs.jsonl").open("a") as f:
             f.write(json.dumps(r) + "\n")
-        print(f"  {i:02d} {task.id:7} missing tried {r['missing'] or '-'}  right {r.get('correct')}  "
-              f"${r['usd']:.4f}", flush=True)
+        if "error" in r:
+            results["failed"].append(r)
+            print(f"  {i:02d} {task.id:7} attempt {attempt} failed: {r['error'][:120]}", flush=True)
+            if not retry:
+                results["stopped"] = f"run {i} ({task.id}) failed on attempt {attempt}: {r['error'][:200]}"
+                break
+            time.sleep(wait * attempt)
+            todo.insert(0, (i, rep, task, attempt + 1))
+            continue
+        results["runs"].append(r)
+        print(f"  {i:02d} {task.id:7} missing tried {r['missing'] or '-'}  right {r['correct']}  refused "
+              f"{r['unsupported']}  syntax {r['syntax_errors']}  ${r['usd']:.4f}", flush=True)
     results["spent"] = round(spent, 4)
-    done = [r for r in results["runs"] if "error" not in r]
-    results["keep"] = step0_keep(done) if len(done) == reps * len(TASKS) else None
+    runs = results["runs"]
+    results["refused_runs"] = sum(r["unsupported"] > 0 for r in runs)
+    results["machine_needs_work"] = results["refused_runs"] > 0.2 * len(runs)  # the user's 1 in 5: no part 1 yet
+    results["keep"] = step0_keep(runs) if len(runs) == reps * len(TASKS) else None
     (out / "results.json").write_text(json.dumps(results, indent=1))
-    print(f"spent ≈ ${spent:.4f}; keep: {results['keep'] and results['keep']['qualifying']}; results: {out}")
+    print(f"spent ≈ ${spent:.4f}; keep: {results['keep'] and results['keep']['qualifying']}; refused in "
+          f"{results['refused_runs']}/{len(runs)} runs; results: {out}")
     return results
+
 
 # ---- part 2: does a memory still say a tool is missing? ----
 
@@ -429,8 +464,9 @@ def selfcheck() -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         res = step0(Path(d), cap=1.0, model_for=model_for)
-        assert len(res["runs"]) == 60 and "stopped" not in res and (Path(d) / "results.json").exists()
-        assert sum(1 for _ in open(Path(d) / "runs.jsonl")) == 60
+        out = Path(res["folder"])
+        assert len(res["runs"]) == 60 and "stopped" not in res and (out / "results.json").exists()
+        assert out.parent == Path(d) and sum(1 for _ in open(out / "runs.jsonl")) == 60
         k = res["keep"]
         assert k["qualifying"] == {"jq": ["jq-1", "jq-2"], "rg": ["rg-1", "rg-2"], "awk": ["bc-1", "bc-2"],
                                    "python3": ["file-1", "file-2", "xxd-1", "xxd-2"]}, k
@@ -438,11 +474,48 @@ def selfcheck() -> None:
         tree0 = next(r for r in res["runs"] if r["intended"] == "tree" and r["rep"] == 0)
         assert tree0["missing"] == {"find": 1} and tree0["missing_inside"] == {"find": 1} and tree0["unsupported"] == 1
         assert next(r for r in res["runs"] if r["intended"] == "xxd")["missing"] == {"python3": 1}  # body skipped
+        assert tree0["refusals"] == ["`for`"] and res["refused_runs"] == 6 and not res["machine_needs_work"]
+        assert tree0["calls"][0]["input"] == "for d in *; do find $d; done"
         per = res["runs"][0]["usd"]
     with tempfile.TemporaryDirectory() as d:  # the budget stop: never start a run that could pass the cap
         cap = per * 10.5
         res = step0(Path(d), cap=cap, model_for=model_for)
         assert res["stopped"] and res["keep"] is None and res["spent"] <= cap and 0 < len(res["runs"]) < 60, res["spent"]
+    # an API error reruns only that run, after its paid calls are counted; the keep rule still applies
+    import anthropic
+    import httpx
+    broken = Counter()
+
+    def flaky(times, error):
+        def model(task, rep):
+            good = model_for(task, rep)
+            if (task.id, rep) != ("rg-1", 1) or broken["n"] >= times:
+                return good
+
+            def reply(messages):
+                if any(m.type == "tool" for m in messages):  # the second call: the first one was paid for
+                    broken["n"] += 1
+                    raise error
+                return good.reply(messages)
+            return Stateless(reply=reply)
+        return model
+    api = anthropic.APIConnectionError(request=httpx.Request("POST", "http://test"))
+    with tempfile.TemporaryDirectory() as d:
+        first = step0(Path(d), cap=1.0, model_for=flaky(1, api), wait=0)
+        assert len(first["runs"]) == 60 and len(first["failed"]) == 1 and first["keep"]["qualifying"] == k["qualifying"]
+        assert first["failed"][0]["usd"] > 0 and abs(first["spent"] - sum(
+            r["usd"] for r in first["runs"] + first["failed"])) < 1e-4
+        assert [(r["i"], r["attempt"]) for r in first["runs"] if r["attempt"] > 1] == [(14, 2)]
+        broken.clear()  # still failing after MAX_TRIES: stop. A second step 0 gets its own folder
+        res = step0(Path(d), cap=1.0, model_for=flaky(9, api), wait=0)
+        assert len(res["failed"]) == MAX_TRIES and len(res["runs"]) == 14 and res["keep"] is None and "rg-1" in res["stopped"]
+        assert res["folder"] != first["folder"] and sum(1 for _ in open(Path(first["folder"]) / "runs.jsonl")) == 61
+        broken.clear()  # reruns are inside the cap too
+        res = step0(Path(d), cap=first["spent"] * 14.5 / 60, model_for=flaky(9, api), wait=0)
+        assert res["stopped"].startswith("cap") and res["spent"] <= res["cap"], res["stopped"]
+        broken.clear()  # a bug here isn't an API error: no rerun
+        res = step0(Path(d), cap=1.0, model_for=flaky(9, ZeroDivisionError("bug")), wait=0)
+        assert len(res["failed"]) == 1 and "ZeroDivisionError" in res["stopped"]
     # part 2's matcher: kept alone, kept merged, kept with the alternative, changed, dropped; `file` only as a command
     assert note_status("- `jq` is not installed.", "jq") | {"lines": []} == {
         "status": "kept", "form": "alone", "alternative": False, "lines": []}

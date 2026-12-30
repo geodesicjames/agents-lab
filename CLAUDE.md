@@ -78,8 +78,8 @@ $1.277, files 3 right / 4 conflict / 3 wrong vs progress 4 / 4 / 2 (no differenc
 10/10 progress vs 0/10 files runs (+37% cost); the error is in merging disagreeing notes. Future: a `verified: true` arm;
 a lead-only test (new note states "unknown" vs also retracts the old claim).
 Note-presence study (2026-12-29, `note-presence/`, unnumbered; question from AI Village, AI Digest): steps 1–2 built;
-2026-12-30 machine fixed (builtins, newlines, heredocs, honest "not supported"), keep rule by tool–task pair (≥ 4/5, from
-behaviour), within-task permutation totals, step 0 runner with budget stop (plan in STUDY §3.20); step 0 (≤ $0.50) needs a yes. Runs are untraced until the LangSmith monthly limit resets (user-approved).
+2026-12-30 machine fixed (one quote-aware lexer, builtins, per-stage pipe errors, honest "not supported"), keep rule by tool–task pair (≥ 4/5, from
+behaviour), within-task permutation totals, step 0 runner with budget stop (plan in STUDY §3.20); step 0 approved 2026-12-30 (≤ $0.50). Runs are untraced until the LangSmith monthly limit resets (user-approved).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,

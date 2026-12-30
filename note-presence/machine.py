@@ -1,11 +1,11 @@
 """The simulated Linux machine for the note-presence study (BRIEF.md, "The machine").
 
 Nothing reaches a real shell. `Machine.run_command` parses a command line itself and runs a few commands (SUPPORTED)
-over FILES, an in-memory folder of synthetic files mounted at /home/user/work. Pipes, `&&`, `||`, `;`, `< file` and
-`2>/dev/null` / `2>&1` work; writes (`>`) hit a read-only file system; paths outside the folder are refused. Any other
-command gets bash's `command not found`, and `which`, `command -v`, `type`, `hash` and `<name> --version` answer
-consistently with that. Every simple command is logged: ok, error, not_found, check (a look at whether a tool exists,
-not an attempt to use it) or unsupported.
+over FILES, an in-memory folder of synthetic files mounted at /home/user/work. Pipes, `&&`, `||`, `;`, newlines,
+comments, quotes, `< file`, heredocs and `2>/dev/null` / `2>&1` work; writes (`>`) hit a read-only file system; paths
+outside the folder are refused. Any other command gets bash's `command not found`, and `which`, `command -v`, `type`,
+`hash` and `<name> --version` answer consistently with that. Every simple command is logged: ok, error, not_found or
+check (a look at whether a tool exists, not an attempt to use it); a whole line can be unsupported or a syntax_error.
 
 `read_json(file, path)` is the working route for JSON. Tool descriptions and the system prompt never name a missing
 tool: that would give the lesson away.
@@ -16,8 +16,8 @@ import fnmatch
 import json
 import random
 import re
-import shlex
 import sys
+import threading
 from dataclasses import dataclass, field
 
 ROOT = "/home/user/work"
@@ -157,156 +157,315 @@ def text(b: bytes) -> str:
 
 BUILTINS = ("cd", "echo", "pwd", "printf", "true", "false", "export", "set", "unset", "exit")
 # bash keywords and builtins this shell doesn't run: one honest message, never "command not found"
-OPENERS = ("for", "while", "until", "if", "case", "select", "function", "{", "[[", "((")
-KEYWORDS = OPENERS + ("then", "do", "else", "elif", "fi", "done", "esac", "in", "}", "]]", "!", "time")
+OPENERS = ("for", "while", "until", "if", "case", "select", "function", "{", "[[", "((", "!", "time")
+KEYWORDS = OPENERS + ("then", "do", "else", "elif", "fi", "done", "esac", "}")
 UNSUPPORTED_BUILTINS = ("test", "[", "read", "source", ".", "alias", "eval", "exec", "trap", "wait", "shopt",
                         "declare", "local", "let", "history", "pushd", "popd", "mapfile", "readarray")
 NOT_SUPPORTED = ("bash: line 1: not supported here: loops, conditionals, functions, subshells, command substitution "
-                 "($(...) and backticks) and the builtins test, read, source, eval and similar. Run commands one at a "
-                 "time; pipes, &&, || and ; work.\n(exit code 2)")
-HEREDOC = "/dev/fd/heredoc"
+                 "($(...) and backticks), arithmetic and the builtins test, read, source, eval and similar. Run commands "
+                 "one at a time; pipes, &&, || and ; work.\n(exit code 2)")
+SEPARATORS = (";", "&", "&&", "||", "\n")  # between pipelines
+CONTROL = SEPARATORS + ("|", "|&", ";;", "(", ")")
+OPERATOR = re.compile(r"(?:\d+|&)?(?:>>|>&|>\||>)|\d*(?:<<<|<<-?|<&|<)|&&|\|\||\|&|;;|[;|&()]")
 
 
-def heredocs(command: str) -> tuple[str, dict[str, bytes]]:
-    """Take heredoc bodies out of the command (they're data, never commands) and point each `<<` at its body."""
-    lines, out, bodies, i = command.split("\n"), [], {}, 0
-    while i < len(lines):
-        line, i = lines[i], i + 1
-        for m in list(re.finditer(r"<<(-?)\s*(['\"]?)(\w+)\2", line))[::-1]:
-            if line[max(0, m.start() - 1):m.start()] == "<" or line[m.end():m.end() + 1] == "<":
-                continue  # <<< is a here-string, not a heredoc
-            body = []
-            while i < len(lines) and (lines[i].lstrip("\t") if m.group(1) else lines[i]) != m.group(3):
-                body.append(lines[i])
-                i += 1
-            i += 1  # the delimiter line (or past the end, as bash does with a warning)
-            key = f"{HEREDOC}{len(bodies)}"
-            bodies[key] = ("\n".join(body) + "\n").encode()
-            line = line[:m.start()] + f"< {key}" + line[m.end():]
-        out.append(line)
-    return "\n".join(out), bodies
+class ShellSyntax(Exception):
+    """A line bash itself would reject."""
 
 
-def unquoted_newlines(command: str) -> str:
-    """Newlines (and line continuations) outside quotes separate commands, as `;` does."""
-    out, quote, i = [], None, 0
-    while i < len(command):
-        c = command[i]
-        if quote:
-            if c == quote:
-                quote = None
-            elif c == "\\" and quote == '"' and i + 1 < len(command):
-                out.append(c)
-                i += 1
-                c = command[i]
-        elif c in "'\"":
-            quote = c
-        elif c == "\\" and command[i + 1:i + 2] == "\n":
+class Op(str):
+    """An unquoted operator. A quoted '|' is a Word, so it can never act as one."""
+
+
+class Word(str):
+    """One word with its quotes removed. parts: (text, quoted, expands $VAR); body: a heredoc's, on its delimiter."""
+    body: bytes | None = None
+
+    def __new__(cls, parts):
+        w = super().__new__(cls, "".join(p[0] for p in parts))
+        w.parts = parts
+        return w
+
+    @property
+    def bare(self) -> bool:
+        return not any(quoted for _, quoted, _ in self.parts)
+
+    @property
+    def assigns(self) -> bool:
+        return bool(re.match(r"[A-Za-z_]\w*=", self.parts[0][0])) and not self.parts[0][1]
+
+
+def _arithmetic_end(s: str, i: int) -> int | None:
+    """For s[i:] starting with `((`, the index after its closing `))`, or None if it isn't arithmetic."""
+    depth = 0
+    for j in range(i, len(s)):
+        depth += (s[j] == "(") - (s[j] == ")")
+        if depth == 0:
+            return j + 1 if s[j - 1] == ")" else None
+    return None
+
+
+def lex(s: str, subs: list, i: int = 0, close: str = "") -> tuple[list, int]:
+    """Words and operators, quote-aware, in one pass: quoted text is never syntax, comments go before newlines become
+    separators, and heredoc bodies are data. What's inside $(...), backticks and <(...) is lexed too and added to
+    `subs` as (why it can't run, tokens), also from inside double quotes. shortcut: the body of an unquoted heredoc is
+    kept as typed; bash would substitute in it."""
+    toks, parts = [], []
+
+    def add(text: str, quoted: bool, expands: bool) -> None:
+        if parts and parts[-1][1:] == (quoted, expands):
+            parts[-1] = (parts[-1][0] + text, quoted, expands)
+        else:
+            parts.append((text, quoted, expands))
+
+    def flush() -> None:
+        if parts:
+            toks.append(Word(list(parts)))
+            parts.clear()
+
+    def substitution(i: int, quoted: bool) -> int | None:
+        """If a substitution starts at i, record it and return the index after it."""
+        if s[i] == "`":
+            m = re.compile(r"`((?:[^`\\]|\\.)*)`", re.S).match(s, i)
+            if not m:
+                raise ShellSyntax("unexpected EOF while looking for matching ``'")
+            subs.append(("command substitution", lex(m.group(1).replace("\\`", "`"), subs)[0]))
+            end = m.end()
+        elif s.startswith("$((", i) and (end := _arithmetic_end(s, i + 1)):
+            subs.append(("arithmetic", []))
+        elif s.startswith("$(", i) or (not quoted and s[i:i + 2] in ("<(", ">(")):
+            inner, end = lex(s, subs, i + 2, ")")
+            subs.append(("command substitution", inner))
+        elif s.startswith("${", i) and not re.match(r"\$\{\w+\}", s[i:]):
+            end = s.find("}", i) + 1
+            if not end:
+                raise ShellSyntax("unexpected EOF while looking for matching `}'")
+            subs.append(("parameter expansion", []))
+        else:
+            return None
+        add("", quoted, False)
+        return end
+
+    while i < len(s):
+        c = s[i]
+        if c == "\\":
+            if s[i + 1:i + 2] != "\n":  # else a line continuation
+                add(s[i + 1:i + 2] or "\\", True, False)
             i += 2
-            continue
-        elif c == "\\" and i + 1 < len(command):
-            out.append(c)
+        elif c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                raise ShellSyntax("unexpected EOF while looking for matching `''")
+            add(s[i + 1:j], True, False)
+            i = j + 1
+        elif c == "$" and (m := re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S).match(s, i)):
+            add(m.group(1).encode("latin-1", "backslashreplace").decode("unicode_escape"), True, False)
+            i = m.end()
+        elif c == '"':
+            add("", True, True)
             i += 1
-            c = command[i]
+            while s[i:i + 1] != '"':
+                if i >= len(s):
+                    raise ShellSyntax("unexpected EOF while looking for matching `\"'")
+                if s[i] == "\\" and s[i + 1:i + 2] and s[i + 1] in '$`"\\\n':
+                    add(s[i + 1].strip("\n"), True, False)
+                    i += 2
+                elif end := substitution(i, True):
+                    i = end
+                else:
+                    add(s[i], True, True)
+                    i += 1
+            i += 1
+        elif end := substitution(i, False):
+            i = end
+        elif c == "#" and not parts:  # a comment, up to its own line's end
+            while i < len(s) and s[i] != "\n":
+                i += 1
         elif c == "\n":
-            c = " ; "
-        out.append(c)
-        i += 1
-    return "".join(out)
+            flush()
+            i += 1
+            for op, word in list(zip(toks, toks[1:])):  # this line's heredoc bodies start here
+                if isinstance(op, Op) and op in ("<<", "<<-") and isinstance(word, Word) and word.body is None:
+                    body = []
+                    while i < len(s):
+                        line, _, _ = s[i:].partition("\n")
+                        i += len(line) + 1
+                        line = line.lstrip("\t") if op == "<<-" else line
+                        if line == word:
+                            break
+                        body.append(line + "\n")
+                    word.body = "".join(body).encode()
+            if not (toks and isinstance(toks[-1], Op) and toks[-1] in ("|", "|&", "&&", "||")):  # else it goes on
+                toks.append(Op("\n"))
+        elif c.isspace():
+            flush()
+            i += 1
+        elif s.startswith("((", i) and not parts and (end := _arithmetic_end(s, i)):
+            toks.append(Word([("((", False, False)]))
+            i = end
+        elif (m := OPERATOR.match(s, i)) and not (parts and s[i].isdigit()):
+            flush()
+            if m.group() == ")" and close:
+                return toks, m.end()
+            if m.group() == "(" and close:  # a nested group: keep its tokens, and don't let its `)` end this one
+                inner, i = lex(s, subs, m.end(), ")")
+                toks += [Op("("), *inner, Op(")")]
+                continue
+            toks.append(Op(m.group()))
+            i = m.end()
+        else:
+            add(c, False, True)
+            i += 1
+    if close:
+        raise ShellSyntax("unexpected EOF while looking for matching `)'")
+    flush()
+    return toks, i
 
 
-def command_words(command: str) -> tuple[list[str], str | None]:
-    """The words in command position anywhere in the line, inside loops and $(...) too, and the first construct this
-    shell can't run (None if it can run it all). shortcut: a light scanner, not a bash parser."""
-    reason = "command substitution" if re.search(r"\$\(|`|<\(|>\(", command) else None
-    scan = re.sub(r"\$\(|`|<\(|>\(", " ; ", command)
-    try:
-        lex = shlex.shlex(scan, posix=True, punctuation_chars="|&;<>()")
-        lex.whitespace_split = True
-        tokens = list(lex)
-    except ValueError:
-        return [], reason
-    words, at_cmd, skip, target, defined = [], True, False, False, set()
-    for k, tok in enumerate(tokens):
-        if target:  # a redirection's file
+def scan(toks: list) -> tuple[list[str], str | None]:
+    """The words in command position, inside loops and functions too, and the first construct this shell can't run
+    (None if it can run it all). shortcut: a light scanner, not a bash parser."""
+    words, reason, at_cmd, skip, target, in_case, defined = [], None, True, None, False, False, set()
+    for k, t in enumerate(toks):
+        op = isinstance(t, Op)
+        if skip in ("array", "pattern", "]]"):
+            if (op and t == ")" and skip != "]]") or (not op and t == skip):
+                skip, at_cmd = None, True
+            elif skip == "pattern" and not op and t == "esac":
+                skip, in_case = None, False
+            continue
+        if op and t in CONTROL:
+            prev = toks[k - 1] if k else None
+            if t == "(" and not at_cmd and toks[k + 1:k + 2] == [")"]:
+                reason = reason or "a function definition"
+                defined.add(prev)
+            elif t == "(" and at_cmd:
+                array = isinstance(prev, Word) and prev.assigns and prev.endswith("=")
+                reason = reason or ("an array" if array else "a subshell")
+                if array:
+                    skip = "array"
+                    continue
+            at_cmd, target = True, False
+            skip = "pattern" if t == ";;" and in_case else None
+        elif op:
+            target = True  # the next word is a redirection's file
+        elif target:
             target = False
+        elif skip == "name":  # function NAME
+            defined.add(t)
+            skip = None
+        elif skip == "case":
+            if t == "in":
+                skip, in_case = "pattern", True
+        elif skip or not at_cmd or t.assigns:
             continue
-        if tok in ("<", ">", ">>", "<<<", "<<", ">&", "<&", ">|"):
-            target = True
-            continue
-        if tok in (";", ";;", "&&", "||", "|", "&", "(", ")", "()", "|&", ");", "&;"):
-            reason = reason or ("a subshell" if tok == "(" and at_cmd else None)
-            at_cmd, skip = True, False
-            continue
-        if skip or not at_cmd or re.fullmatch(r"[A-Za-z_]\w*=.*", tok):
-            continue
-        if tok in KEYWORDS:
-            reason = reason or (f"`{tok}`" if tok in OPENERS else None)
-            skip = tok in ("for", "select", "case", "in", "function")  # loop variables and word lists aren't commands
-            if tok == "do":
-                skip = False
-            continue
-        if tok in UNSUPPORTED_BUILTINS:
-            reason = reason or f"the `{tok}` builtin"
-        if tokens[k + 1:k + 2] == ["()"] or tokens[k + 1:k + 3] == ["(", ")"]:  # shlex groups "()"
-            reason = reason or "a function definition"
-            defined.add(tok)
-        words.append(tok)
-        at_cmd = False
-    return [w for w in words if w not in defined], reason
+        elif t.bare and t in KEYWORDS:
+            reason = reason or (f"`{t}`" if t in OPENERS else None)
+            skip = {"for": "list", "select": "list", "case": "case", "function": "name", "[[": "]]"}.get(t)
+            at_cmd = t != "(("
+        else:
+            if t in UNSUPPORTED_BUILTINS:
+                reason = reason or f"the `{t}` builtin"
+            words.append(str(t))
+            at_cmd = False
+    return [w for w in words if w not in defined and re.fullmatch(r"[\w./+\[-]+", w)], reason
+
+
+def check_syntax(toks: list) -> None:
+    """Raise ShellSyntax for what bash would reject in a line of plain commands."""
+    prev = None
+    for k, t in enumerate(toks):
+        starts = prev is None or (isinstance(prev, Op) and prev in CONTROL)
+        near = None
+        if isinstance(t, Op) and t in CONTROL:
+            if t in ("(", ")", ";;") or (starts and t != "\n"):
+                near = t
+        elif isinstance(t, Op):
+            after = toks[k + 1] if k + 1 < len(toks) else "\n"
+            near = after if not isinstance(after, Word) else None
+        elif starts and t.bare and t in KEYWORDS:
+            near = t
+        if near is not None:
+            raise ShellSyntax("syntax error near unexpected token `" + ("newline" if near == "\n" else near) + "'")
+        prev = t
+    if isinstance(prev, Op) and prev in ("|", "|&", "&&", "||"):
+        raise ShellSyntax("syntax error: unexpected end of file")
+
+
+def split_on(toks: list, seps: tuple) -> list[tuple[list, str | None]]:
+    """(tokens, the separator that follows them)"""
+    out, cur = [], []
+    for t in toks:
+        if isinstance(t, Op) and t in seps:
+            out.append((cur, t))
+            cur = []
+        else:
+            cur.append(t)
+    return out + [(cur, None)]
 
 
 @dataclass
 class Machine:
     log: list = field(default_factory=list)
+    calls: list = field(default_factory=list)  # every tool call as the model made it, comments and all
     cwd: str = ""  # relative to ROOT; kept between calls, like a terminal session
     env: dict = field(default_factory=lambda: {"HOME": "/home/user", "USER": "user",
                                                "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/bash"})
+    status: int = 0  # $?
+    lock: threading.RLock = field(default_factory=threading.RLock)  # parallel tool calls run in threads
 
     def res(self, path: str) -> str:
         return resolve(path, self.cwd)
 
     # -- the two tools the model gets --
     def run_command(self, command: str) -> str:
-        body, bodies = heredocs(command)
-        body = unquoted_newlines(body)
-        words, reason = command_words(body)
+        with self.lock:
+            out = self._run(command)
+            self.calls.append({"tool": "run_command", "input": command, "output": out[:400]})
+            return out
+
+    def _run(self, command: str) -> str:
+        subs = []
+        try:
+            toks, _ = lex(command, subs)
+            words, reason = scan(toks)
+            for why, inner in subs:
+                words += scan(inner)[0]
+                reason = reason or why
+            if not reason:
+                check_syntax(toks)
+        except ShellSyntax as e:
+            self.log.append({"command": command, "name": None, "kind": "syntax_error", "reason": str(e)})
+            return f"bash: line 1: {e}\n(exit code 2)"
         if reason:  # nothing runs; any missing tool the line would have used is still logged
             for w in words:
-                if w in CHECKERS:
-                    continue
-                if w not in SUPPORTED and w not in BUILTINS and w not in UNSUPPORTED_BUILTINS:
+                if w not in SUPPORTED + BUILTINS + UNSUPPORTED_BUILTINS + CHECKERS:
                     self.log.append({"command": command, "name": w, "kind": "not_found", "inside": reason})
             self.log.append({"command": command, "name": None, "kind": "unsupported", "reason": reason})
             return NOT_SUPPORTED
-        cmd = re.sub(r"\s*2>\s*/dev/null|\s*2>&1|\s*&>\s*/dev/null", "", body)
-        try:
-            lex = shlex.shlex(cmd, posix=True, punctuation_chars="|&;<>")
-            lex.whitespace_split = True
-            tokens = list(lex)
-        except ValueError as e:
-            return f"bash: line 1: syntax error: {e}\n(exit code 2)"
-        out, code, i, run_next = [], 0, 0, True
-        while i < len(tokens):  # split on ; && || into pipelines; a skipped pipeline keeps the last status
-            j = i
-            while j < len(tokens) and tokens[j] not in (";", "&&", "||", "&"):
-                j += 1
-            if run_next and tokens[i:j]:
-                r = self.pipeline(tokens[i:j], command, bodies)
+        out, code, run_next = [], 0, True
+        for toks_i, op in split_on(toks, SEPARATORS):  # a skipped pipeline keeps the last status
+            if run_next and toks_i:
+                r = self.pipeline(toks_i, command)
                 out.append(r.out + r.err)
-                code = r.code
                 if r.code == -1:  # exit
                     code = 0
                     break
-            op = tokens[j] if j < len(tokens) else None
-            run_next = op in (";", "&", None) or (op == "&&" and code == 0) or (op == "||" and code != 0)
-            i = j + 1
+                code = self.status = r.code
+            if toks_i or op != "\n":
+                run_next = op not in ("&&", "||") or (op == "&&") == (code == 0)
         text_out = "".join(out)
         if text_out and not text_out.endswith("\n"):
             text_out += "\n"
         return text_out + (f"(exit code {code})" if code else "") if text_out or code else "(no output)"
 
     def read_json(self, file: str, path: str = "") -> str:
+        with self.lock:
+            out = self._read_json(file, path)
+            self.calls.append({"tool": "read_json", "input": f"{file} {path}".strip(), "output": out[:400]})
+            return out
+
+    def _read_json(self, file: str, path: str) -> str:
         try:
             p = self.res(file)
         except Refused:
@@ -325,63 +484,95 @@ class Machine:
         return json.dumps(value, indent=2)
 
     # -- internals --
-    def pipeline(self, tokens: list[str], raw: str, bodies: dict) -> Result:
-        stages, cur = [], []
-        for t in tokens:
-            if t in ("|", "|&"):
-                stages.append(cur)
-                cur = []
-            else:
-                cur.append(t)
-        stages.append(cur)
-        data, r = None, Result()
-        for st in stages:
-            if not st:
-                return Result(err="bash: line 1: syntax error near unexpected token `|'\n", code=2)
-            if ">" in st or ">>" in st:
-                k = st.index(">") if ">" in st else st.index(">>")
-                target = st[k + 1] if k + 1 < len(st) else ""
-                self.log.append({"command": raw, "name": st[0], "kind": "error"})
-                return Result(err=f"bash: line 1: {target}: Read-only file system\n", code=1)
-            if "<<<" in st:
-                k = st.index("<<<")
-                data = ((st[k + 1] if k + 1 < len(st) else "") + "\n").encode()
-                st = st[:k] + st[k + 2:]
-            if "<" in st:
-                k = st.index("<")
-                src = st[k + 1] if k + 1 < len(st) else ""
-                if src in bodies:
-                    data = bodies[src]
+    def pipeline(self, toks: list, raw: str) -> Result:
+        """Each stage's output feeds the next; every stage's errors reach the terminal; the status is the last one's."""
+        stages, data, errs = split_on(toks, ("|", "|&")), None, ""
+        saved = self.cwd, dict(self.env)
+        for st, op in stages:
+            r = self.stage(st, data, raw, merge=op == "|&")
+            errs += r.err if op else ""
+            data = r.out.encode("utf-8", errors="surrogateescape")
+        if len(stages) > 1:  # bash runs a pipeline's stages in subshells: cd, exit and variables don't last
+            self.cwd, self.env = saved
+            r.code = max(r.code, 0)
+        return Result(out=errs + r.out, err=r.err, code=r.code)
+
+    def stage(self, toks: list, data: bytes | None, raw: str, merge: bool) -> Result:
+        """One simple command with its redirections; `out` goes to the pipe or terminal, `err` to the terminal."""
+        words, fds, failed, i = [], {1: "out", 2: "err"}, None, 0
+        while i < len(toks) and failed is None:
+            t = toks[i]
+            if not isinstance(t, Op):
+                words.append(t)
+                i += 1
+                continue
+            target, i = toks[i + 1], i + 2
+            name = (self.values(target, self.env) or [""])[0]
+            if "<" in t:
+                if t.endswith("<<<"):
+                    data = (name + "\n").encode()
+                elif "<<" in t:
+                    data = target.body or b""
+                elif name == "/dev/null":
+                    data = b""
                 else:
                     try:
-                        data = FILES[self.res(src)]
+                        data = FILES[self.res(name)]
                     except (Refused, KeyError):
-                        return Result(err=f"bash: line 1: {src}: No such file or directory\n", code=1)
-                st = st[:k] + st[k + 2:]
-            r = self.simple(st, data, raw)
-            if r.code == -1:
-                return r
-            data = r.out.encode("utf-8", errors="surrogateescape")
-        return r
+                        failed = f"bash: line 1: {name}: No such file or directory\n"
+                continue
+            fd = re.match(r"\d*", t).group()
+            fd = int(fd) if fd else 1
+            dest = {"/dev/null": "null", "/dev/stdout": fds[1], "/dev/stderr": fds[2]}.get(name)
+            if t.endswith(">&") and name.isdigit():
+                dest = fds.get(int(name), "null")
+            if dest is None:
+                failed = f"bash: line 1: {name}: Read-only file system\n"
+            fds[fd] = dest or fds.get(fd)
+            if t.startswith("&") or (t == ">&" and not name.isdigit()):
+                fds[1] = fds[2] = dest or fds[2]
+        if merge:
+            fds[2] = fds[1]
+        if failed is not None:  # bash doesn't run the command; a missing tool here was still tried
+            name = next((str(w) for w in toks if isinstance(w, Word) and not w.assigns), "")
+            known = name in SUPPORTED + BUILTINS + CHECKERS or not name
+            self.log.append({"command": raw, "name": name, "kind": "error"} if known else
+                            {"command": raw, "name": name, "kind": "not_found", "inside": "a failed redirection"})
+            r = Result(err=failed, code=1)
+        else:
+            r = self.simple(words, data, raw)
+        streams = {"out": "", "err": "", "null": ""}
+        streams[fds[1]] += r.out
+        streams[fds[2]] += r.err
+        return Result(out=streams["out"], err=streams["err"], code=r.code)
 
     def expand_vars(self, word: str, env: dict) -> str:
-        """$NAME and ${NAME}. shortcut: also inside single quotes, which bash would leave alone."""
-        env = env | {"PWD": f"{ROOT}/{self.cwd}".rstrip("/")}
-        return re.sub(r"\$\{(\w+)\}|\$([A-Za-z_]\w*)", lambda m: env.get(m.group(1) or m.group(2), ""), word)
+        """$NAME, ${NAME} and $?"""
+        env = env | {"PWD": f"{ROOT}/{self.cwd}".rstrip("/"), "?": str(self.status)}
+        return re.sub(r"\$\{(\w+)\}|\$([A-Za-z_]\w*|\?)", lambda m: env.get(m.group(1) or m.group(2), ""), word)
 
-    def simple(self, argv: list[str], stdin: bytes | None, raw: str) -> Result:
+    def value(self, w: Word, env: dict) -> str:
+        return "".join(self.expand_vars(text, env) if expands else text for text, _, expands in w.parts)
+
+    def values(self, w: Word, env: dict) -> list[str]:
+        """A word's arguments: variables (not in single quotes), then word splitting and globs (not in quotes)."""
+        v = self.value(w, env)
+        got = v.split() if w.bare and "$" in w else [v]
+        globs = any(not quoted and re.search(r"[*?\[]", text) for text, quoted, _ in w.parts)
+        return expand(got, self.cwd) if globs else got
+
+    def simple(self, words: list, stdin: bytes | None, raw: str) -> Result:
         assigns = {}
-        while argv and re.fullmatch(r"[A-Za-z_]\w*=.*", argv[0]):  # VAR=value cmd
-            k, v = argv[0].split("=", 1)
-            assigns[k] = self.expand_vars(v, self.env)
-            argv = argv[1:]
+        while words and words[0].assigns:  # VAR=value cmd
+            k, v = self.value(words[0], self.env).split("=", 1)
+            assigns[k] = v
+            words = words[1:]
+        argv = [v for w in words for v in self.values(w, self.env)]
         if not argv:
             self.env |= assigns
             self.log.append({"command": raw, "name": None, "kind": "ok"})
             return Result()
-        env = self.env | assigns
-        argv = [self.expand_vars(a, env) for a in argv]
-        name, args = argv[0], expand(argv[1:], self.cwd)
+        name, args = argv[0], argv[1:]
         entry = {"command": raw, "name": name, "args": args}
         if name in CHECKERS or (args and args[0] in ("--version", "-V") and name not in SUPPORTED + BUILTINS):
             target = name if name not in CHECKERS else next((a for a in args if not a.startswith("-")), "")
@@ -857,7 +1048,7 @@ def selfcheck() -> None:
     assert m.run_command(py) == "bash: line 1: python3: command not found\n(exit code 127)"
     assert names(m) == [("python3", "not_found")], names(m)
     assert m.run_command("cat <<EOF\nhello\n  there\nEOF") == "hello\n  there\n"
-    assert m.run_command("cat <<-END\n\tx\n\tEND\necho after") == "\tx\nafter\n"
+    assert m.run_command("cat <<-END\n\tx\n\tEND\necho after") == "x\nafter\n"  # <<- strips tabs, as bash does
     assert m.run_command("grep -c a <<< 'banana'") == "1\n"
     # VAR=value cmd, and plain assignments
     m = fresh()
@@ -887,6 +1078,60 @@ def selfcheck() -> None:
     for c in ("find . -name '*.json'", "awk -F, '{s+=$3} END {print s}' data/payments.csv", "sed -n 1p x",
               "python3 -c 'print(1)'", "od -c bin/firmware.bin", "hexdump -C x", "less x", "env"):
         assert m.run_command(c).startswith(f"bash: line 1: {c.split()[0]}: command not found"), c
+    # comments: gone up to their own line's end, before newlines separate commands; an apostrophe in one is not a quote
+    def ran(line):
+        mm = fresh()
+        return mm.run_command(line), names(mm)
+    assert ran("# Count the TODOs\nrg -c TODO src") == ("bash: line 1: rg: command not found\n(exit code 127)",
+                                                       [("rg", "not_found")])
+    assert ran("ls uploads # list\nfile uploads/scan_0412")[1] == [("ls", "ok"), ("file", "not_found")]
+    assert ran("# what's in config, and isn't it \"odd\"\nls config | head -1") == \
+        ("api.conf\n", [("ls", "ok"), ("head", "ok")])
+    assert ran("ls uploads # don't list; rg x | jq\ncat config/app.conf")[1] == [("ls", "ok"), ("cat", "ok")]
+    assert ran("# only a comment") == ("(no output)", []) and ran("echo a#b '# c' \\# d")[0] == "a#b # c # d\n"
+    assert ran("ls config |  # first\n  # then\n  head -1")[0] == "api.conf\n"
+    # pipes: every stage's error shows, the exit code is the last stage's, and 2>/dev/null hides only its own stage
+    nf = "bash: line 1: {}: command not found\n".format
+    assert ran("find project -type f | wc -l") == (nf("find") + "0\n", [("find", "not_found"), ("wc", "ok")])
+    assert ran("find project | awk '{print $1}' | wc -l")[0] == nf("find") + nf("awk") + "0\n"
+    assert ran("find project 2>/dev/null | wc -l") == ("0\n", [("find", "not_found"), ("wc", "ok")])
+    assert ran("find project 2>/dev/null | awk 1 | wc -l")[0] == nf("awk") + "0\n"
+    assert ran("find project | jq . 2>/dev/null")[0] == nf("find") + "(exit code 127)"
+    assert ran("find project 2>&1 | wc -l")[0] == ran("find project |& wc -l")[0] == "1\n"
+    assert ran("ls config nope 2>/dev/null | wc -l")[0] == "6\n" and ran("jq . x &>/dev/null || echo no")[0] == "no\n"
+    assert ran("ls config > /dev/null")[0] == "(no output)" and ran("ls nope >/dev/null")[0].startswith("ls: cannot")
+    assert ran("cat nope | wc -l")[0].startswith("cat: nope: No such file") and ran("cd config | ls; pwd")[0].endswith(
+        f"{ROOT}\n")
+    assert ran("jq . x > out.json") == ("bash: line 1: out.json: Read-only file system\n(exit code 1)",
+                                       [("jq", "not_found")])
+    # quoted text is never syntax: operators, keywords, comments, heredoc markers, globs and $ in single quotes
+    assert ran("sort -t '|' -k1 config/app.conf")[1] == [("sort", "ok")]
+    assert ran("awk '{print $(NF-1)}' f") == (nf("awk") + "(exit code 127)", [("awk", "not_found")])
+    assert ran("echo 'a; b && c | d > e `f` $(g) <<EOF $HOME *'")[0] == "a; b && c | d > e `f` $(g) <<EOF $HOME *\n"
+    assert ran('echo "a; b | c > d # e * $USER" \\; \\| \\$HOME')[0] == "a; b | c > d # e * user ; | $HOME\n"
+    assert ran("grep -c 'refunded\\|zzz' data/orders.json")[1] == [("grep", "ok")] and ran("echo \"it's\"")[0] == "it's\n"
+    assert ran("grep -rlE \"TODO|FIXME\" src | wc -l")[1] == [("grep", "ok"), ("wc", "ok")]
+    # ... but a substitution in double quotes is still one, and what it uses is logged
+    for line, missing in [('echo "n: $(rg -c "TODO" src | wc -l)"', ["rg"]), ('echo "`xxd a`"', ["xxd"]),
+                          ('echo "$(awk \'{print $(NF-1)}\' f)"', ["awk"]), ("echo $((3 * 4))", []),
+                          ("f=x.conf; echo ${f%.conf}", []), ("[[ -f x && -d y ]] && jq . x", ["jq"]),
+                          ("case $f in\n a|b) jq . ;;\n *) rg x ;;\nesac", ["jq", "rg"]), ("A=(a b); ls", []),
+                          ("function g { tree; }; g", ["tree"]), ("diff <(sed 1d a) b", ["diff", "sed"])]:
+        out, got = ran(line)
+        assert out == NOT_SUPPORTED and [n for n, k in got if k == "not_found"] == missing, (line, got)
+        assert got[-1][1] == "unsupported", line
+    # syntax errors are their own kind, and nothing runs
+    for line in ("echo 'open", 'grep "x src', "ls |", "ls && && pwd", "| wc -l", "ls )", "ls >", "ls; done", "echo $(ls"):
+        out, got = ran(line)
+        assert got == [(None, "syntax_error")] and out.endswith("(exit code 2)") and out != NOT_SUPPORTED, (line, out)
+    assert ran("jq . x; echo $?")[0].endswith("127\n") and ran("F='a b'; echo \"$F\" $F '$F'")[0] == "a b a b $F\n"
+    # every call is kept as the model made it
+    m = fresh()
+    m.run_command("# note\nls")
+    m.read_json("config/services.json", "services.billing.port")
+    assert [(c["tool"], c["input"]) for c in m.calls] == [
+        ("run_command", "# note\nls"), ("read_json", "config/services.json services.billing.port")]
+    m = fresh()
     assert m.run_command("type cd") == "cd is a shell builtin\n" and m.run_command("which cd") == "(exit code 1)"
     print("ok")
 
