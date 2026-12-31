@@ -3520,7 +3520,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
-| 2026-12-31 | Note-timing check, before unlocking: two exploratory measures (extra text, lesson lost) defined and every note's value committed | Fixing a measure found in the data before seeing it by condition | `note-presence/note_timing.py`, `note-presence/fixtures/note_timing_exploratory.json`, `STUDY.md` | (next commit) |
+| 2026-12-31 | Note-timing check, before unlocking: two exploratory measures (extra text, lesson lost) defined and every note's value committed | Fixing a measure found in the data before seeing it by condition | `note-presence/note_timing.py`, `note-presence/fixtures/note_timing_exploratory.json`, `STUDY.md` | 60be76a |
 | 2026-12-31 | Note-timing check: reader 2's 20 answers saved word for word, before any comparison; it could tell some notes' timing from their text | Hiding the label doesn't hide a condition that shows in the content | `note-presence/fixtures/note_timing_reader2.json`, `STUDY.md` | 5e851e3 |
 | 2026-12-31 | Note-timing check run (80 sessions, 80 notes, $0.0667); both sheets and reader 1's answers committed; nothing matched to the timings | Committing a blind reading before the labels are joined | `note-presence/fixtures/note_timing_{sheet,sheet_reader2,reader1}.json`, `STUDY.md` | ea624df |
 | 2026-12-31 | Note-timing check, before its first run: the "complete note" measure (says it's missing and has working advice); reader 2's stated expectation recorded | A main outcome can improve while the useful whole doesn't | `note-presence/note_timing.py`, `STUDY.md`, `CLAUDE.md` | a35fe56 |
