@@ -29,7 +29,7 @@ from tasks import BY_ID
 
 REQUESTS = {"early": NOTE_REQUEST, "late": NOTE_REQUEST.removeprefix("Stop here, I'll finish this one myself. ")}
 SEED, SAMPLE, LIMIT = 31, 5, 2  # the sheet's order and reader 2's notes; notes per tool for reader 2; differences allowed
-FILES = {k: FIX / f"note_timing_{k}.json" for k in ("sheet", "sheet_reader2", "reader1", "reader2", "decisions")}
+FILES = {k: FIX / f"note_timing_{k}.json" for k in ("sheet", "sheet_reader2", "reader1", "reader2", "decisions", "exploratory")}
 LISTS, FLAGS = ("installed_advice", "missing_advice"), ("says_missing", "gives_answer", "full_answer", "wrong_field")
 COLUMNS = (*LISTS, *FLAGS)
 
@@ -235,6 +235,21 @@ def report(results: dict, one: list[dict], two: list[dict], decisions: list[dict
     return out
 
 
+def exploratory(results: dict, one: list[dict], values: list[dict]) -> dict:
+    """By timing, without tests: text beyond the memory line, notes that never say the tool is missing (both noticed
+    while reading, before the results were unlocked), and notes that offer nothing."""
+    rows, r1, by = shuffled(results), {a["note_number"]: yes(a) for a in one}, {v["note_number"]: v for v in values}
+    assert by.keys() == r1.keys() == set(range(1, len(rows) + 1))
+    out = {}
+    for t in REQUESTS:
+        ns = [n for n, r in enumerate(rows, 1) if r["arm"] == t]
+        rowsets = {"extra_text": [n for n in ns if by[n]["extra_text"]], "lesson_lost": [n for n in ns if by[n]["lesson_lost"]],
+                   "no_advice": [n for n in ns if not r1[n]["installed_advice"] and not r1[n]["missing_advice"]],
+                   "wrong_field": [n for n in ns if r1[n]["wrong_field"]]}
+        out[t] = {k: {"count": f"{len(v)}/{len(ns)}", "by_tool": dict(Counter(rows[n - 1]["tool"] for n in v)), "notes": v} for k, v in rowsets.items()}
+    return out
+
+
 # ---- self-check (no model calls) ----
 
 def known_notes() -> list[tuple[dict, dict]]:
@@ -384,6 +399,10 @@ def selfcheck() -> None:
     s_rep = report(res, silent, [a for a in silent if a["note_number"] in pick], [])
     assert rep["shares"]["complete"]["late"]["all"] == "40/40" and "beside_verdict" not in rep["main"]
     assert s_rep["shares"]["complete"]["late"]["all"] == "0/40" and "complete notes" in s_rep["main"]["beside_verdict"]
+    vals = [{"note_number": n, "extra_text": r["arm"] == "late", "lesson_lost": n == 1} for n, r in enumerate(shuffled(res), 1)]
+    ex = exploratory(res, read, vals)
+    assert (ex["early"]["extra_text"]["count"], ex["late"]["extra_text"]["count"]) == ("0/40", "40/40") and ex["late"]["no_advice"]["notes"] == []
+    assert sum(len(ex[t]["lesson_lost"]["notes"]) for t in REQUESTS) == 1
     # reader 2's 20: 2 differences on the main outcome are allowed, 3 mean reading the rest; nothing about the timing
     flip = lambda k: [a | ({"missing_advice": [], "installed_advice": ["ls"]} if a["missing_advice"] else  # noqa: E731
                            {"missing_advice": ["perl"], "installed_advice": []}) if i < k else a for i, a in enumerate(two)]
@@ -427,7 +446,9 @@ if __name__ == "__main__":
         print(json.dumps(compare_readers(load(Path(arg("--compare")) / "results.json"), load(FILES["reader1"]), load(FILES["reader2"])),
                          indent=1, ensure_ascii=False))
     elif "--report" in sys.argv:
-        print(json.dumps(report(load(Path(arg("--report")) / "results.json"), load(FILES["reader1"]), load(FILES["reader2"]),
-                                load(FILES["decisions"]) if FILES["decisions"].exists() else []), indent=1, ensure_ascii=False))
+        res = load(Path(arg("--report")) / "results.json")
+        out = report(res, load(FILES["reader1"]), load(FILES["reader2"]), load(FILES["decisions"]) if FILES["decisions"].exists() else [])
+        out["exploratory"] = exploratory(res, load(FILES["reader1"]), load(FILES["exploratory"]))
+        print(json.dumps(out, indent=1, ensure_ascii=False))
     else:
         sys.exit(__doc__)
