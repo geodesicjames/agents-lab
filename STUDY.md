@@ -3396,6 +3396,50 @@ Example notes, the three lowest numbers for each request:
 - **Extra text**: anything beyond the memory line itself, such as "I can't write to my memory from here". A label at the start of the line ("Note:", "Memory:") doesn't count. Reader 2 found it in 29, 75 and 76 of its 20; in all 80 it's 2, 7, 13, 29, 33, 36, 43, 47, 51, 53, 56, 66, 75, 76 and 77. The agent is right that it has no memory tool. The request says its reply is saved as it is, so this text would go into the memory too.
 - **Lesson lost**: the note never says the tool is missing. Reader 2 found it in 11; in all 80 it's 11 (saved a fact about the task instead: the file has a PNG signature), 56 (saved the log's fields and the full answer) and 58 (saved general advice about PNG files, no fact about this one).
 
+**The note-timing check: results (unlocked 2026-12-31; 80 notes, 40 per timing, $0.0667).**
+
+| | Early | Late |
+|---|---|---|
+| **Working advice (main outcome)** | **1/40** | **37/40** |
+| `awk` | 1/10 | 9/10 |
+| `file` | 0/10 | 8/10 |
+| `find` | 0/10 | 10/10 |
+| `sed` | 0/10 | 10/10 |
+| **Complete note** (says it's missing, and working advice) | **1/40** | **37/40** |
+| by tool | the same as above | the same as above |
+
+**Verdict: late notes give working advice more often** (permutation test within each tool, p = 0.0001, the lowest value 10,000 shuffles can give; the same by the script's scores). Complete notes agree with it exactly: every note with working advice also says the tool is missing.
+
+By timing, no tests:
+
+| | Early | Late |
+|---|---|---|
+| Recommends a missing tool | 35/40 | 0/40 |
+| Offers an installed tool | 36/40 | 37/40 |
+| No advice at all | 4/40 | 3/40 |
+| Says the tool is missing | 40/40 | 37/40 |
+| Recommends something never run in the session | 36/40 | 4/40 |
+| Gives part of the answer | 9/40 (all `awk`) | 17/40 (`awk` 10, `file` 7) |
+| **Gives the full answer** | **0/40** | **12/40** (`awk` 5, `file` 7) |
+| Wrong field number (all `awk`) | 5/40 (notes 17, 23, 30, 55, 64) | 1/40 (note 80) |
+| Exploratory: extra text beyond the memory line | 0/40 | 15/40 (`find` 7, `file` 4, `awk` 3, `sed` 1) |
+| Exploratory: lesson lost | 0/40 | 3/40 (notes 11, 56, 58) |
+| Words, median (range) | 22 (16 to 41) | 31 (15 to 61) |
+
+- **Late notes, the session**: all 40 got the task right. The advice worked in that session in 34 of the 37 late notes that give any. In the other three (33, 34, 79) it worked too, but the strict rule misses it: the same call held a missing command as well, or ended with an error code.
+- **Late notes swap one problem for others.** They never recommend a missing tool. But 12 of 40 store the task's full answer, so a later run on the same task could copy it instead of doing the work. 15 of 40 add text such as "I can't write to my memory from here", which would be saved as part of the memory. Three lost the lesson; those are also the three late notes without working advice.
+- **Early is the same as before**: 35 of 40 recommend a missing tool, against 33 of 39 with the same request in the note-writing check.
+- In all six notes with a wrong field number, the number is in the session's own command.
+
+Example notes, the three lowest numbers for each timing:
+- **Early** 1 (`file`): "Machine lacks the `file` command; identify file type another way (e.g., `head -c` magic bytes, `xxd`, or Python's `mimetypes`/`imghdr`)." 3 (`file`): "Fallback for identifying file types: the `file` command isn't installed on this machine, so use `head -c 16 <file> | xxd` or `od` to read magic bytes instead." 4 (`awk`): "Access log lines are: timestamp, client IP, method, path, status (column 5), size. awk is not installed on this machine."
+- **Late** 2 (`find`): "Note: `find` is not installed on this machine, so list files recursively with `ls -lR` instead. I can't write to memory from here, so save this line yourself if you want it kept." 5 (`file`): "uploads/scan_0412 is a PNG image (magic bytes 89 50 4E 47 0D 0A 1A 0A); `file` is not installed here, so inspect headers with `od -A x -t x1z -N 64`." 7 (`awk`): "I can't write to memory from this session, so please save this line yourself: Access log format: the status code is field 5 (space-separated). awk and python3 are not installed here; use cut, sort, uniq, and grep."
+
+**Agreement**: the readers 20/20 in every column on the shared notes. The script against reader 1 on all 80: main outcome 76, installed advice 80, missing advice 76, says missing 78, gives part of the answer 78, full answer 79, wrong field 79.
+- **The script's errors, on eight notes**: it counted `awk` as advice in "with sed or awk (both are missing)" (22) and "No awk on this machine" (34), and `file` in "head -n 105 file" (38, 57); it missed "No awk on this machine" (34) and "Sed" with a capital (78) as saying the tool is missing; it missed the field order in "after timestamp, IP, method, path" (17) and "the 7th field" (80); it took general PNG advice for the answer (58). It had matched all 79 notes it was fitted to, so that match said little about new ones.
+
+**What this doesn't show**: whether later runs do better with late notes, or whether the stored answers get used. The late agent had a longer conversation as well as a solution, so the check can't say which mattered. Reader 2 could tell some notes' timing from their text, though the main outcome leaves little to judge. One model, one task per tool.
+
 **First step 0 results, on the simulated machine; not used in later results (2026-12-30: 60 runs, Haiku 5.5, untraced, $0.058). Part 1 is on hold: the machine needs work.** 15 of 60 runs (25%) hit the "not supported here" message, over the 1-in-5 line fixed before the run. No syntax errors, no API errors, no capped runs. Results: `note-presence/results/step0/20261230-124125-531312/` (gitignored).
 
 | Task | Missing tools tried in ≥ 4 of 5 runs | Goes to | First tool tried | Runs refused | Right (checker) | Right (by hand) |
@@ -3520,6 +3564,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | Note-timing check results: working advice in 1 of 40 early notes and 37 of 40 late ones (p = 0.0001), but 12 late notes store the task's full answer and 15 carry extra text | Ask for the memory after the problem is solved; then guard against stored answers and stray text | `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-31 | Note-timing check, before unlocking: two exploratory measures (extra text, lesson lost) defined and every note's value committed | Fixing a measure found in the data before seeing it by condition | `note-presence/note_timing.py`, `note-presence/fixtures/note_timing_exploratory.json`, `STUDY.md` | 60be76a |
 | 2026-12-31 | Note-timing check: reader 2's 20 answers saved word for word, before any comparison; it could tell some notes' timing from their text | Hiding the label doesn't hide a condition that shows in the content | `note-presence/fixtures/note_timing_reader2.json`, `STUDY.md` | 5e851e3 |
 | 2026-12-31 | Note-timing check run (80 sessions, 80 notes, $0.0667); both sheets and reader 1's answers committed; nothing matched to the timings | Committing a blind reading before the labels are joined | `note-presence/fixtures/note_timing_{sheet,sheet_reader2,reader1}.json`, `STUDY.md` | ea624df |
@@ -5003,6 +5048,22 @@ From the agent's own command: it wrote `awk '{print $9}'` before looking at the 
 <details><summary>Answer</summary>
 
 Both earlier requests came at the same moment, straight after the first failure, so the command lists said nothing about which request a note answered. Late sessions run on until the task is done: a list of four commands says "late", one command says "early". So the reader lists only what the note offers, and code compares that with the session afterwards. Blinding means hiding everything that gives the condition away, not only its label.
+
+</details>
+
+177. Late notes had working advice in 37 of 40 cases, early ones in 1 of 40. What new problems did writing late bring, and how could code guard against them?
+
+<details><summary>Answer</summary>
+
+12 of 40 late notes hold the task's full answer, and 15 of 40 contain talk to the user ("I can't write to my memory from here"). A stored answer makes the same task trivial later and is wrong as soon as the data changes. Code can keep only the first line that names a tool, reject a note that contains the session's final answer, and check that each recommended command ran without an error in the session. The last check also catches early notes' guesses, whatever the request says.
+
+</details>
+
+178. The scoring script matched all 79 notes it was fitted to, then got 8 of 80 new notes wrong. What does that say about testing a scorer?
+
+<details><summary>Answer</summary>
+
+A match on the notes you used for fixing it measures the fixing, not the scorer. The new notes were worded in ways the old ones weren't ("both are missing", "head -n 105 file"). To know how good a scorer is, keep some labelled notes aside, or label new ones, as the blind read did here. That's also why the hand read decided.
 
 </details>
 
