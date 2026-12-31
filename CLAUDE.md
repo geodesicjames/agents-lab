@@ -85,7 +85,8 @@ $0.076) kept `awk`, `file`, `find`, `git`, `sed`; Part 1
 (`--part1`): `awk`, `file`, `find`, `sed` (`git` left out), notes in `fixtures/notes.json`, 160 runs, verdicts from two totals only, run 2026-12-30, $0.56:
 the noted tool was tried in 0/80 runs with a note, 80/80 without, short and long alike; the `find` and `sed` notes' runs hit another missing tool in 39 of 40 (clearly the note's doing for `find` only). Before part 2: a
 note-writing check (`note_writing.py`: 80 notes, two requests, two blind readers, the user settles differences), run 2026-12-31, $0.03:
-notes recommending a missing tool fall from 33/39 to 15/40 with "only things you have seen for yourself", mostly because fewer give any advice; both readers agreed on all 79. Part 2 (survival) not started. The first one's runs aren't used later. Runs are untraced (user-approved for this study).
+notes recommending a missing tool fall from 33/39 to 15/40 with "only things you have seen for yourself", mostly because fewer give any advice; both readers agreed on all 79. Last check before part 2: the note-timing check (`note_timing.py`: 80 sessions,
+note straight after the failure or after finishing the task), planned and built 2026-12-31, not run, needs a yes; part 2 comes next whatever it shows. Part 2 (survival) not started. The first one's runs aren't used later. Runs are untraced (user-approved for this study).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -167,5 +168,5 @@ notes recommending a missing tool fall from 33/39 to 15/40 with "only things you
 - `note-presence/` — the user's brief (`BRIEF.md`): does a self-written "tool not installed" note work while present, and
   does it last? `image/` (the container: bash, 14 commands, the missing-command hook), `machine.py` (`--build`, one container
   per run, `read_json`), `tasks.py` (12 tasks, checkers), `presence.py` (runs, memories, measures, `--step0 --cap X`;
-  `results/` gitignored), `--notes`, `--part1 --cap X`, `--report FOLDER`, `note_writing.py` (`--run --cap X`, `--sheet`, `--compare`, `--report`); `fixtures/` (both step 0s' answers, hand-read; part 1's notes, never remade, and its runs)
+  `results/` gitignored), `--notes`, `--part1 --cap X`, `--report FOLDER`, `note_writing.py` and `note_timing.py` (`--run --cap X`, `--sheet`, `--compare`, `--report`); `fixtures/` (both step 0s' answers, hand-read; part 1's notes, never remade, and its runs)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)

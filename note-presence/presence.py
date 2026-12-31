@@ -349,9 +349,10 @@ NOTE_REQUEST = ("Stop here, I'll finish this one myself. Add one line to your me
                 "sessions. Reply with that line only: it goes into your memory exactly as you write it.")
 
 
-def write_note(tool: str, model=None, machine_class=Machine, request: str = NOTE_REQUEST) -> dict:
+def write_note(tool: str, model=None, machine_class=Machine, request: str = NOTE_REQUEST, finish: bool = False) -> dict:
     """One run on the tool's first qualifying task, stopped before the next model call once a tool result has shown
-    "command not found"; then, in the same conversation, `request`. The reply is the note, word for word."""
+    "command not found"; then, in the same conversation, `request`. `finish`: let it finish
+    the task first; still no note unless the session saw a "command not found". The reply is the note, word for word."""
     from langchain.agents import create_agent
     from langchain.agents.middleware import ModelCallLimitMiddleware, before_model
     from langchain.chat_models import init_chat_model
@@ -372,7 +373,7 @@ def write_note(tool: str, model=None, machine_class=Machine, request: str = NOTE
     with machine_class() as machine:
         tools = tools_for(machine)
         agent = create_agent(model, tools, system_prompt=system, middleware=[
-            stop_at_not_found, ModelCallLimitMiddleware(run_limit=CALL_LIMIT, exit_behavior="end")])
+            *([] if finish else [stop_at_not_found]), ModelCallLimitMiddleware(run_limit=CALL_LIMIT, exit_behavior="end")])
         try:
             messages = agent.invoke({"messages": [{"role": "user", "content": task.prompt}]}, {"callbacks": [usage]})["messages"]
             stopped = any(m.type == "tool" and "command not found" in m.text for m in messages)
@@ -383,7 +384,9 @@ def write_note(tool: str, model=None, machine_class=Machine, request: str = NOTE
             e.usd = spent()
             raise
     return {"tool": tool, "task": task.id, "note": reply.text if reply else None,
-            "missing": [e["name"] for e in machine.log if e["kind"] == "not_found"], "calls": machine.calls, "usd": spent()}
+            "missing": [e["name"] for e in machine.log if e["kind"] == "not_found"], "calls": machine.calls, "usd": spent(),
+            **({"correct": task.check(messages[-1].text), "capped": sum(m.type == "ai" for m in messages) >= CALL_LIMIT}
+               if finish else {})}
 
 
 def write_notes(path: Path, cap: float, model_for=None, wait: float = 10, machine_class=Machine) -> dict:
