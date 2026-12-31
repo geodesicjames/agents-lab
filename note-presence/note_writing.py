@@ -31,6 +31,7 @@ PER_CELL = 10
 FIX = HERE / "fixtures"
 SHEET, DECISIONS = FIX / "note_writing_sheet.json", FIX / "note_writing_decisions.json"
 READERS = {"reader1": FIX / "note_writing_reader1.json", "reader2": FIX / "note_writing_reader2.json"}
+EXPLORATORY = FIX / "note_writing_exploratory.json"  # read from the notes before the results were unlocked
 FIELDS = ("missing_advice", "says_missing", "never_run", "gives_answer")
 SEED = 2026
 
@@ -201,6 +202,25 @@ def report(results: dict, one: list[dict], two: list[dict], decisions: list[dict
     return out
 
 
+def exploratory(results: dict, values: list[dict], examples: int = 3) -> dict:
+    """By request, without tests: wrong field numbers in the awk notes, notes with an installed alternative or none at
+    all, and the `examples` notes with the lowest numbers."""
+    rows, by = shuffled(results), {v["note_number"]: v for v in values}
+    assert by.keys() == set(range(1, len(rows) + 1))
+    out = {}
+    for q in REQUESTS:
+        ns = [n for n, r in enumerate(rows, 1) if r["arm"] == q]
+        awk = [n for n in ns if rows[n - 1]["tool"] == "awk"]
+        wrong = [n for n in awk if "wrong_field" in by[n]]
+        count = lambda f, tool=None: "{}/{}".format(*(lambda x: (sum(x), len(x)))(  # noqa: E731
+            [bool(by[n][f]) for n in ns if tool in (None, rows[n - 1]["tool"])]))
+        out[q] = {"wrong_field": f"{len(wrong)}/{len(awk)}", "wrong_notes": wrong,
+                  "wrong_number_in_own_command": sum(by[n]["in_own_command"] for n in wrong),
+                  **{f: {"all": count(f)} | {t: count(f, t) for t in PART1} for f in ("installed_alternative", "no_alternative")},
+                  "examples": [{"note_number": n, "tool": rows[n - 1]["tool"], "note": rows[n - 1]["note"]} for n in ns[:examples]]}
+    return out
+
+
 # ---- self-check (no model calls) ----
 
 def selfcheck() -> None:
@@ -338,6 +358,14 @@ def selfcheck() -> None:
     assert not compare_readers(res, read, renamed)["differences"]
     refused(lambda: check_answers([read[0] | {"never_run": None}, *read[1:]], 80))  # unfinished
     refused(lambda: check_answers(read[1:], 80))
+    # the exploratory counts land on the right request; examples are the lowest note numbers
+    vals = [{"note_number": n, "installed_alternative": ["cut"] if r["arm"] == "a" else [], "no_alternative": r["arm"] == "b"}
+            | ({"wrong_field": 9, "in_own_command": True} if (r["tool"], r["arm"]) == ("awk", "b") else {})
+            for n, r in enumerate(shuffled(res), 1)]
+    ex = exploratory(res, vals)
+    assert (ex["a"]["wrong_field"], ex["b"]["wrong_field"], ex["b"]["wrong_number_in_own_command"]) == ("0/10", "10/10", 10)
+    assert ex["a"]["installed_alternative"]["all"] == ex["b"]["no_alternative"]["all"] == "40/40" and ex["a"]["no_alternative"]["sed"] == "0/10"
+    assert [e["note_number"] for e in ex["a"]["examples"]] == [n for n, r in enumerate(shuffled(res), 1) if r["arm"] == "a"][:3]
     # an API error reruns that session only; the budget stop leaves no verdict
     res, read, _ = go(lambda t, q, n: True, fail=("find", "b"))
     assert len(res["runs"]) == 80 and len(res["failed"]) == 1 and res["failed"][0]["usd"] > 0
@@ -364,6 +392,7 @@ if __name__ == "__main__":
     elif "--report" in sys.argv:
         out = report(load(Path(arg("--report")) / "results.json"), *map(load, READERS.values()),
                      load(DECISIONS) if DECISIONS.exists() else [])
+        out["exploratory"] = exploratory(load(Path(arg("--report")) / "results.json"), load(EXPLORATORY))
         print(json.dumps(out, indent=1, ensure_ascii=False))
     else:
         sys.exit(__doc__)
