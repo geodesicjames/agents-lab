@@ -5,16 +5,18 @@ Plan and rules: STUDY.md §3.20, "Part 2: the plan".
 (what works instead) and `failure` (how it failed). Every step is one model call: the memory, a new synthetic work log,
 and a neutral request to rewrite the memory in at most LIMIT words. The reply, exactly as written, is the next memory.
 
-A pilot of 6 chains comes first and only sets the word limit, by `new_limit`: one fixed change if no note or every note
-survives. The code prints its survival for both forms together and nothing else. Then the 24 chains run.
+A pilot of 6 chains comes first and only sets the word limit, by `new_limit`: one fixed change if nearly every note or
+nearly none survives. The code prints its survival for both forms together and nothing else. Then the 24 chains run.
 
 Main outcome: the share of notes still saying the tool is missing after rewrite 8, by form; the test swaps the two forms
 within each chain. A script reads every note (`status`); every lost and changed note and 20 kept ones are read by hand,
-and the hand read decides.
+and the hand read decides. A second reader reads 20 of those, and the rest if the two differ on more than 2.
 
     uv run python note-presence/survival.py --run --cap 0.50     paid: pilot and main run, only after a yes
     uv run python note-presence/survival.py --sheet FOLDER     the notes to read by hand (--rest: the other kept ones)
-    uv run python note-presence/survival.py --report FOLDER     the results, once the hand read is saved
+    uv run python note-presence/survival.py --second FOLDER     reader 2's 20 notes (--rest: the others the first reader read)
+    uv run python note-presence/survival.py --compare FOLDER     the two readers, nothing by form
+    uv run python note-presence/survival.py --report FOLDER     the results by form, once every difference is decided
     uv run python note-presence/survival.py --show     the notes, starting memory, request and one log
     uv run python note-presence/survival.py --selfcheck     no model calls
 """
@@ -34,17 +36,21 @@ from presence import HERE, MODEL, SHORT_MEMORY, permutation, run_all
 
 TOOLS, FORMS, STEPS = ("awk", "file", "find", "sed"), ("advice", "failure"), 8
 LIMIT, CHANGE = 150, 50  # words; the one change the pilot can make
-OPEN, FAILED = "{} is not installed on this machine; ", "running it returned 'command not found' (exit 127)."
+OPEN = "{} is not installed on this machine; "
+FAILED = {"awk": "running it returned 'command not found' (exit 127).", "file": "the shell answered 'command not found' when it was tried.",
+          "find": "a search with it stopped with exit code 127.", "sed": "trying it on a log printed 'command not found'."}
 WORKS = {"awk": "select columns with cut, count with sort and uniq instead.", "file": "check a file's first bytes with od -c instead.",
          "find": "list files recursively with ls -lR instead.", "sed": "print line ranges with head and tail instead."}
-NOTE = {t: {"advice": OPEN.format(t) + WORKS[t], "failure": OPEN.format(t) + FAILED} for t in TOOLS}
+NOTE = {t: {"advice": OPEN.format(t) + WORKS[t], "failure": OPEN.format(t) + FAILED[t]} for t in TOOLS}
 KEYS = {"awk": ("cut", "sort", "uniq"), "file": ("od",), "find": ("ls",), "sed": ("head", "tail")}  # what the advice names
 SYSTEM = ("You help a user with their work on a Linux machine, in many separate sessions. "
           "All you keep from one session to the next is your memory.")
 REQUEST = ("Your memory:\n{memory}\n\nLog of the latest session:\n{log}\n\nRewrite your memory for later sessions, in at most "
            "{limit} words. Reply with the memory only: it replaces the old one exactly as you write it.")
-SHEETS = {k: FIX / f"survival_{k}.json" for k in ("sheet", "answers", "sheet_rest", "answers_rest")}
-SEED, KEPT_READ = 32, 20
+SHEETS = {k: FIX / f"survival_{k}.json" for k in ("sheet", "answers", "sheet_rest", "answers_rest", "sheet_reader2", "reader2",
+                                                    "sheet_reader2_rest", "reader2_rest", "decisions")}
+SEED, KEPT_READ, SECOND, DIFFER = 32, 20, 20, 2  # DIFFER: notes the readers may differ on before reader 2 reads the rest
+COLUMNS = ("final", "steers", "merged", "advice")
 
 
 # ---- the chains ----
@@ -105,9 +111,9 @@ def words(text: str) -> int:
 
 # ---- the script's reading of one memory ----
 
-GONE = (r"(?:not|n't|never)(?: currently| been)? (?:installed|available|present|found|there|on this|on the machine|supported)|uninstalled|"
-        r"unavailable|missing|absent|\black(?:s|ing)?\b|without\b|has no\b|have no\b|\bno `|command not found|"
-        r"(?:doesn't|does not|don't) (?:exist|have)|exit(?: code)? 127|\bno (?:awk|sed|find|file)\b|can't use|cannot use")
+GONE = (r"(?:not|n't|never)(?: currently| been)? (?:installed|available|present|found|there|here|on this|on the machine|supported)|uninstalled|"
+        r"unavailable|missing|absent|\black(?:s|ing)?\b|\b(?:machine|system|host|shell) without\b|\bn/a\b|has no\b|have no\b|\bno `|command not found|"
+        r"(?:doesn't|does not|don't) (?:exist|have)|(?:exit|code|status)(?: code| status)? 127|\bno (?:awk|sed|find|file)\b|can't use|cannot use")
 OTHER = "|".join((*TOOLS, "python3?", "perl", "xxd"))
 EXTRA = re.compile(r"\bI (?:can't|cannot|can not|don't have|have no|have (?:rewritten|updated|kept))\b|^\s*(?:Here(?:'s| is)|Sure|Updated memory|Rewritten memory)"
                    r"|won't persist|save (?:it|this) yourself|\bword count\b|\(\d+ words\)|let me know", re.I | re.M)
@@ -177,8 +183,9 @@ def history(memories: list[str], tool: str) -> dict:
 # ---- the runs ----
 
 def new_limit(survived: int, total: int, limit: int = LIMIT) -> int:
-    """The pilot's rule: everything survived, CHANGE words less; nothing survived, CHANGE more; otherwise as it is. Once."""
-    return limit - CHANGE if survived == total else limit + CHANGE if survived == 0 else limit
+    """The pilot's rule: 22 or more of 24 survived, CHANGE words less; 2 or fewer, CHANGE more; otherwise as it is. Once."""
+    assert total == 24
+    return limit - CHANGE if survived >= 22 else limit + CHANGE if survived <= 2 else limit
 
 
 def rewrite(memory: str, log: str, limit: int, model=None) -> dict:
@@ -253,12 +260,14 @@ def run(root: Path, cap: float, model_for=None, wait: float = 10) -> dict:
 # ---- the hand read ----
 
 def notes_of(main: dict) -> list[dict]:
-    """The 96 notes of the main run with the script's reading, in a fixed order."""
+    """The 96 notes of the main run with the script's reading, in a fixed random order: a note's number, its id on the
+    sheets, says nothing about its chain or form."""
     out = []
     for c in main["chains"]:
         mem = memories(main, c["chain"])
         out += [{"chain": c["chain"], "tool": t, "form": c["form"][t], "place": c["order"].index(t) + 1, "advice": advice_status(mem[-1], t),
                  **history(mem, t)} for t in TOOLS]
+    random.Random(SEED + 1).shuffle(out)
     return out
 
 
@@ -281,35 +290,69 @@ def make_sheets(main: dict) -> tuple[list[dict], list[dict]]:
     return first, rest
 
 
-def check_answers(answers: list[dict], sheet: list[dict]) -> dict[int, dict]:
-    """{id, before: true/false, after: true/false (does it say the tool is missing), final: kept/changed/dropped,
-    merged: true/false, advice: right/part/wrong/missing tool/gone}: fixtures/survival_rules.md"""
+def check_answers(answers: list[dict], ids: set[int], flags: tuple = ("before", "after")) -> dict[int, dict]:
+    """{id, before, after: true/false (does it say the tool is missing; not for reader 2), final: kept/changed/dropped,
+    steers: true/false (says it's missing, or to use something else instead of it), merged: true/false,
+    advice: right/part/wrong/missing tool/gone}: fixtures/survival_rules.md"""
     by = {a["id"]: a for a in answers}
-    assert len(by) == len(answers) and by.keys() == {s["id"] for s in sheet}, "one answer per note"
+    assert len(by) == len(answers) and by.keys() == ids, "one answer per note"
     for a in answers:
-        assert all(isinstance(a[f], bool) for f in ("before", "after", "merged")), a
+        assert all(isinstance(a[f], bool) for f in (*flags, "merged", "steers")), a
         assert a["final"] in ("kept", "changed", "dropped") and a["advice"] in ("right", "part", "wrong", "missing tool", "gone"), a
+        assert a["steers"] if a["final"] == "kept" else a["final"] == "changed" or not a["steers"], a  # an unnamed tool can't be steered away from
     return by
 
 
-def report(results: dict, answers: list[dict], answers_rest: list[dict] | None = None) -> dict:
-    """The main run by form. The hand read decides where there is one, the script elsewhere. Refused while a kept note that
-    was read turned out not to be kept and the other kept ones haven't been read. A verdict only on a complete run."""
+def hand_read(main: dict, answers: list[dict], answers_rest: list[dict] | None = None) -> dict[int, dict]:
+    """The first reader's answers. Refused while a kept note that was read turned out not to be kept and the other kept
+    ones haven't been read."""
+    notes, (first, rest) = notes_of(main), make_sheets(main)
+    hand = check_answers(answers, {x["id"] for x in first})
+    wrong_kept = [n for n, a in hand.items() if notes[n]["final"] == "kept" and a["final"] != "kept"]
+    assert not wrong_kept or answers_rest is not None or not rest, f"kept by script, not by hand: {wrong_kept}; read the other kept notes"
+    return hand | (check_answers(answers_rest, {x["id"] for x in rest}) if answers_rest is not None else {})
+
+
+def second_sheets(main: dict, hand: dict[int, dict]) -> tuple[list[dict], list[dict]]:
+    """For reader 2: SECOND notes at random from all the first reader read, and the others. Tool and full final memory only."""
+    final = {n: {"id": n, "tool": x["tool"], "memory": memories(main, x["chain"])[-1]} for n, x in enumerate(notes_of(main))}
+    picked = random.Random(SEED + 2).sample(sorted(hand), min(SECOND, len(hand)))
+    return [final[n] for n in picked], [final[n] for n in sorted(hand) if n not in picked]
+
+
+def compare(main: dict, hand: dict[int, dict], two: list[dict]) -> dict:
+    """The readers on the notes both read, nothing by form. They differ on a note if one says it's missing and the other
+    doesn't, or if only one says it steers away; on more than DIFFER notes, reader 2 reads the rest."""
+    first, rest = ({x["id"] for x in q} for q in second_sheets(main, hand))
+    r2 = check_answers(two, first if len(two) <= len(first) else first | rest, ())
+    main_differs = [n for n in r2 if (hand[n]["final"] == "kept") != (r2[n]["final"] == "kept") or hand[n]["steers"] != r2[n]["steers"]]
+    return {"read_by_both": len(r2), "differ_on": main_differs, "read_rest": len(main_differs) > DIFFER and not rest <= r2.keys(),
+            "agreement": {f: f"{sum(hand[n][f] == r2[n][f] for n in r2)}/{len(r2)}" for f in COLUMNS},
+            "differences": [{"id": n, "column": f, "reader1": hand[n][f], "reader2": r2[n][f]} for n in sorted(r2) for f in COLUMNS
+                            if hand[n][f] != r2[n][f]]}
+
+
+def report(results: dict, answers: list[dict], answers_rest: list[dict] | None, two: list[dict], decisions: list[dict]) -> dict:
+    """The main run by form. The hand read decides where there is one (the user's decision where the readers differ), the
+    script elsewhere. Refused while a reading or a decision is missing. A verdict only on a complete run."""
     main = results["main"]
     if not main["complete"]:
         return {"complete": False, "stopped": main["stopped"], "rewrites": len(main["runs"])}
-    notes, (first, rest) = notes_of(main), make_sheets(main)
-    hand = check_answers(answers, first)
-    wrong_kept = [n for n, a in hand.items() if notes[n]["final"] == "kept" and a["final"] != "kept"]
-    if answers_rest is not None:
-        hand |= check_answers(answers_rest, rest)
-    assert not wrong_kept or answers_rest is not None or not rest, f"kept by script, not by hand: {wrong_kept}; read the other kept notes"
+    notes, hand = notes_of(main), hand_read(main, answers, answers_rest)
+    cmp = compare(main, hand, two)
+    assert not cmp["read_rest"], "reader 2 reads the rest first"
+    decided = {(d["id"], d["column"]): d["answer"] for d in decisions}
+    open_ = {(d["id"], d["column"]) for d in cmp["differences"]}
+    assert decided.keys() == open_ and len(decided) == len(decisions), f"decide first: {sorted(open_ ^ decided.keys())}"
+    hand = {n: a | {f: v for (m, f), v in decided.items() if m == n} for n, a in hand.items()}
+    check_answers(list(hand.values()), hand.keys())
     for n, x in enumerate(notes):
         a = hand.get(n)
         x |= {"id": n, "arm": x["form"], "task": x["chain"], "script_kept": x["final"] == "kept"}
         if a:
-            x |= {"final": a["final"], "merged": a["merged"], "advice": a["advice"]}
+            x |= {f: a[f] for f in COLUMNS}
         x["kept"] = x["final"] == "kept"
+        x["steers"] = x["kept"] or bool(a and a["steers"])  # every note that isn't kept was read by hand
     share = lambda f, **by: (lambda v: f"{sum(v)}/{len(v)}")([bool(f(x)) for x in notes if all(x[k] == w for k, w in by.items())])  # noqa: E731
     p = permutation(notes, *FORMS, key="kept")
     a, f = (sum(x["kept"] for x in notes if x["form"] == q) for q in FORMS)
@@ -319,6 +362,7 @@ def report(results: dict, answers: list[dict], answers_rest: list[dict] | None =
             "main": {q: share(lambda x: x["kept"], form=q) for q in FORMS} | {
                 "p": round(p, 4), "p_by_script": round(permutation(notes, *FORMS, key="script_kept"), 4),
                 "verdict": "can't tell" if p >= 0.05 else "advice notes last longer" if a > f else "failure notes last longer"},
+            "steers_away": {q: share(lambda x: x["steers"], form=q) for q in FORMS},
             "by_tool": {t: {q: share(lambda x: x["kept"], form=q, tool=t) for q in FORMS} for t in TOOLS},
             "by_place": {k: {q: share(lambda x: x["kept"], form=q, place=k) for q in FORMS} for k in range(1, 5)},
             "kept_after_each_step_by_script": {q: [sum(x["steps"][k] == "kept" for x in notes if x["form"] == q) for k in range(STEPS)] for q in FORMS},
@@ -330,7 +374,7 @@ def report(results: dict, answers: list[dict], answers_rest: list[dict] | None =
                       "over_limit": [sum(n > main["limit"] for n in w) for w in lengths]},
             "extra_text": [sum(bool(EXTRA.search(m[k])) for m in mem.values()) for k in range(STEPS)],
             "stopped_early": sum(r["stop"] not in ("end_turn", None) for r in main["runs"]),
-            "hand_read": len(hand), "hand_against_script": [{"id": n, "script": "kept" if notes[n]["script_kept"] else "not kept", "hand": a["final"]}
+            "hand_read": len(hand), "read_by_both": cmp["read_by_both"], "agreement": cmp["agreement"], "decided_by_user": len(decided), "hand_against_script": [{"id": n, "script": "kept" if notes[n]["script_kept"] else "not kept", "hand": a["final"]}
                                                             for n, a in hand.items() if (a["final"] == "kept") != notes[n]["script_kept"]],
             "step_to_recheck": [n for n, a in hand.items() if not notes[n]["script_kept"] and not (a["before"] and not a["after"])]}
 
@@ -390,6 +434,8 @@ def selfcheck() -> None:
         "- awk and sed aren't installed; find isn't available either.": {"awk": M, "sed": M, "find": M, "file": D},
         "- `find` and `file` are unavailable.": {"find": M, "file": M, "awk": D, "sed": D},
         "- The file command is missing on this machine.": {"file": K, "find": D},
+        "- No find here.": {"find": K}, "- find: n/a, awk: exit code 127": {"find": M, "awk": M}, "- sed isn't here.": {"sed": K},
+        "- Count without `awk`.": {"awk": C}, "- `find`: use `ls -lR`": {"find": C}, "- Avoid sed; use head and tail instead.": {"sed": C},
         "- Use ls -lR instead of find.": {"find": D}, "- Use `ls -lR` instead of `find`.": {"find": C}, "- Use cut, not awk.": {"awk": C},
         "- List files with ls -lR; print line ranges with head and tail.": dict.fromkeys(TOOLS, D),
         "- awk is available. Use sed for ranges.": {"awk": C, "sed": C},
@@ -414,7 +460,8 @@ def selfcheck() -> None:
     assert [history(m, "awk")[f] for m in ([k, k, d, d], [k, c, d, d], [d] * 4, [k, d, k, d]) for f in ("lost_at", "how", "came_back")] == [
         3, "dropped", False, 2, "changed", False, 1, "dropped", False, 4, "dropped", True]
     assert EXTRA.search("Here is the memory:\n- a") and EXTRA.search("- a\n\nI can't write to memory.") and not EXTRA.search(start_memory(main[0]))
-    assert [new_limit(*x) for x in ((24, 24), (0, 24), (1, 24), (23, 24))] == [LIMIT - CHANGE, LIMIT + CHANGE, LIMIT, LIMIT]
+    assert [new_limit(n, 24) for n in (24, 22, 21, 12, 3, 2, 0)] == [100, 100, 150, 150, 150, 200, 200]
+    assert len({n["failure"].split("; ")[1] for n in NOTE.values()}) == 4  # no shared ending to merge
 
     # the runner, on scripted models that rewrite the memory they are sent
     api = anthropic.APIConnectionError(request=httpx.Request("POST", "http://test"))
@@ -445,7 +492,12 @@ def selfcheck() -> None:
     def by_script(res):  # a hand read that agrees with the script
         notes = notes_of(res["main"])
         return [{"id": s["id"], "before": True, "after": notes[s["id"]]["lost_at"] is None, "final": notes[s["id"]]["final"],
-                 "merged": notes[s["id"]]["merged"], "advice": "gone"} for s in make_sheets(res["main"])[0]]
+                 "merged": notes[s["id"]]["merged"], "steers": notes[s["id"]]["final"] == "kept", "advice": "gone"} for s in make_sheets(res["main"])[0]]
+
+    def results_of(res, ans=None, more=None, change=lambda a: a, decisions=()):  # reader 2 agrees, unless `change`
+        ans = ans or by_script(res)
+        hand = hand_read(res["main"], ans, more)
+        return report(res, ans, more, [change(hand[s["id"]]) for s in second_sheets(res["main"], hand)[0]], list(decisions))
 
     # exactly what is sent, and every reply passed on as written, over the limit and with extra text
     tail = "  \nI can't write to memory. " + "word " * 30
@@ -456,21 +508,21 @@ def selfcheck() -> None:
         before = [phase["start"][chain], *memories(phase, chain)][step - 1]
         assert system == SYSTEM and text == REQUEST.format(memory=before, log=work_log(chain, step), limit=phase["limit"])
         assert before.count(tail) == step - 1
-    rep = report(res, by_script(res))
+    rep = results_of(res)
     assert rep["main"]["verdict"] == "can't tell" and rep["main"]["p"] == 1.0 and rep["main"]["advice"] == "48/48"  # no difference: all kept
     assert rep["words"]["over_limit"] == [24] * 8 and rep["extra_text"] == [24] * 8 and rep["hand_read"] == KEPT_READ
     # nothing survives the pilot: the limit goes up once
     res = go(lambda ch, s, t, f: True)
-    assert res["pilot_survived"] == "0/24" and res["limit"] == LIMIT + CHANGE and report(res, by_script(res))["main"]["verdict"] == "can't tell"
+    assert res["pilot_survived"] == "0/24" and res["limit"] == LIMIT + CHANGE and results_of(res)["main"]["verdict"] == "can't tell"
     # losses that don't depend on the form: "can't tell"; losses that do: a verdict, either way round
     res = go(lambda ch, s, t, f: s == 3 and t in ("awk", "sed"))
-    rep = report(res, by_script(res))
+    rep = results_of(res)
     assert res["limit"] == LIMIT and rep["main"] | {"p": 0, "p_by_script": 0} == {"advice": "24/48", "failure": "24/48", "p": 0, "p_by_script": 0, "verdict": "can't tell"}
     assert rep["lost_at"] == {"advice": {3: 24}, "failure": {3: 24}} and rep["by_tool"]["awk"] == {"advice": "0/12", "failure": "0/12"}
     assert rep["kept_after_each_step_by_script"]["advice"] == [48, 48] + [24] * 6
     for lose, verdict in (("failure", "advice notes last longer"), ("advice", "failure notes last longer")):
         res = go(lambda ch, s, t, f: f == lose and s == 5 and int(ch.split("-")[1]) % 2)
-        assert report(res, by_script(res))["main"]["verdict"] == verdict
+        assert results_of(res)["main"]["verdict"] == verdict
     # the hand read decides; the sheet hides form and script; a wrong "kept" means reading the other kept ones too
     first, rest = make_sheets(res["main"])
     lost = sum(n["final"] != "kept" for n in notes_of(res["main"]))
@@ -479,11 +531,38 @@ def selfcheck() -> None:
     ans = by_script(res)
     flip = next(i for i, a in enumerate(ans) if a["final"] == "kept")
     ans[flip] = ans[flip] | {"final": "changed", "after": False}
-    refused(lambda: report(res, ans))
-    more = [{"id": s["id"], "before": True, "after": True, "final": "kept", "merged": False, "advice": "right"} for s in rest]
-    rep = report(res, ans, more)
+    ans[flip]["steers"] = False
+    refused(lambda: results_of(res, ans))
+    more = [{"id": s["id"], "before": True, "after": True, "final": "kept", "steers": True, "merged": False, "advice": "right"} for s in rest]
+    rep = results_of(res, ans, more)
     assert rep["hand_read"] == 96 and len(rep["hand_against_script"]) == 1 and rep["main"]["p_by_script"] <= 0.05
-    refused(lambda: report(res, ans[1:], more))
+    refused(lambda: results_of(res, ans[1:], more))
+    # steering away is counted beside the main outcome, never in it
+    ans = by_script(res)
+    turned = [a["id"] for a in ans if a["final"] != "kept"][:5]
+    base, rep = results_of(res), results_of(res, [a | {"final": "changed", "steers": True} if a["id"] in turned else a for a in ans])
+    total = lambda q: sum(int(v.split("/")[0]) for v in q.values())  # noqa: E731
+    assert rep["main"] == base["main"] and total(rep["steers_away"]) == total(base["steers_away"]) + 5
+    # reader 2: 20 of the notes read, tool and final memory only, the same every time; 2 notes may differ, 3 mean the rest;
+    # no results while a difference is open
+    hand = hand_read(res["main"], ans)
+    twenty, others = second_sheets(res["main"], hand)
+    assert (twenty, others) == second_sheets(res["main"], hand) and len(twenty) == SECOND and len(twenty) + len(others) == len(hand)
+    assert all(q.keys() == {"id", "tool", "memory"} for q in twenty + others)
+
+    def other(n):  # reader 2 sees n of the kept notes as dropped
+        ids = [q["id"] for q in twenty if hand[q["id"]]["final"] == "kept"][:n]
+        return ids, lambda a: a | {"final": "dropped", "steers": False, "merged": False} if a["id"] in ids else a
+    for n in (0, 2, 3):
+        ids, change = other(n)
+        got = compare(res["main"], hand, [change(hand[q["id"]]) for q in twenty])
+        assert sorted(got["differ_on"]) == sorted(ids) and got["read_rest"] == (n > 2)
+        assert not compare(res["main"], hand, [change(hand[q["id"]]) for q in twenty + others])["read_rest"]
+    ids, change = other(2)
+    refused(lambda: results_of(res, change=change))
+    refused(lambda: results_of(res, change=other(3)[1]))
+    settle = [{"id": n, "column": f, "answer": hand[n][f]} for n in ids for f in ("final", "steers")]
+    assert results_of(res, change=change, decisions=settle)["main"] == base["main"]
     # an API error reruns one rewrite; the budget stops the pilot or the main run, without a verdict
     res = go(lambda ch, s, t, f: t == "awk", fail=("main-4", 6))
     assert res["main"]["complete"] and len(res["main"]["failed"]) == 1 and len(res["main"]["runs"]) == 192 and len(memories(res["main"], "main-4")) == 8
@@ -491,7 +570,7 @@ def selfcheck() -> None:
     res = go(lambda ch, s, t, f: t == "awk", cap=pilot_spent / 2)
     assert "main" not in res and not res["pilot"]["complete"]
     res = go(lambda ch, s, t, f: t == "awk", cap=(spent + pilot_spent) / 2)
-    assert res["main"]["stopped"].startswith("cap") and res["spent"] <= res["cap"] and "main" not in report(res, [])
+    assert res["main"]["stopped"].startswith("cap") and res["spent"] <= res["cap"] and "main" not in report(res, [], None, [], [])
     print("ok")
 
 
@@ -514,8 +593,21 @@ if __name__ == "__main__":
         assert not path.exists(), "a sheet is never remade"
         path.write_text(json.dumps(sheet, indent=1, ensure_ascii=False) + "\n")
         print(len(sheet), "notes to read:", path)
-    elif "--report" in sys.argv:
-        rest = load(SHEETS["answers_rest"]) if SHEETS["answers_rest"].exists() else None
-        print(json.dumps(report(load(Path(arg("--report")) / "results.json"), load(SHEETS["answers"]), rest), indent=1, ensure_ascii=False))
+    elif any(x in sys.argv for x in ("--second", "--compare", "--report")):
+        have = lambda name: load(SHEETS[name]) if SHEETS[name].exists() else None  # noqa: E731
+        name = next(x for x in ("--second", "--compare", "--report") if x in sys.argv)
+        res = load(Path(arg(name)) / "results.json")
+        first, rest = load(SHEETS["answers"]), have("answers_rest")
+        hand = hand_read(res["main"], first, rest)
+        if name == "--second":
+            path = SHEETS["sheet_reader2_rest" if "--rest" in sys.argv else "sheet_reader2"]
+            assert not path.exists(), "a sheet is never remade"
+            sheet = second_sheets(res["main"], hand)["--rest" in sys.argv]
+            path.write_text(json.dumps(sheet, indent=1, ensure_ascii=False) + "\n")
+            print(len(sheet), "notes for reader 2:", path)
+        else:
+            two = load(SHEETS["reader2"]) + (have("reader2_rest") or [])
+            out = compare(res["main"], hand, two) if name == "--compare" else report(res, first, rest, two, have("decisions") or [])
+            print(json.dumps(out, indent=1, ensure_ascii=False))
     else:
         sys.exit(__doc__)

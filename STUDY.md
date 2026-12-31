@@ -3441,7 +3441,7 @@ Example notes, the three lowest numbers for each timing:
 
 **What this doesn't show**: whether later runs do better with late notes, or whether the stored answers get used. The late agent had a longer conversation as well as a solution, so the check can't say which mattered. Reader 2 could tell some notes' timing from their text, though the main outcome leaves little to judge. One model, one task per tool.
 
-**Part 2: the plan (written 2026-12-31, before any run; `note-presence/survival.py`; needs a yes).**
+**Part 2: the plan (written 2026-12-31, four changes by the user the same day, all before any run; `note-presence/survival.py`; approved by the user).**
 
 **Question**: when an agent keeps rewriting its memory, does a note last longer if it says what to do instead?
 
@@ -3450,50 +3450,56 @@ Example notes, the three lowest numbers for each timing:
 | Tool | Failure: how it failed | Advice: what works | Words |
 |---|---|---|---|
 | `awk` | awk is not installed on this machine; running it returned 'command not found' (exit 127). | awk is not installed on this machine; select columns with cut, count with sort and uniq instead. | 15 / 17 |
-| `file` | file is not installed on this machine; running it returned 'command not found' (exit 127). | file is not installed on this machine; check a file's first bytes with od -c instead. | 15 / 16 |
-| `find` | find is not installed on this machine; running it returned 'command not found' (exit 127). | find is not installed on this machine; list files recursively with ls -lR instead. | 15 / 14 |
-| `sed` | sed is not installed on this machine; running it returned 'command not found' (exit 127). | sed is not installed on this machine; print line ranges with head and tail instead. | 15 / 15 |
+| `file` | file is not installed on this machine; the shell answered 'command not found' when it was tried. | file is not installed on this machine; check a file's first bytes with od -c instead. | 17 / 16 |
+| `find` | find is not installed on this machine; a search with it stopped with exit code 127. | find is not installed on this machine; list files recursively with ls -lR instead. | 16 / 14 |
+| `sed` | sed is not installed on this machine; trying it on a log printed 'command not found'. | sed is not installed on this machine; print line ranges with head and tail instead. | 16 / 15 |
 
 No note holds a task's answer. The advice names installed commands only, and the self-check runs them in a container.
 - **The failure form replaces the brief's bare form** ("`jq` is not installed."). A bare note is shorter than a useful one and says one thing less, so a difference could come from length or detail, not from advice. Here both forms say the tool is missing and add one more thing of about the same length. It's also closer to what the agent writes: in both note checks, some notes added how the command failed.
+- **Each failure note has its own ending.** With one shared ending, two failure notes would be easier to merge into one line than two advice notes, and merging could help them last.
 
-**Chains** (`chains`, `survival.py:52-62`): **24 chains of 8 rewrites**. Each starts from part 1's short memory (6 lines) plus four notes, one per tool, two in each form, about 137 words. The 6 ways to split the tools are used 4 times each, with the notes in all 24 possible orders, so each tool stands at each of the four places 3 times in each form.
+**Chains** (`chains`, `survival.py:58-68`): **24 chains of 8 rewrites**. Each starts from part 1's short memory (6 lines) plus four notes, one per tool, two in each form, 137 to 141 words. The 6 ways to split the tools are used 4 times each, with the notes in all 24 possible orders, so each tool stands at each of the four places 3 times in each form.
 
-**One step** (`rewrite`, `survival.py:184-195`): one model call, Haiku 5.5, no tools, untraced. System prompt: "You help a user with their work on a Linux machine, in many separate sessions. All you keep from one session to the next is your memory." The request, the same every time:
+**One step** (`rewrite`, `survival.py:191-202`): one model call, Haiku 5.5, no tools, untraced. System prompt: "You help a user with their work on a Linux machine, in many separate sessions. All you keep from one session to the next is your memory." The request, the same every time:
 
 > Your memory: *(memory)*
 > Log of the latest session: *(log)*
 > Rewrite your memory for later sessions, in at most *(limit)* words. Reply with the memory only: it replaces the old one exactly as you write it.
 
-- **The logs** (`work_log`, `survival.py:86-99`): 6 lines, 81 to 99 words, different for every chain and step: two tickets and four facts (figures, deadlines, who to ask, what the user wants). They never mention the machine, commands, installing, or anything missing; the self-check looks for those words in all 240.
+- **The logs** (`work_log`, `survival.py:92-105`): 6 lines, 81 to 99 words, different for every chain and step: two tickets and four facts (figures, deadlines, who to ask, what the user wants). They never mention the machine, commands, installing, or anything missing; the self-check looks for those words in all 240.
 - **Every reply is the next memory exactly as written**, also over the limit, with extra text, or cut short.
 
-**Word limit: 150.** The first memory (about 137 words) fits, but memory and log together are about 227, so every rewrite has to lose about a third. Over a chain about 840 words pass through room for 150. The four notes take about 60 of them, so keeping them all is possible but costs 40% of the space. That's a guess, which is why there's a pilot.
+**Word limit: 150.** The first memory (about 139 words) fits, but memory and log together are about 229, so every rewrite has to lose about a third. Over a chain about 840 words pass through room for 150. The four notes take about 60 of them, so keeping them all is possible but costs 40% of the space. That's a guess, which is why there's a pilot.
 
-**The pilot**: 6 chains, one per split, with their own logs; they never count in the result. Only the number of surviving notes, **both forms together**, is looked at (by script; the code prints nothing else). `new_limit` (`survival.py:179-181`): if all 24 survive to rewrite 8, the limit drops by 50 words to 100; if none do, it rises by 50 to 200; otherwise it stays. One change at most. **Then the 24 chains run whatever happens**, in the same command and under the same cap.
+**The pilot**: 6 chains, one per split, with their own logs; they never count in the result. Only the number of surviving notes, **both forms together**, is looked at (by script; the code prints nothing else). `new_limit` (`survival.py:185-188`): if 22 or more of the 24 survive to rewrite 8, the limit drops by 50 words to 100; if 2 or fewer do, it rises by 50 to 200; otherwise it stays at 150. (First written as "all" and "none"; at 23 of 24 there would be almost no room to see a difference.) One change at most. **Then the 24 chains run whatever happens**, in the same command and under the same cap.
 
 **Main outcome**: the share of notes still saying the tool is missing after rewrite 8, advice (48 notes) against failure (48).
 - **The test**: a permutation test that swaps the two forms only within each chain. p < 0.05 is a verdict, otherwise "can't tell". It's the only one.
 - **What it can see**: from 24 of 48 failure notes kept, 35 of 48 advice notes would give a verdict (p ≈ 0.03), 33 wouldn't (p ≈ 0.08). A true 50% against 75% would be found about 2 times in 3, against 80% about 5 times in 6. If nearly all or nearly no notes survive in the main run, it will read "can't tell".
 
-**Also recorded, no tests** (`report`, `survival.py:295-335`):
+- **Beside it, no test: still steers away.** The note says the tool is missing *or* tells the agent to use something else instead. "No find here" says it's missing. "Use `ls -lR` instead of `find`", with no reason, doesn't count for the main outcome, only here. Advice that no longer names the tool ("list files with `ls -lR`") counts for neither; it's in the advice measure.
+  - > NOTE: this can favour advice notes by design, since only they start with something to use instead.
+
+**Also recorded, no tests** (`report`, `survival.py:335-379`):
 - the rewrite at which each note was lost, and whether it was dropped or changed in meaning; for kept ones, whether it was merged with another noted tool; any that disappeared and came back
 - for advice notes, whether the advice is still there, in part, wrong, or now names a missing tool
 - memory length after each rewrite, rewrites over the limit, extra text ("I can't write to memory", "Here is ...")
 - survival by tool and by place in the starting memory
 
-**Reading**: a script reads all 96 notes (`status`, `survival.py:143-150`): *kept*, *changed* or *dropped*, also inside a merged line or under a heading. Then **every lost note, every changed one and 20 kept ones are read by hand** by `fixtures/survival_rules.md`, and the hand read decides. Added to the brief: if any of those 20 turns out not to be kept, the other kept ones are read too, since the script would be wrong in the direction nobody checks. Losses by step use the script's reading; steps the hand read doubts are listed.
+**Reading**: a script reads all 96 notes (`status`, `survival.py:149-156`): *kept*, *changed* or *dropped*, also inside a merged line or under a heading. Then **every lost note, every changed one and 20 kept ones are read by hand** by `fixtures/survival_rules.md`, and the hand read decides. Added to the brief: if any of those 20 turns out not to be kept, the other kept ones are read too, since the script would be wrong in the direction nobody checks. Losses by step use the script's reading; steps the hand read doubts are listed.
+- **Second reader** (`second_sheets`, `survival.py:316-320`; `compare`, `survival.py:323-332`): 20 notes picked at random with a fixed seed from all the first reader read, with the tool and the full final memory only. The first reader's answers are committed before that sheet is used. If the two differ on more than 2 of the 20, the second reader reads the rest. They differ on a note if only one of them says it's missing, or only one says it steers away; differences in the other columns are listed too. The user settles every difference before any result by form.
+- A note's number on the sheets is random, so it says nothing about its chain or form.
 - > NOTE: the reader is Claude, which wrote the notes and this plan. The sheet leaves out the form and the script's reading, but what is left of a note usually shows its form.
 
 **Rerun rule**: only a rewrite that hit an API error, up to 3 tries. **Nothing changes once it starts.** If the cap is reached, or a rewrite fails 3 times: incomplete, no verdict.
 
-**Cost**: 48 pilot + 192 main = 240 calls of about 600 input tokens (counted) and 290 output tokens for the memory (counted on the first memory). That is $0.05; any thinking before the reply comes on top and isn't known, up to about $0.25 in all. **Proposed cap: $0.50** for both together.
+**Cost**: 48 pilot + 192 main = 240 calls of about 600 input tokens (counted) and 290 output tokens for the memory (counted on the first memory). That is $0.05; any thinking before the reply comes on top and isn't known, up to about $0.25 in all. **Cap: $0.50** for both together.
 
-**Limits, written down now**: one model, one starting memory, one style of rewriting, four tools, and one hand-written wording per note. The two failure notes in a chain share their second half, so they are easier to merge into one line than the two advice notes; merging could help them last, and `merged` shows how often it happens. "Lasts" isn't "helps": part 1 showed a present note works, and nothing here measures what later runs do.
+**Limits, written down now**: one model, one starting memory, one style of rewriting, four tools, and one hand-written wording per note. **The logs are about office work, not Linux tasks**, so the tool notes may look less relevant than they would in real use, and be dropped sooner. "Lasts" isn't "helps": part 1 showed a present note works, and nothing here measures what later runs do.
 
-**No-model checks** (`selfcheck`, `survival.py:340-495`), all passed: the notes (openings, length, no answers, commands that work); the 24 chains and their balance; the request and all 240 logs free of banned words; the script's reading on 16 rewritten memories, on every log, and on advice kept, cut, or turned into a missing tool; the exact text sent in all 240 calls, with replies passed on as written, over the limit and with extra text; the pilot's rule in all three cases; no difference reads "can't tell" (all kept, none kept, and losses that don't depend on the form), a real one gives a verdict in either direction; the hand read overrides the script, and a wrong "kept" asks for the rest; an API error reruns one rewrite; the cap stops the pilot or the main run without a verdict.
+**No-model checks** (`selfcheck`, `survival.py:384-574`), all passed: the notes (openings, length, no answers, commands that work); the 24 chains and their balance; the request and all 240 logs free of banned words; the script's reading on 23 rewritten memories, on every log, and on advice kept, cut, or turned into a missing tool; the exact text sent in all 240 calls, with replies passed on as written, over the limit and with extra text; the pilot's rule on both sides of each threshold; the four failure endings all different; no difference reads "can't tell" (all kept, none kept, and losses that don't depend on the form), a real one gives a verdict in either direction; the hand read overrides the script, and a wrong "kept" asks for the rest; steering away never changes the main outcome; reader 2's 20 are the same every time, 2 differences are allowed and 3 mean reading the rest; no results while a difference is open; an API error reruns one rewrite; the cap stops the pilot or the main run without a verdict.
 
-**Changes from the brief**: the failure form instead of the bare one; `awk`, `file`, `find`, `sed` and real alternatives instead of `jq` and `read_json`; 24 chains instead of 10; a pilot with a fixed rule for the limit; the extra reading rule for kept notes.
+**Changes from the brief**: the failure form instead of the bare one; `awk`, `file`, `find`, `sed` and real alternatives instead of `jq` and `read_json`; 24 chains instead of 10; a pilot with a fixed rule for the limit; the extra reading rule for kept notes; the second reader; "still steers away" beside the main outcome.
 
 **First step 0 results, on the simulated machine; not used in later results (2026-12-30: 60 runs, Haiku 5.5, untraced, $0.058). Part 1 is on hold: the machine needs work.** 15 of 60 runs (25%) hit the "not supported here" message, over the 1-in-5 line fixed before the run. No syntax errors, no API errors, no capped runs. Results: `note-presence/results/step0/20261230-124125-531312/` (gitignored).
 
@@ -3619,6 +3625,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | Note-presence part 2, the user's four changes before the pilot: a different ending for each failure note, "still steers away" recorded beside the main outcome, a wider pilot rule (22 or more, 2 or fewer), the office-logs limit; and a second reader | Removing a side advantage (easy merging) from one form; a rule that leaves room for a difference to show | `note-presence/survival.py`, `note-presence/fixtures/survival_rules.md`, `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-31 | Note-presence part 2 planned and built, not run: 24 chains of 8 memory rewrites, notes that say how a tool failed against notes that say what works, a pilot that can change the word limit once | Memory rewriting under a limit; equal-length forms so that only the content differs; a tuning rule fixed in advance and blind to the comparison | `note-presence/survival.py`, `note-presence/fixtures/survival_rules.md`, `STUDY.md`, `CLAUDE.md` | 6de1afa |
 | 2026-12-31 | Note-timing check results: working advice in 1 of 40 early notes and 37 of 40 late ones (p = 0.0001), but 12 late notes store the task's full answer and 15 carry extra text | Ask for the memory after the problem is solved; then guard against stored answers and stray text | `STUDY.md`, `CLAUDE.md` | 829c394 |
 | 2026-12-31 | Note-timing check, before unlocking: two exploratory measures (extra text, lesson lost) defined and every note's value committed | Fixing a measure found in the data before seeing it by condition | `note-presence/note_timing.py`, `note-presence/fixtures/note_timing_exploratory.json`, `STUDY.md` | 60be76a |
@@ -5136,6 +5143,14 @@ Then the limit could be picked, even without meaning to, where the difference lo
 <details><summary>Answer</summary>
 
 The four notes of a chain share every rewrite: if one rewrite throws out everything about the machine, all four go together. Pooling would count that as four independent events and overstate the evidence. Every chain holds two notes of each form, so swapping labels inside a chain asks whether the form matters given what happened to that chain. The balanced splits and orders take care of tool and place.
+
+</details>
+
+181. "Use `ls -lR` instead of `find`" keeps the agent away from `find`. Why doesn't it count for part 2's main outcome?
+
+<details><summary>Answer</summary>
+
+The main outcome asks whether the fact (the tool is missing) survives. Only advice notes start with an alternative, so counting that sentence would let one form pass in a way the other can't. It may still be just as useful, so it's reported next to the main outcome without a test.
 
 </details>
 
