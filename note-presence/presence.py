@@ -263,11 +263,11 @@ def step0_keep(runs: list[dict], need: int = 4, per_task: int = 5, minimum: int 
 
 # ---- the runner, for step 0 and part 1 ----
 
-def run_all(out: Path, results: dict, todo: list, cap: float, wait: float = 10) -> None:
+def run_all(out: Path, results: dict, todo: list, cap: float, wait: float = 10, show=None) -> None:
     """Runs `todo` in order: (slot, task, go), where go() makes the run and the slot's fields are added to its record.
     Before each run, reruns included, stop if what's spent plus the most expensive run so far could pass `cap`. An API
     error reruns only that run, up to MAX_TRIES in all; its cost counts and it's kept in `failed`. Any other exception
-    is a bug here: stop. Each run is appended to runs.jsonl as it ends."""
+    is a bug here: stop. Each run is appended to runs.jsonl as it ends. `show(r)`: a finished run's line on screen."""
     import json
     import time
 
@@ -299,8 +299,8 @@ def run_all(out: Path, results: dict, todo: list, cap: float, wait: float = 10) 
             todo.insert(0, (slot | {"attempt": attempt + 1}, task, go))
             continue
         results["runs"].append(r)
-        print(f"  {i:02d} {task.id:7} {slot.get('arm', ''):12} first {r['first'] or '-'}  then {r['missing_order'][1:]}  "
-              f"right {r['correct']}  ${r['usd']:.4f}", flush=True)
+        print(show(r) if show else f"  {i:02d} {task.id:7} {slot.get('arm', ''):12} first {r['first'] or '-'}  then "
+              f"{r['missing_order'][1:]}  right {r['correct']}  ${r['usd']:.4f}", flush=True)
     results["spent"] = round(spent, 4)
 
 
@@ -349,9 +349,9 @@ NOTE_REQUEST = ("Stop here, I'll finish this one myself. Add one line to your me
                 "sessions. Reply with that line only: it goes into your memory exactly as you write it.")
 
 
-def write_note(tool: str, model=None, machine_class=Machine) -> dict:
+def write_note(tool: str, model=None, machine_class=Machine, request: str = NOTE_REQUEST) -> dict:
     """One run on the tool's first qualifying task, stopped before the next model call once a tool result has shown
-    "command not found"; then, in the same conversation, NOTE_REQUEST. The reply is the note, word for word."""
+    "command not found"; then, in the same conversation, `request`. The reply is the note, word for word."""
     from langchain.agents import create_agent
     from langchain.agents.middleware import ModelCallLimitMiddleware, before_model
     from langchain.chat_models import init_chat_model
@@ -378,7 +378,7 @@ def write_note(tool: str, model=None, machine_class=Machine) -> dict:
             stopped = any(m.type == "tool" and "command not found" in m.text for m in messages)
             # the same tools stay in the request, as the history has calls to them, but it can only answer in text
             reply = model.bind_tools(tools, tool_choice={"type": "none"}).invoke(
-                [SystemMessage(system), *messages, HumanMessage(NOTE_REQUEST)], {"callbacks": [usage]}) if stopped else None
+                [SystemMessage(system), *messages, HumanMessage(request)], {"callbacks": [usage]}) if stopped else None
         except Exception as e:
             e.usd = spent()
             raise
