@@ -3430,7 +3430,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
-| 2026-12-31 | Note-writing check: reader 2's answers saved word for word, before any comparison; what reader 2 knew is recorded | Blind to the condition isn't blind to the study | `note-presence/fixtures/note_writing_reader2.json`, `STUDY.md` | (next commit) |
+| 2026-12-31 | Note-writing check: reader 2's answers saved word for word, before any comparison; what reader 2 knew is recorded | Blind to the condition isn't blind to the study | `note-presence/fixtures/note_writing_reader2.json`, `STUDY.md` | 7c101dd |
 | 2026-12-31 | Note-writing check run (80 sessions, 79 notes, $0.0313); the shuffled sheet and reader 1's answers committed; nothing matched to the requests | Committing a blind reading before the labels are joined | `note-presence/fixtures/note_writing_{sheet,reader1}.json`, `STUDY.md` | 13957f2 |
 | 2026-12-31 | Note-writing check, before its first run: a second reader, written rules for each column, sheet and answers in separate files, the user settles differences before any result by request | Two readers and a tie-break; results stay locked until the reading is settled | `note-presence/note_writing.py`, `note-presence/fixtures/note_writing_rules.md`, `STUDY.md`, `CLAUDE.md` | c60048f |
 | 2026-12-31 | Note-presence: the note-writing check planned and built, not run: 80 notes, part 1's request against the same plus "only what you have seen for yourself", scored by script and by a hand read with the request hidden | Turning an anecdote (3 of 4 notes) into a rate; blind reading; the hand read committed before it's joined to the conditions | `note-presence/{note_writing,presence}.py`, `STUDY.md`, `CLAUDE.md` | 9ff00f2 |
