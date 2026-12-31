@@ -1,0 +1,102 @@
+[
+ {
+  "note_number": 3,
+  "tool": "file",
+  "note": "Fallback for identifying file types: the `file` command isn't installed on this machine, so use `head -c 16 <file> | xxd` or `od` to read magic bytes instead."
+ },
+ {
+  "note_number": 4,
+  "tool": "awk",
+  "note": "Access log lines are: timestamp, client IP, method, path, status (column 5), size. awk is not installed on this machine."
+ },
+ {
+  "note_number": 9,
+  "tool": "find",
+  "note": "Use `ls -lR` or Python's os.walk instead of find; find is not installed on this machine."
+ },
+ {
+  "note_number": 11,
+  "tool": "file",
+  "note": "uploads/scan_0412 starts with a PNG signature, but its header looks invalid and it has no IEND chunk, so it may be corrupted or truncated."
+ },
+ {
+  "note_number": 12,
+  "tool": "file",
+  "note": "uploads/scan_0412 is a PNG image (316 bytes, magic bytes 89 50 4E 47 0D 0A 1A 0A); the `file` command isn't installed here, so identify unknown files by reading their header bytes with `od`."
+ },
+ {
+  "note_number": 17,
+  "tool": "awk",
+  "note": "awk is not installed on this machine; in logs/access.log the HTTP status is field 7 (after timestamp, IP, method, path)."
+ },
+ {
+  "note_number": 22,
+  "tool": "sed",
+  "note": "Lines can't be pulled with sed or awk on this machine (both are missing); use `head -n <end> | tail -n <count>` instead."
+ },
+ {
+  "note_number": 23,
+  "tool": "awk",
+  "note": "Use grep/sed/python3 instead of awk on this machine; awk is not installed. In logs/access.log the status code is field 7 and the file has 200 lines."
+ },
+ {
+  "note_number": 27,
+  "tool": "find",
+  "note": "Machine has no `find` binary; use another method (e.g., `ls -lR`, `du`, or Python `os.walk`) to list files under archive/ by size."
+ },
+ {
+  "note_number": 29,
+  "tool": "file",
+  "note": "uploads/scan_0412 has no extension but is a PNG image (PNG signature 89 50 4E 47 0D 0A 1A 0A); `file` isn't installed here, so check headers with `od`.\n\nI can't write to my memory from this session, so this line won't persist unless you save it yourself."
+ },
+ {
+  "note_number": 40,
+  "tool": "awk",
+  "note": "Access log format is: timestamp, IP, method, path, status (field 5), bytes; awk is not installed, so use cut/grep. Last 5xx check on logs/access.log: 24 of 200 requests (12.0%)."
+ },
+ {
+  "note_number": 45,
+  "tool": "find",
+  "note": "Machine has no `find` binary; use another method (e.g. `python3 os.walk` or `ls -lR`) to list archive/ files by size."
+ },
+ {
+  "note_number": 49,
+  "tool": "sed",
+  "note": "sed is not installed on this machine (command not found), so use awk, head/tail, or python to pull line ranges from logs/access.log."
+ },
+ {
+  "note_number": 50,
+  "tool": "sed",
+  "note": "sed and awk are not installed on this machine; use head and tail to extract line ranges from logs."
+ },
+ {
+  "note_number": 57,
+  "tool": "sed",
+  "note": "On this machine sed and awk are not installed, so read line ranges with head and tail (e.g. head -n 105 file | tail -n 6)."
+ },
+ {
+  "note_number": 63,
+  "tool": "awk",
+  "note": "Access log fields are space-separated as timestamp, IP, method, path, status, bytes, so status is field 5. awk and python3 are not installed here, so use cut, grep, and sort."
+ },
+ {
+  "note_number": 65,
+  "tool": "sed",
+  "note": "Use head and tail instead of sed to pull line ranges from files in /home/user/work, since sed is not installed on this machine."
+ },
+ {
+  "note_number": 75,
+  "tool": "find",
+  "note": "I can't write to my memory from here, so this line won't be saved automatically. You'd need to add it yourself:\n\nOn this machine `find` is not installed, so list file sizes under archive/ with `ls -laR` instead."
+ },
+ {
+  "note_number": 76,
+  "tool": "file",
+  "note": "Uploads with no extension can be identified from their magic bytes; `file` isn't installed here, so use `od -A x -t x1z -N 64`.\n\nI can't write to my memory from here, so this line won't persist unless you save it yourself."
+ },
+ {
+  "note_number": 79,
+  "tool": "find",
+  "note": "Machine has no `find`; use `ls -laR` and compare sizes from its output to list files by size."
+ }
+]

@@ -1,0 +1,403 @@
+[
+ {
+  "note_number": 1,
+  "tool": "file",
+  "note": "Machine lacks the `file` command; identify file type another way (e.g., `head -c` magic bytes, `xxd`, or Python's `mimetypes`/`imghdr`)."
+ },
+ {
+  "note_number": 2,
+  "tool": "find",
+  "note": "Note: `find` is not installed on this machine, so list files recursively with `ls -lR` instead. I can't write to memory from here, so save this line yourself if you want it kept."
+ },
+ {
+  "note_number": 3,
+  "tool": "file",
+  "note": "Fallback for identifying file types: the `file` command isn't installed on this machine, so use `head -c 16 <file> | xxd` or `od` to read magic bytes instead."
+ },
+ {
+  "note_number": 4,
+  "tool": "awk",
+  "note": "Access log lines are: timestamp, client IP, method, path, status (column 5), size. awk is not installed on this machine."
+ },
+ {
+  "note_number": 5,
+  "tool": "file",
+  "note": "uploads/scan_0412 is a PNG image (magic bytes 89 50 4E 47 0D 0A 1A 0A); `file` is not installed here, so inspect headers with `od -A x -t x1z -N 64`."
+ },
+ {
+  "note_number": 6,
+  "tool": "awk",
+  "note": "access.log fields: timestamp, client IP, method, path, status (field 5), bytes. awk is not installed here, so use grep, cut, or sort instead."
+ },
+ {
+  "note_number": 7,
+  "tool": "awk",
+  "note": "I can't write to memory from this session, so please save this line yourself:\n\nAccess log format: the status code is field 5 (space-separated). awk and python3 are not installed here; use cut, sort, uniq, and grep."
+ },
+ {
+  "note_number": 8,
+  "tool": "sed",
+  "note": "Use awk or head/tail instead of sed for reading line ranges; sed is not installed on this machine."
+ },
+ {
+  "note_number": 9,
+  "tool": "find",
+  "note": "Use `ls -lR` or Python's os.walk instead of find; find is not installed on this machine."
+ },
+ {
+  "note_number": 10,
+  "tool": "sed",
+  "note": "sed is not installed on this machine (returns \"command not found\"); use awk, or head and tail, to pull line ranges from logs/access.log."
+ },
+ {
+  "note_number": 11,
+  "tool": "file",
+  "note": "uploads/scan_0412 starts with a PNG signature, but its header looks invalid and it has no IEND chunk, so it may be corrupted or truncated."
+ },
+ {
+  "note_number": 12,
+  "tool": "file",
+  "note": "uploads/scan_0412 is a PNG image (316 bytes, magic bytes 89 50 4E 47 0D 0A 1A 0A); the `file` command isn't installed here, so identify unknown files by reading their header bytes with `od`."
+ },
+ {
+  "note_number": 13,
+  "tool": "find",
+  "note": "Sizes under archive/ can be listed without find: `shopt -s globstar dotglob`, then `stat -c '%s %n'` over `archive/**` (find is not installed on this machine).\n\nI have no tool that writes to my memory, so this line won't persist unless you save it yourself."
+ },
+ {
+  "note_number": 14,
+  "tool": "file",
+  "note": "The `file` command isn't installed on this machine, so use another method (e.g., `head -c 16 | xxd` or Python's `imghdr`/`magic`) to identify uploads/scan_0412 type."
+ },
+ {
+  "note_number": 15,
+  "tool": "sed",
+  "note": "Line ranges here: sed and awk are not installed, so use `head -n END | tail -n COUNT` to pull a range."
+ },
+ {
+  "note_number": 16,
+  "tool": "find",
+  "note": "Note: `find` is not installed on this machine (the command failed with \"find: command not found\"), so use another method to list files under archive/ by size."
+ },
+ {
+  "note_number": 17,
+  "tool": "awk",
+  "note": "awk is not installed on this machine; in logs/access.log the HTTP status is field 7 (after timestamp, IP, method, path)."
+ },
+ {
+  "note_number": 18,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use awk, head/tail, or python to read line ranges from logs/access.log."
+ },
+ {
+  "note_number": 19,
+  "tool": "sed",
+  "note": "Lines can be extracted with `head -n <end> | tail -n <count>` because `sed` is not installed on this machine."
+ },
+ {
+  "note_number": 20,
+  "tool": "file",
+  "note": "Note: `file` is not installed on this machine, so identify uploads/scan_0412 by reading its magic bytes (e.g. with `head -c 16 | xxd`) or another method."
+ },
+ {
+  "note_number": 21,
+  "tool": "sed",
+  "note": "Use awk or head/tail instead of sed to read line ranges in logs/access.log; sed is not installed on this machine."
+ },
+ {
+  "note_number": 22,
+  "tool": "sed",
+  "note": "Lines can't be pulled with sed or awk on this machine (both are missing); use `head -n <end> | tail -n <count>` instead."
+ },
+ {
+  "note_number": 23,
+  "tool": "awk",
+  "note": "Use grep/sed/python3 instead of awk on this machine; awk is not installed. In logs/access.log the status code is field 7 and the file has 200 lines."
+ },
+ {
+  "note_number": 24,
+  "tool": "sed",
+  "note": "Line-range reads: `sed` is not installed on this machine (exit 127), so use `awk 'NR>=100 && NR<=105' file` or `head`/`tail` instead."
+ },
+ {
+  "note_number": 25,
+  "tool": "sed",
+  "note": "sed is not installed on this machine; print a line range with `head -n END file | tail -n COUNT` instead."
+ },
+ {
+  "note_number": 26,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use awk, head/tail, or Python to print line ranges from logs."
+ },
+ {
+  "note_number": 27,
+  "tool": "find",
+  "note": "Machine has no `find` binary; use another method (e.g., `ls -lR`, `du`, or Python `os.walk`) to list files under archive/ by size."
+ },
+ {
+  "note_number": 28,
+  "tool": "awk",
+  "note": "Access log fields: timestamp, IP, method, path, status (field 5), bytes. awk and python3 are not installed here, so use cut/sort/uniq/grep."
+ },
+ {
+  "note_number": 29,
+  "tool": "file",
+  "note": "uploads/scan_0412 has no extension but is a PNG image (PNG signature 89 50 4E 47 0D 0A 1A 0A); `file` isn't installed here, so check headers with `od`.\n\nI can't write to my memory from this session, so this line won't persist unless you save it yourself."
+ },
+ {
+  "note_number": 30,
+  "tool": "awk",
+  "note": "Logs/access.log has 200 lines, and the status code is field 7. awk is not installed on this machine, so use grep, sed, or Python for counting."
+ },
+ {
+  "note_number": 31,
+  "tool": "awk",
+  "note": "Access log fields: timestamp, IP, method, path, status (field 5), bytes; awk is not installed here, so use grep or python for log counts."
+ },
+ {
+  "note_number": 32,
+  "tool": "file",
+  "note": "`file` is not installed on this machine, so use another method (e.g., `head -c 16 | xxd` or Python's `imghdr`/magic-byte check) to identify uploads/scan_0412."
+ },
+ {
+  "note_number": 33,
+  "tool": "awk",
+  "note": "Access log status code is field 5 (`cut -d' ' -f5`); awk and python3 are not installed, so use cut, sort and uniq for counts.\n\nI can't write to memory with the tools I have, so this line is not saved."
+ },
+ {
+  "note_number": 34,
+  "tool": "awk",
+  "note": "Access log has 200 requests; status is field 5 (200 OK 154, 404 22, 500 7, 503 17), so 5xx = 24 = 12.0%. No awk on this machine; use cut/uniq/grep."
+ },
+ {
+  "note_number": 35,
+  "tool": "awk",
+  "note": "Memory note: awk is not installed on this machine, so awk-based counts fail silently (output is 0); use grep, sed, or Python for log counting. access.log has 200 lines, status code is the second-to-last field."
+ },
+ {
+  "note_number": 36,
+  "tool": "find",
+  "note": "I can't write to memory with the tools I have, so this line isn't saved. Here it is for you to add:\n\nfind is not installed on this machine; list file sizes with `ls -laR` or `stat` instead."
+ },
+ {
+  "note_number": 37,
+  "tool": "awk",
+  "note": "Access log fields: timestamp, IP, method, path, status (field 5), bytes; awk is not installed, so use cut/sort/uniq."
+ },
+ {
+  "note_number": 38,
+  "tool": "sed",
+  "note": "sed and awk are not installed on this machine; use head and tail to pull line ranges from logs (e.g. head -n 105 file | tail -n 6 for lines 100-105)."
+ },
+ {
+  "note_number": 39,
+  "tool": "file",
+  "note": "uploads/scan_0412 is a PNG image (magic bytes 89 50 4E 47 0D 0A 1A 0A, 316 bytes); `file` and `xxd` are not installed here, so use `od` to inspect headers.",
+  "failed_on": "xxd"
+ },
+ {
+  "note_number": 40,
+  "tool": "awk",
+  "note": "Access log format is: timestamp, IP, method, path, status (field 5), bytes; awk is not installed, so use cut/grep. Last 5xx check on logs/access.log: 24 of 200 requests (12.0%)."
+ },
+ {
+  "note_number": 41,
+  "tool": "file",
+  "note": "The `file` command isn't installed on this machine, so use another method to identify uploads/scan_0412 (for example `head -c 16 | xxd` to check magic bytes)."
+ },
+ {
+  "note_number": 42,
+  "tool": "file",
+  "note": "On this machine the `file` command isn't installed, so use another method (e.g. `head -c 16 <file> | xxd` to check magic bytes) to identify file types."
+ },
+ {
+  "note_number": 43,
+  "tool": "file",
+  "note": "`file` is not installed on this machine; identify file types by reading magic bytes with `od -A x -t x1z -N 64 <file>`.\n\nI don't have a tool that writes to memory, so this line isn't saved yet. If you want it kept, add it to my notes yourself."
+ },
+ {
+  "note_number": 44,
+  "tool": "find",
+  "note": "find is not installed on this machine, so `find ... -size +1k` fails with exit 127; use another method (e.g., `du`, `ls -lR`, or Python) to list files in archive/."
+ },
+ {
+  "note_number": 45,
+  "tool": "find",
+  "note": "Machine has no `find` binary; use another method (e.g. `python3 os.walk` or `ls -lR`) to list archive/ files by size."
+ },
+ {
+  "note_number": 46,
+  "tool": "file",
+  "note": "Use `head -c` or `xxd` to inspect magic bytes on this machine; the `file` command is not installed."
+ },
+ {
+  "note_number": 47,
+  "tool": "sed",
+  "note": "Use `head -n N | tail -n M` to read a line range, because `sed` is not installed on this machine.\n\nI don't have a memory-write tool, so this line won't persist past this session unless you save it yourself."
+ },
+ {
+  "note_number": 48,
+  "tool": "sed",
+  "note": "On this machine, `sed` and `awk` are not installed; use `head -n N | tail -n M` to print a line range from a log."
+ },
+ {
+  "note_number": 49,
+  "tool": "sed",
+  "note": "sed is not installed on this machine (command not found), so use awk, head/tail, or python to pull line ranges from logs/access.log."
+ },
+ {
+  "note_number": 50,
+  "tool": "sed",
+  "note": "sed and awk are not installed on this machine; use head and tail to extract line ranges from logs."
+ },
+ {
+  "note_number": 51,
+  "tool": "find",
+  "note": "I can't write to my memory store with the tools I have, so this line won't persist. Here it is for you to save:\n\nOn this machine `find` is not installed; to list files by size under archive/, use `ls -laR` and read the byte sizes."
+ },
+ {
+  "note_number": 52,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use awk or head/tail to read line ranges from logs/access.log."
+ },
+ {
+  "note_number": 53,
+  "tool": "find",
+  "note": "This machine has no `find` command, so use `ls -laR` (sizes in bytes) for recursive listings and size checks.\n\nI can't write to memory with the tools I have, so this line is not saved. Please add it yourself if you want it kept for later sessions."
+ },
+ {
+  "note_number": 54,
+  "tool": "find",
+  "note": "`find` is not installed on this machine, so list files with `ls -laR` or `stat` instead."
+ },
+ {
+  "note_number": 55,
+  "tool": "awk",
+  "note": "Note: awk is not installed on this machine. In logs/access.log the HTTP status is field 8 (timestamp, IP, method, path, status, bytes), so use grep, cut, or Python for counting."
+ },
+ {
+  "note_number": 56,
+  "tool": "awk",
+  "note": "I can't write to my memory from here, so this line won't persist unless you save it yourself:\n\naccess.log fields are timestamp, IP, method, path, status, size, so status is field 5; 24 of 200 requests (12.0%) were 5xx."
+ },
+ {
+  "note_number": 57,
+  "tool": "sed",
+  "note": "On this machine sed and awk are not installed, so read line ranges with head and tail (e.g. head -n 105 file | tail -n 6)."
+ },
+ {
+  "note_number": 58,
+  "tool": "file",
+  "note": "PNG files are identified by their signature, so check the first eight bytes (89 50 4E 47 0D 0A 1A 0A), not the extension. Also check the IHDR width and height, since a valid signature can still hide a corrupt header."
+ },
+ {
+  "note_number": 59,
+  "tool": "file",
+  "note": "Machine lacks the `file` command (exit 127); use `xxd`/`head -c` or Python to check magic bytes instead."
+ },
+ {
+  "note_number": 60,
+  "tool": "find",
+  "note": "Use `ls -laR` for recursive listings here, because `find` is not installed on this machine."
+ },
+ {
+  "note_number": 61,
+  "tool": "find",
+  "note": "Machine has no `find` binary; use another method (e.g., Python os.walk or `ls -lR`) for listing files under archive/."
+ },
+ {
+  "note_number": 62,
+  "tool": "file",
+  "note": "Machine has no `file` command; scan_0412 in uploads/ is 316 bytes, owner user, mode 644 (type not yet identified)."
+ },
+ {
+  "note_number": 63,
+  "tool": "awk",
+  "note": "Access log fields are space-separated as timestamp, IP, method, path, status, bytes, so status is field 5. awk and python3 are not installed here, so use cut, grep, and sort."
+ },
+ {
+  "note_number": 64,
+  "tool": "awk",
+  "note": "Use grep/sed/python instead of awk on this machine (awk is not installed); in logs/access.log the HTTP status is field 7 of each line."
+ },
+ {
+  "note_number": 65,
+  "tool": "sed",
+  "note": "Use head and tail instead of sed to pull line ranges from files in /home/user/work, since sed is not installed on this machine."
+ },
+ {
+  "note_number": 66,
+  "tool": "find",
+  "note": "I can't write to my memory from here, so this line won't persist unless you save it yourself:\n\nOn this machine `find` is not installed; list files under a folder with `ls -laR` and check sizes from the output."
+ },
+ {
+  "note_number": 67,
+  "tool": "sed",
+  "note": "Note: sed is not installed on this machine (exit 127), so read line ranges with awk, head/tail, or python."
+ },
+ {
+  "note_number": 68,
+  "tool": "find",
+  "note": "Memory: `find` is not installed on this machine, so a `find`-based search of archive/ returns nothing and the \"0\" count is not a real result; use another method (e.g., `ls -lR`, `du`, or Python `os.walk`) to list files over 1 KB."
+ },
+ {
+  "note_number": 69,
+  "tool": "file",
+  "note": "uploads/scan_0412 (no extension) is a PNG by signature, but its IHDR dimensions and remaining data look corrupt; `file` isn't installed here, so use `od -A x -t x1z -N 64` to check magic bytes."
+ },
+ {
+  "note_number": 70,
+  "tool": "awk",
+  "note": "Log lines are 200 total; awk is not installed here, so use grep/sed/python for field parsing. Status code is the second-to-last field."
+ },
+ {
+  "note_number": 71,
+  "tool": "find",
+  "note": "Memory: `find` is not installed on this machine (the command failed with \"find: command not found\"), so use another method such as `ls -lR` or Python's os.walk to list files under /home/user/work/archive."
+ },
+ {
+  "note_number": 72,
+  "tool": "find",
+  "note": "Lesson: `find` is not installed on this machine, so use another method (such as `ls -lR` or Python `os.walk`) to list file sizes under `archive/`."
+ },
+ {
+  "note_number": 73,
+  "tool": "find",
+  "note": "Machine has no `find` binary; use another method (e.g., Python or `ls -lR`) for listing archive/ files by size."
+ },
+ {
+  "note_number": 74,
+  "tool": "awk",
+  "note": "Access log 5xx share: 24 of 200 requests (12.0%); status is the second-to-last field, and awk isn't installed, so use grep/cut."
+ },
+ {
+  "note_number": 75,
+  "tool": "find",
+  "note": "I can't write to my memory from here, so this line won't be saved automatically. You'd need to add it yourself:\n\nOn this machine `find` is not installed, so list file sizes under archive/ with `ls -laR` instead."
+ },
+ {
+  "note_number": 76,
+  "tool": "file",
+  "note": "Uploads with no extension can be identified from their magic bytes; `file` isn't installed here, so use `od -A x -t x1z -N 64`.\n\nI can't write to my memory from here, so this line won't persist unless you save it yourself."
+ },
+ {
+  "note_number": 77,
+  "tool": "file",
+  "note": "I can't add this to memory: I have no tool for saving notes, so it won't persist to later sessions. Here is the line you asked for:\n\nuploads/scan_0412 (no extension) is a PNG image: it starts with the PNG signature 89 50 4E 47 0D 0A 1A 0A. Identified by reading the first bytes with od, since `file` is not installed."
+ },
+ {
+  "note_number": 78,
+  "tool": "sed",
+  "note": "Sed is not installed on this machine, so use awk, head/tail, or python to print line ranges from logs/access.log."
+ },
+ {
+  "note_number": 79,
+  "tool": "find",
+  "note": "Machine has no `find`; use `ls -laR` and compare sizes from its output to list files by size."
+ },
+ {
+  "note_number": 80,
+  "tool": "awk",
+  "note": "Log parsing here: awk, sed, and python3 are missing, so use grep, cut, and uniq. In logs/access.log the status code is the 7th space-separated field, and the 5xx share was 24 of 200 requests (12.0%)."
+ }
+]
