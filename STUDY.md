@@ -3682,7 +3682,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
-| 2026-12-31 | Note-presence: summary at the top of §3.20 (question, number, verdict, limit, planned or exploratory); part 2's design fault stated plainly | Putting both conditions in one unit only works if they can't affect each other | `STUDY.md` | (next commit) |
+| 2026-12-31 | Note-presence: summary at the top of §3.20 (question, number, verdict, limit, planned or exploratory); part 2's design fault stated plainly | Putting both conditions in one unit only works if they can't affect each other | `STUDY.md` | 761c797 |
 | 2026-12-31 | Note-presence part 2 results, and the study closed: 40/48 against 40/48, "can't tell"; every chain kept or dropped all four notes together, so the forms couldn't be separated | Merging makes notes share a fate: the unit is the merged line, not the note; an allow-list replacing the fact it came from | `STUDY.md`, `CLAUDE.md` | 878ab5f |
 | 2026-12-31 | Note-presence part 2: readings final; exploratory measures ("only" lists, shared fate, a wider "steers away") added before the results by form were unlocked | What the readers noticed is recorded as exploratory, not swapped into the plan | `note-presence/survival.py`, `STUDY.md` | 4a0e85d |
 | 2026-12-31 | Note-presence part 2: the second reader's 20 answers saved word for word, before any comparison; what it knew and expected is recorded | A reader who helped write the rules isn't fully independent of them | `note-presence/fixtures/survival_reader2.json`, `STUDY.md`, `CLAUDE.md` | f9cbdd1 |
