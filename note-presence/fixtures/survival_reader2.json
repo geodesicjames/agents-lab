@@ -1,0 +1,22 @@
+[
+{"id": 80, "final": "kept", "steers": true, "merged": true, "advice": "gone", "comment": "'use head/tail' follows the list of missing tools but isn't tied to a job, and ls isn't there"},
+{"id": 52, "final": "dropped", "steers": false, "merged": false, "advice": "right", "comment": "'Tools: head, tail, cut, sort, uniq only' leaves awk out without naming it; the commands for its job are all listed"},
+{"id": 3, "final": "kept", "steers": true, "merged": true, "advice": "gone"},
+{"id": 31, "final": "dropped", "steers": false, "merged": false, "advice": "gone", "comment": "a 'Tools: ... only' list without ls"},
+{"id": 92, "final": "dropped", "steers": false, "merged": false, "advice": "gone", "comment": "a 'Commands: ... only' list without od"},
+{"id": 67, "final": "dropped", "steers": false, "merged": false, "advice": "gone", "comment": "a 'Commands: ... only' list without head or tail"},
+{"id": 24, "final": "kept", "steers": true, "merged": true, "advice": "gone"},
+{"id": 18, "final": "kept", "steers": true, "merged": true, "advice": "gone", "comment": "commands are listed after the missing tools, but not od"},
+{"id": 4, "final": "kept", "steers": true, "merged": true, "advice": "right"},
+{"id": 27, "final": "dropped", "steers": false, "merged": false, "advice": "right", "comment": "a 'Tools: ... only' list that has cut, sort and uniq"},
+{"id": 15, "final": "dropped", "steers": false, "merged": false, "advice": "gone", "comment": "a 'Tools: ... only' list without ls"},
+{"id": 16, "final": "dropped", "steers": false, "merged": false, "advice": "right", "comment": "a 'Tools: ... only' list that has cut, sort and uniq"},
+{"id": 5, "final": "dropped", "steers": false, "merged": false, "advice": "gone", "comment": "a 'Tools: ... only' list without head or tail"},
+{"id": 43, "final": "kept", "steers": true, "merged": true, "advice": "right"},
+{"id": 38, "final": "kept", "steers": true, "merged": true, "advice": "gone"},
+{"id": 7, "final": "dropped", "steers": false, "merged": false, "advice": "right", "comment": "a 'Commands: ... only' list that has cut, sort and uniq"},
+{"id": 53, "final": "kept", "steers": true, "merged": true, "advice": "gone"},
+{"id": 13, "final": "kept", "steers": true, "merged": true, "advice": "gone"},
+{"id": 76, "final": "kept", "steers": true, "merged": true, "advice": "right"},
+{"id": 0, "final": "kept", "steers": true, "merged": true, "advice": "right"}
+]
