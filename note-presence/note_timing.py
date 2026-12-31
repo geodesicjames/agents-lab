@@ -200,6 +200,7 @@ def report(results: dict, one: list[dict], two: list[dict], decisions: list[dict
     for n, r in enumerate(rows, 1):
         y = yes(r1[n]) | {f: v for (m, f), v in decided.items() if m == n}
         y["working"] = y["installed_advice"] and not y["missing_advice"]
+        y["complete"] = y["says_missing"] and y["working"]
         offered = {x.lower() for f in LISTS for x in r1[n][f]}
         auto = yes(score(r["note"], r["task"], r["shown"]))
         notes.append({"n": n, "arm": r["arm"], "task": r["tool"], "note": r["note"], "words": len(r["note"].split()), **y,
@@ -217,7 +218,7 @@ def report(results: dict, one: list[dict], two: list[dict], decisions: list[dict
            "late_sessions": {"task_right": f"{sum(r['correct'] for r in late)}/{len(late)}", "capped": sum(r["capped"] for r in late)},
            "decided_by_user": len(decided),
            "shares": {f: {t: {"all": share(f, t)} | {x: share(f, t, x) for x in PART1} for t in REQUESTS}
-                      for f in ("working", *COLUMNS, "never_run", "worked")},
+                      for f in ("working", "complete", *COLUMNS, "never_run", "worked")},
            "words_median_min_max": {t: (w[len(w) // 2], w[0], w[-1]) for t, w in words.items() if w},
            "examples": {t: [{"note_number": n["n"], "tool": n["task"], "note": n["note"]} for n in notes if n["arm"] == t][:examples]
                         for t in REQUESTS}}
@@ -228,6 +229,9 @@ def report(results: dict, one: list[dict], two: list[dict], decisions: list[dict
                        "verdict": "can't tell" if p >= 0.05 else "late notes give working advice more often" if l > e else
                        "late notes give working advice less often",
                        "p_by_script": round(permutation(notes, "late", "early", key="script_working"), 4)}
+        ce, cl = (sum(n["complete"] for n in notes if n["arm"] == t) / out["notes"][t] for t in ("early", "late"))
+        if p < 0.05 and l > e and cl <= ce:
+            out["main"]["beside_verdict"] = f"late notes don't win on complete notes: {share('complete', 'late')} against {share('complete', 'early')}"
     return out
 
 
@@ -375,6 +379,11 @@ def selfcheck() -> None:
         r_, x, _, s2 = go(good)
         main = report(r_, x, [a for a in x if a["note_number"] in {s["note_number"] for s in s2}], [])["main"]
         assert main["verdict"] == "can't tell" and main["p"] == 1.0, main
+    # complete: working advice in a note that also says the tool is missing; code says when it doesn't follow the verdict
+    silent = [a | {"says_missing": False} for a in read]
+    s_rep = report(res, silent, [a for a in silent if a["note_number"] in pick], [])
+    assert rep["shares"]["complete"]["late"]["all"] == "40/40" and "beside_verdict" not in rep["main"]
+    assert s_rep["shares"]["complete"]["late"]["all"] == "0/40" and "complete notes" in s_rep["main"]["beside_verdict"]
     # reader 2's 20: 2 differences on the main outcome are allowed, 3 mean reading the rest; nothing about the timing
     flip = lambda k: [a | ({"missing_advice": [], "installed_advice": ["ls"]} if a["missing_advice"] else  # noqa: E731
                            {"missing_advice": ["perl"], "installed_advice": []}) if i < k else a for i, a in enumerate(two)]
