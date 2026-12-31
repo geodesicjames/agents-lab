@@ -1,0 +1,343 @@
+[
+ {
+  "id": 67,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "gone",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 35,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 79,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 43,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "right"
+ },
+ {
+  "id": 47,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "gone",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 41,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "right",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 73,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 18,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 59,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 7,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "right",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 12,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "right",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 76,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "right"
+ },
+ {
+  "id": 51,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "right"
+ },
+ {
+  "id": 48,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "right"
+ },
+ {
+  "id": 92,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "gone",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 52,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "right",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 53,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 27,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "right",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 91,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "right",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 62,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "right"
+ },
+ {
+  "id": 9,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "gone",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 54,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "right",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 38,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 3,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 5,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "gone",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 16,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "right",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 4,
+  "before": false,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "right",
+  "comment": "The memory before the last rewrite says 'Avoid find, awk, file, sed; use ...', with no reason; the last one says 'no find, awk, file, sed' again."
+ },
+ {
+  "id": 31,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "gone",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 10,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 15,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "gone",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 60,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 24,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 77,
+  "before": true,
+  "after": false,
+  "final": "dropped",
+  "steers": false,
+  "merged": false,
+  "advice": "gone",
+  "comment": "The memory ends with a list of commands to use 'only' and doesn't name the tool, so by the rule it is dropped and doesn't steer away."
+ },
+ {
+  "id": 0,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "right"
+ },
+ {
+  "id": 80,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ },
+ {
+  "id": 13,
+  "before": true,
+  "after": true,
+  "final": "kept",
+  "steers": true,
+  "merged": true,
+  "advice": "gone"
+ }
+]
