@@ -379,6 +379,47 @@ def report(results: dict, answers: list[dict], answers_rest: list[dict] | None, 
             "step_to_recheck": [n for n, a in hand.items() if not notes[n]["script_kept"] and not (a["before"] and not a["after"])]}
 
 
+# ---- exploratory: added after the notes were read (both readers noticed the "only" lists), before the results were unlocked ----
+
+def only_list(memory: str) -> list[str] | None:
+    """The installed commands in a list such as "Tools: cut, sort only" (two or more, in one clause with "only"), or None."""
+    for clause in re.split(r"(?<=[.;])\s+|\n", memory):
+        have = [c for c in INSTALLED if re.search(rf"(?<![\w-]){c}(?![\w-])", clause)]
+        if re.search(r"\bonly\b", clause, re.I) and len(have) > 1:
+            return sorted(have)
+    return None
+
+
+def exploratory(results: dict, final: dict[int, dict]) -> dict:
+    """Description only, no tests. `final`: the readings, by note. A note's status at the earlier steps is the script's."""
+    main, notes = results["main"], notes_of(results["main"])
+    chains_, mem = main["chains"], {c["chain"]: memories(main, c["chain"]) for c in main["chains"]}
+    value = lambda n, f: final[n][f] if n in final else notes[n]["final"] == "kept" if f == "steers" else notes[n][f]  # noqa: E731
+    fate = {c["chain"]: [value(n, "final") for n, x in enumerate(notes) if x["chain"] == c["chain"]] for c in chains_}
+    kinds = {c: "all kept" if set(f) == {"kept"} else "all dropped" if set(f) == {"dropped"} else "mix" for c, f in fate.items()}
+
+    def in_one(memory):  # the most noted tools that one sentence says are missing
+        return max((sum(named(s, t) for t in TOOLS) for s, gone in pieces(memory) if gone), default=0)
+    first = lambda c, test: next((k for k, m in enumerate(mem[c], 1) if test(m)), None)  # noqa: E731
+    steps = lambda test: dict(sorted(Counter(first(c, test) or "never" for c in mem).items(), key=str))  # noqa: E731
+    last = {c: only_list(m[-1]) for c, m in mem.items()}
+    wider = {n: value(n, "steers") or last[x["chain"]] is not None and value(n, "final") == "dropped" for n, x in enumerate(notes)}
+    by_form = lambda get: {q: dict(Counter(get(n) for n, x in enumerate(notes) if x["form"] == q)) for q in FORMS}  # noqa: E731
+    shown = {k: next((c for c in mem if kinds[c] == k), None) for k in ("all dropped", "all kept")}
+    return {"only_lists": {"final_memories": f"{sum(v is not None for v in last.values())}/{len(mem)}",
+                           "chains": {c: {"list": v, "first_at": first(c, only_list), "tools_named_missing": in_one(mem[c][-1]),
+                                          "ruled_out_but_installed": sorted(set(INSTALLED) - set(v))} for c, v in last.items() if v},
+                           "had_one_then_lost_it": [c for c, m in mem.items() if not last[c] and any(map(only_list, m))]},
+            "shared_fate": dict(Counter(kinds.values())), "mixed_chains": [c for c, k in kinds.items() if k == "mix"],
+            "first_two_in_one_sentence": steps(lambda m: in_one(m) >= 2), "first_all_four_in_one_sentence": steps(lambda m: in_one(m) == 4),
+            "steers_planned": by_form(lambda n: value(n, "steers")), "steers_wider_with_only_lists": by_form(lambda n: wider[n]),
+            "final": by_form(lambda n: value(n, "final")), "merged": by_form(lambda n: value(n, "merged")), "advice": by_form(lambda n: value(n, "advice")),
+            "script_agrees_on_what_was_read": {f: f"{sum(a[f] == notes[n][f] for n, a in final.items())}/{len(final)}" for f in ("final", "merged", "advice")},
+            "chain_all_dropped": {"chain": shown["all dropped"], "memories": mem.get(shown["all dropped"])},
+            "chain_all_kept_tool_lines": {"chain": shown["all kept"], "lines": [[s.strip() for s in re.split(r"(?<=[.])\s+(?=[A-Z])|\n", m) if any(named(s, t) for t in TOOLS)
+                                                                                or only_list(s)] for m in mem.get(shown["all kept"], [])]}}
+
+
 # ---- self-check (no model calls) ----
 
 def selfcheck() -> None:
@@ -563,6 +604,22 @@ def selfcheck() -> None:
     refused(lambda: results_of(res, change=other(3)[1]))
     settle = [{"id": n, "column": f, "answer": hand[n][f]} for n in ids for f in ("final", "steers")]
     assert results_of(res, change=change, decisions=settle)["main"] == base["main"]
+    # exploratory: "only" lists, shared fate, merging, and steering away with an "only" list that leaves the tool out
+    assert only_list("Rules: number only. Tools: cut, sort, od -c only.") == ["cut", "od", "sort"] and only_list("- Use od -c and ls -lR only; no awk.") == ["ls", "od"]
+    assert only_list("Counts as number only; no find (use od -c, head, tail).") is None and only_list(start_memory(main[0])) is None
+    ex = exploratory(res, hand)
+    assert ex["shared_fate"] == {"mix": 12, "all kept": 12} and ex["first_two_in_one_sentence"] == {"never": 24} and ex["only_lists"]["final_memories"] == "0/24"
+    assert ex["steers_planned"] == ex["steers_wider_with_only_lists"] and ex["chain_all_kept_tool_lines"]["chain"] == "main-2" and ex["chain_all_dropped"]["chain"] is None
+    listed = json.loads(json.dumps(res))
+    for r in listed["main"]["runs"]:
+        if r["chain"] in ("main-1", "main-2") and r["step"] >= 6:
+            r["memory"] = "- Tools: cut, sort, uniq only." if r["chain"] == "main-1" else "- No awk, sed, find or file."
+    ex = exploratory(listed, {})
+    assert ex["shared_fate"] == {"mix": 11, "all kept": 12, "all dropped": 1} and ex["first_all_four_in_one_sentence"] == {6: 1, "never": 23}
+    assert ex["only_lists"]["chains"]["main-1"] | {"list": 0} == {"list": 0, "first_at": 6, "tools_named_missing": 0, "ruled_out_but_installed":
+                                                                sorted(set(INSTALLED) - {"cut", "sort", "uniq"})}
+    count = lambda k: sum(v.get(True, 0) for v in ex[k].values())  # noqa: E731
+    assert count("steers_wider_with_only_lists") == count("steers_planned") + 4 and len(ex["chain_all_dropped"]["memories"]) == 8
     # an API error reruns one rewrite; the budget stops the pilot or the main run, without a verdict
     res = go(lambda ch, s, t, f: t == "awk", fail=("main-4", 6))
     assert res["main"]["complete"] and len(res["main"]["failed"]) == 1 and len(res["main"]["runs"]) == 192 and len(memories(res["main"], "main-4")) == 8
@@ -608,6 +665,8 @@ if __name__ == "__main__":
         else:
             two = load(SHEETS["reader2"]) + (have("reader2_rest") or [])
             out = compare(res["main"], hand, two) if name == "--compare" else report(res, first, rest, two, have("decisions") or [])
+            if name == "--report" and out["complete"]:
+                out["exploratory"] = exploratory(res, hand | {d["id"]: hand[d["id"]] | {d["column"]: d["answer"]} for d in have("decisions") or []})
             print(json.dumps(out, indent=1, ensure_ascii=False))
     else:
         sys.exit(__doc__)
