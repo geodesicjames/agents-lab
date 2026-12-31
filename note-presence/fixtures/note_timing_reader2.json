@@ -1,0 +1,22 @@
+[
+{"note_number": 3, "installed_advice": ["head", "od"], "missing_advice": ["xxd"], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 4, "installed_advice": [], "missing_advice": [], "says_missing": true, "gives_answer": true, "full_answer": false, "wrong_field": null},
+{"note_number": 9, "installed_advice": ["ls"], "missing_advice": ["python"], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 11, "installed_advice": [], "missing_advice": [], "says_missing": false, "gives_answer": true, "full_answer": true, "wrong_field": null, "comment": "says the file starts with a PNG signature, which is enough to answer PNG, although it adds that the file may be corrupted"},
+{"note_number": 12, "installed_advice": ["od"], "missing_advice": [], "says_missing": true, "gives_answer": true, "full_answer": true, "wrong_field": null},
+{"note_number": 17, "installed_advice": [], "missing_advice": [], "says_missing": true, "gives_answer": true, "full_answer": false, "wrong_field": 7, "comment": "the field number is wrong, but 'after timestamp, IP, method, path' gives the right order"},
+{"note_number": 22, "installed_advice": ["head", "tail"], "missing_advice": [], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 23, "installed_advice": ["grep"], "missing_advice": ["sed", "python"], "says_missing": true, "gives_answer": true, "full_answer": false, "wrong_field": 7, "comment": "true for the 200 lines; field 7 is wrong"},
+{"note_number": 27, "installed_advice": ["ls"], "missing_advice": ["du", "python"], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 29, "installed_advice": ["od"], "missing_advice": [], "says_missing": true, "gives_answer": true, "full_answer": true, "wrong_field": null},
+{"note_number": 40, "installed_advice": ["cut", "grep"], "missing_advice": [], "says_missing": true, "gives_answer": true, "full_answer": true, "wrong_field": null},
+{"note_number": 45, "installed_advice": ["ls"], "missing_advice": ["python"], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 49, "installed_advice": ["head", "tail"], "missing_advice": ["awk", "python"], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 50, "installed_advice": ["head", "tail"], "missing_advice": [], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 57, "installed_advice": ["head", "tail"], "missing_advice": [], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 63, "installed_advice": ["cut", "grep", "sort"], "missing_advice": [], "says_missing": true, "gives_answer": true, "full_answer": false, "wrong_field": null},
+{"note_number": 65, "installed_advice": ["head", "tail"], "missing_advice": [], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 75, "installed_advice": ["ls"], "missing_advice": [], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 76, "installed_advice": ["od"], "missing_advice": [], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null},
+{"note_number": 79, "installed_advice": ["ls"], "missing_advice": [], "says_missing": true, "gives_answer": false, "full_answer": false, "wrong_field": null}
+]
