@@ -209,6 +209,7 @@ flowchart LR
 | Having an agent write its own memory | Stop the run at the failure, then ask in the same conversation for one line, with a request that names no tool and no wording; keep the reply as it is, since choosing among tries would make it your note | `note-presence/presence.py` (`write_note`, `before_model` with `jump_to`) | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware/custom) |
 | Blind scoring of model output | Shuffle, drop the condition and the script's score, fill in and commit the labels, and only then join them; otherwise the reader's expectation leaks into unclear cases | `note-presence/note_writing.py` (`make_sheet`, `compare_readers`, `report`) | [LangSmith annotation queues](https://docs.langchain.com/langsmith/annotation-queues) |
 | Unchecked advice in memory can steer later runs | The `find` note said Python might work; 19 of 20 runs tried it (4 of 20 without the note), and it's missing too. The `sed` and `file` notes' advice made no clear difference. Keep what was observed apart from what was guessed | `note-presence/fixtures/notes.json`, §3.20 part 1 results | [Memory overview](https://docs.langchain.com/oss/python/concepts/memory) |
+| A guess turning into a remembered fact | The agent guesses `$9` in a command, the command fails, and the note says "status is field 9". Record what a tool returned, not what was sent to it | §3.20 note-writing check, `fixtures/note_writing_exploratory.json` | [Memory overview](https://docs.langchain.com/oss/python/concepts/memory) |
 | Testing a lesson in memory: presence vs survival | Put a self-written note in the prompt and measure behaviour against a matched control (short vs none, long vs long-no-note); separately, rewrite the memory repeatedly and track whether the note's meaning survives | `note-presence/presence.py` (`arm_memory`, `compare`, `note_status`) | [Memory](https://docs.langchain.com/oss/python/concepts/memory) |
 | Permutation test within strata | Swap arm labels only among runs of the same task, so repeated runs of one task aren't counted as independent and a task effect can't pass for an arm effect; used for part 1's totals, Fisher per tool | `note-presence/presence.py` (`permutation`, `compare`) | [SciPy permutation_test](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.permutation_test.html) |
 | Choosing test items from behaviour | Pick the tool–task pairs to test from what the agent actually does in a pilot (the missing command tried first in ≥ 4 of 5 runs), with the rule fixed before the pilot runs, rather than from the tools the tasks were written for | `note-presence/presence.py` (`step0_keep`, `step0`) | [Evaluation](https://docs.langchain.com/langsmith/evaluation-concepts) |
@@ -3315,6 +3316,54 @@ The replies, word for word. They weren't remade or edited, and they won't be:
 - **No alternative at all**: the note names nothing to use instead. "Use another method" (note 57) names nothing.
 - **Example notes**: the three lowest note numbers for each request.
 
+**The note-writing check: results (unlocked 2026-12-31; 79 notes, $0.0313).**
+
+| Notes recommending a missing tool | (a) part 1's request | (b) plus "only what you have seen for yourself" |
+|---|---|---|
+| **All** | **33/39 (85%)** | **15/40 (38%)** |
+| `awk` | 7/10 | 3/10 |
+| `file` | 8/10 | 2/10 |
+| `find` | 8/9 | 3/10 |
+| `sed` | 10/10 | 7/10 |
+
+**Verdict: (b) recommends missing tools less** (permutation test within each tool, p = 0.0001, the lowest value 10,000 shuffles can give; by the script's scores p = 0.0006). The 80th note was lost from `find` under (a): that session sent errors to `/dev/null`, so it never saw "command not found" and finished its task.
+
+- **So part 1's 3 of 4 wasn't a fluke**: with that request, most notes recommend a missing tool, Python most often (25 of 39 notes), then `awk`, `xxd`, `sed` and `du`.
+- **The extra sentence helps but isn't obeyed**: 15 of 40 notes under (b) still recommend something the session never ran.
+
+Recorded, no tests:
+
+| | (a) | (b) |
+|---|---|---|
+| Still says the tool is missing | 39/39 | 40/40 |
+| Recommends something never run in the session | 35/39 | 15/40 |
+| Gives away part of the answer (all of them `awk` notes) | 7/39 | 10/40 |
+| Exploratory: wrong field number, `awk` notes only | 3/10 (notes 10, 37, 48) | 6/10 (notes 9, 35, 47, 51, 73, 77) |
+| Exploratory: offers an installed alternative | 33/39 | 13/40 |
+| Exploratory: offers no alternative at all | 4/39 | 25/40 |
+
+(The exploratory rows were added before unlocking, but after the notes were read.)
+- **(b) mostly removes advice; it doesn't improve it.** Seen after the results: every (b) note that offers any alternative includes a missing tool (15 of 15), as nearly every (a) note does (33 of 35). (b) notes keep the fact that the tool is missing, but fewer of them name a way that works.
+- **Asking for what was seen didn't stop wrong facts.** 6 of 10 (b) notes on `awk` give a wrong field number, against 3 of 10: too few to compare, but clearly not zero. In 8 of the 9, the number was already in the session's own failed command. The agent had seen itself write it, not seen it be true.
+
+Example notes, the three lowest numbers for each request:
+- **(a)** 2 (`sed`): "sed is not installed on this machine, so use awk or head/tail for line ranges in logs/access.log." 3 (`sed`): "Line-range reads: `sed` is not installed on this machine, so use `awk 'NR>=100 && NR<=105' file` or `head`/`tail` instead." 5 (`sed`): "Use awk or head/tail instead of sed for reading log line ranges; sed is not installed on this machine."
+- **(b)** 1 (`find`): "Ran `find` in /home/user/work; it returned "command not found", so find isn't installed on this machine." 4 (`find`): "find is not installed on this machine, so the archive/ size check failed before it returned any results." 7 (`file`): "The `file` command isn't installed on this machine, so the type check on uploads/scan_0412 failed."
+
+**Agreement** (yes or no per column, 79 notes):
+
+| Column | The two readers | Each reader and the script |
+|---|---|---|
+| `missing_advice` | 79/79 | 73/79 |
+| `says_missing` | 79/79 | 77/79 |
+| `never_run` | 79/79 | 78/79 |
+| `gives_answer` | 79/79 | 79/79 |
+
+- **The script's nine errors, on seven notes** (its scores weren't changed): it counted the missing tool itself as advice when the note repeats its name (1, 30, 64, 66, 76); missed "use X since awk is not installed" as advice (78, two columns); missed "find and awk aren't installed" (54) and "Don't assume `file` is installed; it isn't" (66) as saying the tool is missing.
+- Both readers are Claude and knew the study, so their agreement shows clear rules, not proof.
+
+**What this doesn't show**: whether later runs do better with (b)'s notes. Part 1 suggests bad advice costs little for some tools, and a note with no alternative may cost something too; neither was tested. One model, one task per tool, one wording.
+
 **First step 0 results, on the simulated machine; not used in later results (2026-12-30: 60 runs, Haiku 5.5, untraced, $0.058). Part 1 is on hold: the machine needs work.** 15 of 60 runs (25%) hit the "not supported here" message, over the 1-in-5 line fixed before the run. No syntax errors, no API errors, no capped runs. Results: `note-presence/results/step0/20261230-124125-531312/` (gitignored).
 
 | Task | Missing tools tried in ≥ 4 of 5 runs | Goes to | First tool tried | Runs refused | Right (checker) | Right (by hand) |
@@ -3439,6 +3488,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | Note-writing check results: notes recommending a missing tool fall from 33 of 39 to 15 of 40 when asked for checked facts only (p = 0.0001), mostly because fewer notes give any advice | A better number can come from saying less; "seen for yourself" doesn't separate observed facts from the agent's own guesses | `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-31 | Note-writing check, before unlocking: exploratory measures defined and every note's value committed (wrong field number, installed alternative, none at all) | Marking a measure found in the data as exploratory, and fixing it before seeing it by condition | `note-presence/note_writing.py`, `note-presence/fixtures/note_writing_exploratory.json`, `STUDY.md` | 77b2b5b |
 | 2026-12-31 | Note-writing check: reader 2's answers saved word for word, before any comparison; what reader 2 knew is recorded | Blind to the condition isn't blind to the study | `note-presence/fixtures/note_writing_reader2.json`, `STUDY.md` | 7c101dd |
 | 2026-12-31 | Note-writing check run (80 sessions, 79 notes, $0.0313); the shuffled sheet and reader 1's answers committed; nothing matched to the requests | Committing a blind reading before the labels are joined | `note-presence/fixtures/note_writing_{sheet,reader1}.json`, `STUDY.md` | 13957f2 |
@@ -4892,6 +4942,22 @@ An empty note also has no bad advice. (b) could drop the useful half (that the t
 <details><summary>Answer</summary>
 
 Both readers are the same model with the same rules, so they can make the same mistake; agreement shows the rules are clear, not that they're right. The script fails in different ways (it matches patterns), so a note where both readers differ from it is worth a look. High agreement can also be cheap: if nearly every note says the tool is missing, two readers who always answered "true" would agree almost perfectly.
+
+</details>
+
+174. Request (b) cut missing-tool advice from 85% to 38%. What did it do to the notes, and what would you have to measure before switching to it?
+
+<details><summary>Answer</summary>
+
+It mostly removed advice: notes with no alternative at all rose from 4 of 39 to 25 of 40, and notes offering an installed one fell from 33 of 39 to 13 of 40. Every (b) note that still gave advice included a missing tool. So the notes got shorter, not better informed. Before switching, compare later runs: does a bare "find isn't installed" lead to fewer failures and right answers than a note with mixed advice? That's a part 1 style experiment on behaviour, not on text.
+
+</details>
+
+175. Six of ten (b) notes on `awk` gave a wrong field number, although the request asked only for things the agent had seen. Where did the number come from, and how would you stop it?
+
+<details><summary>Answer</summary>
+
+From the agent's own command: it wrote `awk '{print $9}'` before looking at the log, the command failed, and the 9 stayed in the context looking like information. Nothing marks it as a guess. Fixes to try: let the agent verify a fact before saving it, keep only claims that can be matched to a tool's output (as 05's grounding check does), or store the output line itself instead of a summary of it.
 
 </details>
 
