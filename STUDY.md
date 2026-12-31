@@ -210,6 +210,7 @@ flowchart LR
 | Blind scoring of model output | Shuffle, drop the condition and the script's score, fill in and commit the labels, and only then join them; otherwise the reader's expectation leaks into unclear cases | `note-presence/note_writing.py` (`make_sheet`, `compare_readers`, `report`) | [LangSmith annotation queues](https://docs.langchain.com/langsmith/annotation-queues) |
 | When an agent writes its memory | Straight after a failure it knows only what failed; after the task it also knows what worked, but may store the answer too | `note-presence/note_timing.py` (`REQUESTS`), `presence.py` (`write_note(finish=True)`) | [Memory overview](https://docs.langchain.com/oss/python/concepts/memory) |
 | Rewriting memory under a word limit | Each step the model turns memory + new log into a new memory; what it leaves out is gone for good, as nothing else is stored | `note-presence/survival.py` (`rewrite`, `run_phase`) | [Memory overview](https://docs.langchain.com/oss/python/concepts/memory) |
+| Merged notes share a fate | The rewriter joins related notes into one line, which is then kept or dropped whole; what's left can become a rule nobody wrote ("Tools: cut, sort only") | `note-presence/survival.py` (`exploratory`) | [Memory overview](https://docs.langchain.com/oss/python/concepts/memory) |
 | Unchecked advice in memory can steer later runs | The `find` note said Python might work; 19 of 20 runs tried it (4 of 20 without the note), and it's missing too. The `sed` and `file` notes' advice made no clear difference. Keep what was observed apart from what was guessed | `note-presence/fixtures/notes.json`, §3.20 part 1 results | [Memory overview](https://docs.langchain.com/oss/python/concepts/memory) |
 | A guess turning into a remembered fact | The agent guesses `$9` in a command, the command fails, and the note says "status is field 9". Record what a tool returned, not what was sent to it | §3.20 note-writing check, `fixtures/note_writing_exploratory.json` | [Memory overview](https://docs.langchain.com/oss/python/concepts/memory) |
 | Testing a lesson in memory: presence vs survival | Put a self-written note in the prompt and measure behaviour against a matched control (short vs none, long vs long-no-note); separately, rewrite the memory repeatedly and track whether the note's meaning survives | `note-presence/presence.py` (`arm_memory`, `compare`, `note_status`) | [Memory](https://docs.langchain.com/oss/python/concepts/memory) |
@@ -3501,7 +3502,7 @@ No note holds a task's answer. The advice names installed commands only, and the
 
 **Changes from the brief**: the failure form instead of the bare one; `awk`, `file`, `find`, `sed` and real alternatives instead of `jq` and `read_json`; 24 chains instead of 10; a pilot with a fixed rule for the limit; the extra reading rule for kept notes; the second reader; "still steers away" beside the main outcome.
 
-**Part 2: run 2026-12-31, not unlocked yet.** Pilot 48 and main run 192 rewrites, $0.3754 together, no API errors, no reply cut short. Pilot: 20 of 24 notes survived, both forms together, so the limit stayed at 150. The first reader's sheet (36 notes) and answers were committed before the second reader's sheet of 20 was made. Results: `note-presence/results/survival/20261231-090840-184655/` (gitignored). The second reader's 20 answers were committed before any comparison. Next: the user's decisions on any differences, and only then the results by form.
+**Part 2: run 2026-12-31, unlocked the same day.** Pilot 48 and main run 192 rewrites, $0.3754 together, no API errors, no reply cut short. Pilot: 20 of 24 notes survived, both forms together, so the limit stayed at 150. The first reader's sheet (36 notes) and answers were committed before the second reader's sheet of 20 was made. Results: `note-presence/results/survival/20261231-090840-184655/` (gitignored). The second reader's 20 answers were committed before any comparison.
 - **How blind the second reader was**: it opened only the sheet and the rules, but it had also approved the notes' wording and the rules' main definitions. Its stated expectation was that both forms might be merged into one line.
 
 **Readings final (2026-12-31, the user)**: the two readers agreed on every column of the 20 shared notes, and both agreed with the script on them, so there was nothing to settle and the second reader didn't read the rest.
@@ -3511,6 +3512,38 @@ No note holds a task's answer. The advice names installed commands only, and the
 - **"Only" lists** (`only_list`, `survival.py:384-390`): how many of the 24 final memories have one, the rewrite where it first appeared, and which installed commands it wrongly rules out. Both readers noticed these while reading.
 - **Shared fate**: in how many chains all four notes were kept, all four dropped, or a mix, and the rewrite where notes were first merged into one sentence (two or more, and all four).
 - **"Still steers away", wider version**: also counts an "only" list that leaves the tool out. Reported beside the planned one and marked as exploratory.
+
+**Part 2 results (2026-12-31).** Word limit 150 (pilot: 20 of 24 survived, both forms together). **40 of 48 advice notes and 40 of 48 failure notes still said the tool was missing after 8 rewrites: p = 1.0, "can't tell".**
+
+**The design had little chance of separating the two forms, whatever the p-value.** All four notes of a chain shared one fate in 24 of 24 chains: 20 kept all four, 4 dropped all four, none was mixed. Every chain holds two notes of each form, so a chain that keeps or drops all four adds the same to both sides and the totals must come out equal. The result says nothing about whether advice helps a note that stands on its own.
+
+| Kept after rewrite 8 | `awk` | `file` | `find` | `sed` | All |
+|---|---|---|---|---|---|
+| Advice | 8/12 | 11/12 | 11/12 | 10/12 | 40/48 |
+| Failure | 12/12 | 9/12 | 9/12 | 10/12 | 40/48 |
+
+The differences by tool only show which tools had which form in the four chains that dropped everything.
+
+| Kept after rewrite | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| Advice (of 48), script | 46 | 47 | 43 | 41 | 41 | 40 | 40 | 40 |
+| Failure (of 48), script | 47 | 48 | 44 | 42 | 42 | 40 | 40 | 40 |
+
+- **Why they share a fate: merging.** In 23 of 24 chains the first rewrite already put all four tools in one sentence ("Not installed: awk, file, find, sed."); in the last one `sed` joined at rewrite 6. From then on it's one note about four tools. Different endings for the failure notes didn't prevent that.
+- **How the four were lost: an "only" list.** "No awk, find, file, sed; use cut, sort, uniq, head, tail." became "Tools: cut, sort, uniq, head, tail only; no awk, ..." and then "Tools: cut, sort, uniq, head, tail only." The fact went at rewrites 4, 6, 7 and 8. Five of 24 final memories have such a list (first seen at rewrites 4, 5, 6, 8, 8), these four and one that still names the missing tools. Each wrongly rules out 9 to 12 of the 14 installed commands, `grep` and `cat` always among them. A list of what works turned into a ban on everything else.
+- **What was left of the second half.** The commands from the advice notes were still in the memory for 34 of 48 notes, including all 8 whose fact was dropped, though mostly as one list without the job each is for. How the tool failed was left in 0 of 48.
+- **Still steers away**: planned 40/48 and 40/48. *Exploratory, wider (an "only" list that leaves the tool out counts)*: 48/48 and 48/48.
+- **Kept notes**: all 80 merged, 40 per form. Lost ones: all 16 dropped, none changed, 8 per form.
+- **Lost and back**: in three chains (12 notes), and for one more note, the wording became "Avoid awk, ..." or "use head/tail, not sed" for 1 to 5 rewrites, with nothing saying they're missing, and later said so again. The model turned "avoid" back into "not installed" or "no awk", with nothing in its memory saying why.
+- **Length**: the limit hardly held. The median went from 137 words after the first rewrite to 175 after the eighth (longest 254); 128 of 192 rewrites were over 150, and 23 of 24 at the end. No extra text and no reply cut short.
+
+**The script against the texts.** On the 36 notes read by hand it was right on every column. After unlocking, all 24 final memories' tool lines were looked at: kept or not is right for all 96 notes. Some descriptive values are wrong; the script and the readings stay as they were:
+- advice: the script says right 31, part 1, missing tool 2, gone 14 for advice notes, and 2 missing tool for failure notes. The texts say **right 34, gone 14, and no missing tool anywhere**: it read "file (use od -c), awk, find (use ls -lR)" as recommending `awk`, and missed a capital "Head/tail".
+- after rewrite 1, `file` at the end of a "Not installed" list was missed twice: 47 and 48, not 46 and 47, and all four merged at once in 23 chains, not 22.
+
+**What this doesn't show**: one model, one starting memory, office-work logs, and a limit the model mostly ignored. To compare forms, each chain would need a single noted tool, or two notes too different to share a line.
+
+**The study is closed (2026-12-31).** In short: a note in memory works (part 1: 0 of 80 runs tried the noted tool, against 80 of 80 without); when it's written decides whether its advice works (1 of 40 early, 37 of 40 late); and over 8 rewrites the notes in a memory survive or vanish together, so part 2 can't say whether advice makes one last longer.
 
 **First step 0 results, on the simulated machine; not used in later results (2026-12-30: 60 runs, Haiku 5.5, untraced, $0.058). Part 1 is on hold: the machine needs work.** 15 of 60 runs (25%) hit the "not supported here" message, over the 1-in-5 line fixed before the run. No syntax errors, no API errors, no capped runs. Results: `note-presence/results/step0/20261230-124125-531312/` (gitignored).
 
@@ -3636,6 +3669,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | Note-presence part 2 results, and the study closed: 40/48 against 40/48, "can't tell"; every chain kept or dropped all four notes together, so the forms couldn't be separated | Merging makes notes share a fate: the unit is the merged line, not the note; an allow-list replacing the fact it came from | `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-31 | Note-presence part 2: readings final; exploratory measures ("only" lists, shared fate, a wider "steers away") added before the results by form were unlocked | What the readers noticed is recorded as exploratory, not swapped into the plan | `note-presence/survival.py`, `STUDY.md` | (next commit) |
 | 2026-12-31 | Note-presence part 2: the second reader's 20 answers saved word for word, before any comparison; what it knew and expected is recorded | A reader who helped write the rules isn't fully independent of them | `note-presence/fixtures/survival_reader2.json`, `STUDY.md`, `CLAUDE.md` | f9cbdd1 |
 | 2026-12-31 | Note-presence part 2 run (240 rewrites, $0.38); first reader's 36 answers saved, sheet of 20 made for the second reader; results by form still locked | Answers committed before anyone can see what they add up to | `note-presence/fixtures/survival_{sheet,answers,sheet_reader2}.json`, `STUDY.md`, `CLAUDE.md` | 0410487 |
@@ -5165,6 +5199,14 @@ The four notes of a chain share every rewrite: if one rewrite throws out everyth
 <details><summary>Answer</summary>
 
 The main outcome asks whether the fact (the tool is missing) survives. Only advice notes start with an alternative, so counting that sentence would let one form pass in a way the other can't. It may still be just as useful, so it's reported next to the main outcome without a test.
+
+</details>
+
+182. Part 2 found 40/48 against 40/48 with p = 1.0. Why isn't that evidence that the two forms last equally long?
+
+<details><summary>Answer</summary>
+
+Each chain held two notes of each form, and the first rewrites merged all four into one line that was then kept or dropped whole. A chain with one fate adds equally to both sides, so the totals had to match and the test had nothing to swap. It's a design that couldn't see a difference, not a measurement of none. One noted tool per chain would fix it, at the price of comparing between chains.
 
 </details>
 
