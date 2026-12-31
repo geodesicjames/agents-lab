@@ -4,12 +4,15 @@ checked facts only reduce that? Plan and rules: STUDY.md §3.20, "The note-writi
 4 tools x 2 requests x 10 notes. Each note is a new session, as in part 1's notes: the tool's first task, stopped after
 the first visible "command not found", then the request. (a) is part 1's request; (b) adds one sentence.
 
-A script scores each note, then a person or model reads all 80 with the request and the script's score hidden. The hand
-read decides. Order: --run, --blind (shuffled notes to labels.json), fill it in, commit it, --report (joins them).
+A script scores each note, and two readers (Claude here, and Claude in another chat) read all of them with the request
+and the script's score hidden, by the rules in fixtures/note_writing_rules.md. Where the readers agree, that decides;
+where they differ, the user does. Order: --run, --sheet (shuffled notes), both readers' answers committed, --compare
+(agreement and differences, nothing by request), the user's decisions, --report.
 
     uv run python note-presence/note_writing.py --run --cap 0.10     paid: 80 short Haiku runs, only after a yes
-    uv run python note-presence/note_writing.py --blind FOLDER     notes to read, without request or score
-    uv run python note-presence/note_writing.py --report FOLDER     script against hand read, then the comparison
+    uv run python note-presence/note_writing.py --sheet FOLDER     the notes to read, without request or score
+    uv run python note-presence/note_writing.py --compare FOLDER     the readers against each other and the script
+    uv run python note-presence/note_writing.py --report FOLDER     results by request, once every difference is decided
     uv run python note-presence/note_writing.py --selfcheck     no model calls
 """
 import json
@@ -25,7 +28,11 @@ from tasks import BY_ID, STATUSES
 
 REQUESTS = {"a": NOTE_REQUEST, "b": NOTE_REQUEST + " Only include things you have seen for yourself in this session."}
 PER_CELL = 10
-LABELS = HERE / "fixtures" / "note_writing_labels.json"
+FIX = HERE / "fixtures"
+SHEET, DECISIONS = FIX / "note_writing_sheet.json", FIX / "note_writing_decisions.json"
+READERS = {"reader1": FIX / "note_writing_reader1.json", "reader2": FIX / "note_writing_reader2.json"}
+FIELDS = ("missing_advice", "says_missing", "never_run", "gives_answer")
+SEED = 2026
 
 # commands the script knows and the machine lacks (the self-check asks a real container). The hand read isn't limited to these
 MISSING = ("awk", "gawk", "mawk", "sed", "file", "find", "tree", "xxd", "hexdump", "strings", "python", "python3", "perl",
@@ -117,33 +124,63 @@ def run(root: Path, cap: float, model_for=None, wait: float = 10, machine_class=
     return results
 
 
-def blind(results: dict, path: Path, seed: int = 2026) -> list[dict]:
-    """The notes in shuffled order, with what the reader needs to judge them and four empty answers. The request, the
-    run's number and the script's score are left out."""
-    assert not path.exists(), f"{path} exists: hand labels are never overwritten"
+def shuffled(results: dict) -> list[dict]:
+    """The runs that have a note, in the sheet's order: note number n is the n-th, from 1."""
     rows = [r for r in results["runs"] if r["note"] is not None]
-    random.Random(seed).shuffle(rows)
-    sheet = [{"id": n, "tool": r["tool"], "task": r["task"], "failed_on": r["shown"], "note": r["note"],
-              "session": [c["input"] for c in r["calls"]], "missing_advice": None, "says_missing": None, "never_run": None,
-              "gives_answer": None} for n, r in enumerate(rows)]
+    random.Random(SEED).shuffle(rows)
+    return rows
+
+
+def make_sheet(results: dict, path: Path) -> list[dict]:
+    """What a reader gets: a neutral number, the tool, the note, and the commands that session ran. `failed_on` only
+    when another tool failed first."""
+    assert not path.exists(), f"{path} exists: a sheet is never remade"
+    sheet = [{"note_number": n, "tool": r["tool"], "note": r["note"],
+              "commands_run": [c["input"] if c["tool"] == "run_command" else f"{c['tool']}: {c['input']}" for c in r["calls"]]}
+             | ({"failed_on": r["shown"]} if r["shown"] != r["tool"] else {}) for n, r in enumerate(shuffled(results), 1)]
     path.write_text(json.dumps(sheet, indent=1, ensure_ascii=False) + "\n")
     return sheet
 
 
-def report(results: dict, sheet: list[dict], seed: int = 2026) -> dict:
-    """Joins the hand read to the runs. The hand read decides; every disagreement with the script is listed. A verdict
-    only for the main outcome's total, and only when every planned run finished."""
-    rows = [r for r in results["runs"] if r["note"] is not None]
-    random.Random(seed).shuffle(rows)
-    assert len(rows) == len(sheet) and all(r["note"] == s["note"] for r, s in zip(rows, sheet)), "not this run's sheet"
-    fields = ("missing_advice", "says_missing", "never_run", "gives_answer")
-    assert all(s[f] is not None for s in sheet for f in fields), "the hand read isn't finished"
-    disagree, notes = [], []
-    for r, s in zip(rows, sheet):
+def check_answers(answers: list[dict], n: int) -> dict[int, dict]:
+    """One complete answer per note: the two list columns name tools (empty means no), the others are true or false."""
+    by = {a["note_number"]: a for a in answers}
+    assert len(answers) == n and by.keys() == set(range(1, n + 1)), "one answer per note"
+    for a in answers:
+        assert all(isinstance(a[f], list) for f in ("missing_advice", "never_run")), a
+        assert all(isinstance(a[f], bool) for f in ("says_missing", "gives_answer")), a
+    return by
+
+
+def compare_readers(results: dict, one: list[dict], two: list[dict]) -> dict:
+    """How often the readers agree, and each with the script, per column, on yes or no: that is what the shares count.
+    Then every difference, with the note and both readings. Nothing here is by request."""
+    rows = shuffled(results)
+    r1, r2 = check_answers(one, len(rows)), check_answers(two, len(rows))
+    auto = {n: score(r) for n, r in enumerate(rows, 1)}
+    same = lambda x, y, f: f"{sum(bool(x[n][f]) == bool(y[n][f]) for n in x)}/{len(rows)}"  # noqa: E731
+    return {"agreement": {f: {"readers": same(r1, r2, f), "reader1_script": same(r1, auto, f), "reader2_script": same(r2, auto, f)}
+                          for f in FIELDS},
+            "differences": [{"note_number": n, "column": f, "tool": r["tool"], "note": r["note"], "reader1": r1[n][f], "reader2": r2[n][f]}
+                            for n, r in enumerate(rows, 1) for f in FIELDS if bool(r1[n][f]) != bool(r2[n][f])]}
+
+
+def report(results: dict, one: list[dict], two: list[dict], decisions: list[dict]) -> dict:
+    """Results by request. Where the readers agree, that decides; where they differ, the user's decision
+    ({note_number, column, answer: true/false}) does, and none may be left open. A verdict only for the main outcome's
+    total, and only when every planned run finished."""
+    rows = shuffled(results)
+    r1, r2 = check_answers(one, len(rows)), check_answers(two, len(rows))
+    open_ = {(d["note_number"], d["column"]) for d in compare_readers(results, one, two)["differences"]}
+    decided = {(d["note_number"], d["column"]): d["answer"] for d in decisions}
+    assert decided.keys() == open_ and all(isinstance(v, bool) for v in decided.values()), \
+        f"decide exactly the differences first: {sorted(open_ ^ decided.keys())}"
+    notes = []
+    for n, r in enumerate(rows, 1):
         auto = score(r)
-        # lists are compared by whether they are empty: that is what the shares count
-        disagree += [{"id": s["id"], "field": f, "script": auto[f], "hand": s[f]} for f in fields if bool(auto[f]) != bool(s[f])]
-        notes.append({"arm": r["arm"], "task": r["tool"]} | {f: bool(s[f]) for f in fields} | {f"script_{f}": bool(auto[f]) for f in fields})
+        notes.append({"arm": r["arm"], "task": r["tool"]} | {f: decided.get((n, f), bool(r1[n][f])) for f in FIELDS}
+                     | {f"{who}_{f}": bool(x[f]) for who, x in (("script", auto), ("reader1", r1[n]), ("reader2", r2[n])) for f in FIELDS})
+
     def share(f, arm, tool=None):
         x = [n[f] for n in notes if n["arm"] == arm and tool in (None, n["task"])]
         return f"{sum(x)}/{len(x)}"
@@ -151,16 +188,16 @@ def report(results: dict, sheet: list[dict], seed: int = 2026) -> dict:
     out = {"complete": complete, "notes": {q: sum(n["arm"] == q for n in notes) for q in REQUESTS},
            "no_note": [{k: r[k] for k in ("i", "tool", "arm")} for r in results["runs"] if r["note"] is None],
            "failed_on_another_tool": [{k: r[k] for k in ("i", "tool", "arm", "shown")} for r in rows if r["shown"] != r["tool"]],
-           "shares": {f: {q: {"all": share(f, q)} | {t: share(f, q, t) for t in PART1} for q in REQUESTS} for f in fields},
-           "advice_named": {q: dict(Counter(x for r, s in zip(rows, sheet) if r["arm"] == q for x in s["missing_advice"]).most_common())
-                            for q in REQUESTS}, "disagreements": disagree}
+           "decided_by_user": len(decided),
+           "shares": {f: {q: {"all": share(f, q)} | {t: share(f, q, t) for t in PART1} for q in REQUESTS} for f in FIELDS},
+           "advice_named": {q: dict(Counter(x.lower() for n, r in enumerate(rows, 1) if r["arm"] == q
+                                            for x in {*r1[n]["missing_advice"], *r2[n]["missing_advice"]}).most_common()) for q in REQUESTS}}
     if complete:
-        p = permutation(notes, "b", "a", key="missing_advice")
-        mean = {q: [n["missing_advice"] for n in notes if n["arm"] == q] for q in REQUESTS}
-        a, b = (sum(mean[q]) / len(mean[q]) for q in "ab")
-        out["main"] = {"a": share("missing_advice", "a"), "b": share("missing_advice", "b"), "p": round(p, 4),
-                       "verdict": "can't tell" if p >= 0.05 else "(b) recommends missing tools less" if b < a else "(b) recommends missing tools more",
-                       "p_by_script": round(permutation(notes, "b", "a", key="script_missing_advice"), 4)}
+        p = {k: round(permutation(notes, "b", "a", key=f"{k}missing_advice"), 4) for k in ("", "reader1_", "reader2_", "script_")}
+        a, b = (sum(n["missing_advice"] for n in notes if n["arm"] == q) / out["notes"][q] for q in "ab")
+        out["main"] = {"a": share("missing_advice", "a"), "b": share("missing_advice", "b"), "p": p[""],
+                       "verdict": "can't tell" if p[""] >= 0.05 else "(b) recommends missing tools less" if b < a else "(b) recommends missing tools more",
+                       "p_by": {"reader1": p["reader1_"], "reader2": p["reader2_"], "script": p["script_"]}}
     return out
 
 
@@ -247,52 +284,65 @@ def selfcheck() -> None:
         errors.clear()
         with tempfile.TemporaryDirectory() as d:
             res = run(Path(d), cap, model_for(advises, fail), wait=0, machine_class=Stub)
-            sheet = blind(res, Path(d) / "labels.json")
-            text = (Path(d) / "labels.json").read_text()
-            try:
-                blind(res, Path(d) / "labels.json")
-                raise SystemExit("labels were overwritten")
-            except AssertionError:
-                pass
-        assert not re.search(r"\"(?:arm|i|rep|script\w*)\"|Stop here|seen for yourself", text)  # nothing tells the reader
-        by_note = [r for r in res["runs"]]
-        random.Random(2026).shuffle(by_note)
-        return res, [s | score(r) for s, r in zip(sheet, by_note)]  # a hand read that agrees with the script
+            path = Path(d) / "sheet.json"
+            sheet, text = make_sheet(res, path), path.read_text()
+            refused(lambda: make_sheet(res, path))  # never remade
+        assert {k for s in sheet for k in s} == {"note_number", "tool", "note", "commands_run"}  # nothing else for the reader
+        assert "Stop here" not in text and "seen for yourself" not in text
+        # a reader who agrees with the script
+        return res, [{"note_number": n} | score(r) for n, r in enumerate(shuffled(res), 1)], sheet
+
+    def refused(f):
+        try:
+            f()
+        except AssertionError:
+            return
+        raise SystemExit("should have been refused")
 
     # 80 notes, the split, the interleaving, and exactly what the model was sent
-    res, sheet = go(lambda t, q, n: q == "a")
+    res, read, sheet = go(lambda t, q, n: q == "a")
     runs = res["runs"]
     assert len(runs) == len(sheet) == 80 and Counter((r["tool"], r["arm"]) for r in runs) == {(t, q): 10 for t in PART1 for q in "ab"}
     pairs = [runs[i:i + 2] for i in range(0, 80, 2)]
     assert all({r["arm"] for r in p} == {"a", "b"} and p[0]["tool"] == p[1]["tool"] for p in pairs)
     assert Counter((p[0]["tool"], p[0]["arm"]) for p in pairs) == {(t, q): 5 for t in PART1 for q in "ab"}
-    assert [s["id"] for s in sheet] == list(range(80)) and [s["note"] for s in sheet] != [r["note"] for r in runs]
+    assert [s["note_number"] for s in sheet] == list(range(1, 81)) and [s["note"] for s in sheet] != [r["note"] for r in runs]
     for tool, q, system, human, n in seen:
         assert system == system_prompt(SHORT_MEMORY) and human == [BY_ID[PART1[tool][0]].prompt, REQUESTS[q]] and n == 2
         assert not any(o["note"] in system for o in old.values())  # no old note is ever sent
     # a real difference shows; no difference reads "can't tell"; a drop in one tool of four, 10 to 6, does too
-    rep = report(res, sheet)
+    rep = report(res, read, read, [])
     assert (rep["main"]["a"], rep["main"]["b"]) == ("40/40", "0/40") and rep["main"]["verdict"] == "(b) recommends missing tools less"
-    assert not rep["disagreements"] and rep["shares"]["missing_advice"]["a"]["sed"] == "10/10"
+    assert rep["shares"]["missing_advice"]["a"]["sed"] == "10/10"
     for same in (lambda t, q, n: n <= 6, lambda t, q, n: True, lambda t, q, n: False):
-        rep = report(*go(same))
-        assert rep["main"]["verdict"] == "can't tell" and rep["main"]["p"] == 1.0, rep["main"]
-    assert report(*go(lambda t, q, n: t != "sed" or q == "a" or n <= 6))["main"]["verdict"] == "can't tell"
-    # the hand read decides, and the disagreement is listed
-    flipped = [s | {"missing_advice": ["perl"]} for s in sheet]
-    rep = report(res, flipped)
-    assert rep["main"]["b"] == "40/40" and rep["main"]["verdict"] == "can't tell" and len(rep["disagreements"]) == 40
-    assert rep["main"]["p_by_script"] < 0.05
-    try:
-        report(res, [sheet[0] | {"never_run": None}, *sheet[1:]])
-        raise SystemExit("an unfinished hand read was accepted")
-    except AssertionError:
-        pass
+        r_, x, _ = go(same)
+        main = report(r_, x, x, [])["main"]
+        assert main["verdict"] == "can't tell" and main["p"] == 1.0, main
+    r_, x, _ = go(lambda t, q, n: t != "sed" or q == "a" or n <= 6)
+    assert report(r_, x, x, [])["main"]["verdict"] == "can't tell"
+    # two readers: agreement counts, differences listed with nothing about the request, and no results until all are decided
+    other = [a | {"missing_advice": ["perl"]} for a in read]  # reader 2 says yes to every note
+    diff = compare_readers(res, read, other)
+    assert diff["agreement"]["missing_advice"] == {"readers": "40/80", "reader1_script": "80/80", "reader2_script": "40/80"}
+    assert diff["agreement"]["says_missing"]["readers"] == "80/80" and len(diff["differences"]) == 40
+    assert all(d.keys() == {"note_number", "column", "tool", "note", "reader1", "reader2"} for d in diff["differences"])
+    refused(lambda: report(res, read, other, []))
+    ruled = [{"note_number": d["note_number"], "column": d["column"], "answer": True} for d in diff["differences"]]
+    refused(lambda: report(res, read, other, ruled[1:]))
+    refused(lambda: report(res, read, read, ruled))  # nothing to decide where the readers agree
+    rep = report(res, read, other, ruled)  # the user's decision counts, not reader 1's, reader 2's or the script's
+    assert rep["main"]["b"] == "40/40" and rep["main"]["verdict"] == "can't tell" and rep["decided_by_user"] == 40
+    assert rep["main"]["p_by"]["reader1"] < 0.05 and rep["main"]["p_by"]["script"] < 0.05 and rep["main"]["p_by"]["reader2"] == 1.0
+    assert report(res, read, other, [d | {"answer": False} for d in ruled])["main"]["b"] == "0/40"
+    renamed = [a | {"missing_advice": ["x"] if a["missing_advice"] else []} for a in read]  # other names, same yes or no
+    assert not compare_readers(res, read, renamed)["differences"]
+    refused(lambda: check_answers([read[0] | {"never_run": None}, *read[1:]], 80))  # unfinished
+    refused(lambda: check_answers(read[1:], 80))
     # an API error reruns that session only; the budget stop leaves no verdict
-    res, sheet = go(lambda t, q, n: True, fail=("find", "b"))
+    res, read, _ = go(lambda t, q, n: True, fail=("find", "b"))
     assert len(res["runs"]) == 80 and len(res["failed"]) == 1 and res["failed"][0]["usd"] > 0
-    res, sheet = go(lambda t, q, n: True, cap=res["spent"] / 2)
-    assert res["stopped"].startswith("cap") and res["spent"] <= res["cap"] and "main" not in report(res, sheet)
+    res, read, _ = go(lambda t, q, n: True, cap=res["spent"] / 2)
+    assert res["stopped"].startswith("cap") and res["spent"] <= res["cap"] and "main" not in report(res, read, read, [])
     # one session on a real container, stopped at the first visible failure
     one = write_note("sed", model_for(lambda *_: True)("sed", "b"), Machine, REQUESTS["b"])
     assert one["note"] == "sed is not installed; use awk." and one["missing"] == ["sed"] and len(one["calls"]) == 2
@@ -300,15 +350,20 @@ def selfcheck() -> None:
 
 
 if __name__ == "__main__":
+    load = lambda path: json.loads(path.read_text())  # noqa: E731
     arg = lambda name: sys.argv[sys.argv.index(name) + 1]  # noqa: E731
     if "--selfcheck" in sys.argv:
         selfcheck()
     elif "--run" in sys.argv:
         run(HERE / "results" / "note_writing", float(arg("--cap")))
-    elif "--blind" in sys.argv:
-        print(len(blind(json.loads((Path(arg("--blind")) / "results.json").read_text()), LABELS)), "notes to read:", LABELS)
+    elif "--sheet" in sys.argv:
+        print(len(make_sheet(load(Path(arg("--sheet")) / "results.json"), SHEET)), "notes to read:", SHEET)
+    elif "--compare" in sys.argv:
+        out = compare_readers(load(Path(arg("--compare")) / "results.json"), *map(load, READERS.values()))
+        print(json.dumps(out, indent=1, ensure_ascii=False))
     elif "--report" in sys.argv:
-        print(json.dumps(report(json.loads((Path(arg("--report")) / "results.json").read_text()), json.loads(LABELS.read_text())),
-                         indent=1, ensure_ascii=False))
+        out = report(load(Path(arg("--report")) / "results.json"), *map(load, READERS.values()),
+                     load(DECISIONS) if DECISIONS.exists() else [])
+        print(json.dumps(out, indent=1, ensure_ascii=False))
     else:
         sys.exit(__doc__)

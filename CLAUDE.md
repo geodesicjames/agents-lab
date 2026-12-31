@@ -84,7 +84,8 @@ rule (a task's tool = the missing command tried first in ≥ 4 of 5 runs; stop b
 $0.076) kept `awk`, `file`, `find`, `git`, `sed`; Part 1
 (`--part1`): `awk`, `file`, `find`, `sed` (`git` left out), notes in `fixtures/notes.json`, 160 runs, verdicts from two totals only, run 2026-12-30, $0.56:
 the noted tool was tried in 0/80 runs with a note, 80/80 without, short and long alike; the `find` and `sed` notes' runs hit another missing tool in 39 of 40 (clearly the note's doing for `find` only). Before part 2: a
-note-writing check (`note_writing.py`: 80 notes, two requests, blind hand read), planned and built 2026-12-31, not run, needs a yes. Part 2 (survival) not started. The first one's runs aren't used later. Runs are untraced (user-approved for this study).
+note-writing check (`note_writing.py`: 80 notes, two requests, two blind readers, the user settles differences), approved and run 2026-12-31;
+results by request stay locked until reader 2's answers and the user's decisions are in. Part 2 (survival) not started. The first one's runs aren't used later. Runs are untraced (user-approved for this study).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,
@@ -166,5 +167,5 @@ note-writing check (`note_writing.py`: 80 notes, two requests, blind hand read),
 - `note-presence/` — the user's brief (`BRIEF.md`): does a self-written "tool not installed" note work while present, and
   does it last? `image/` (the container: bash, 14 commands, the missing-command hook), `machine.py` (`--build`, one container
   per run, `read_json`), `tasks.py` (12 tasks, checkers), `presence.py` (runs, memories, measures, `--step0 --cap X`;
-  `results/` gitignored), `--notes`, `--part1 --cap X`, `--report FOLDER`, `note_writing.py` (`--run --cap X`, `--blind`, `--report`); `fixtures/` (both step 0s' answers, hand-read; part 1's notes, never remade, and its runs)
+  `results/` gitignored), `--notes`, `--part1 --cap X`, `--report FOLDER`, `note_writing.py` (`--run --cap X`, `--sheet`, `--compare`, `--report`); `fixtures/` (both step 0s' answers, hand-read; part 1's notes, never remade, and its runs)
 - `regress.py` (root) — one-command regression pass over 01–05 (`--model`, `--only`)
