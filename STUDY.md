@@ -207,7 +207,7 @@ flowchart LR
 | Sandboxed shell for an agent | Real bash in a throwaway container: an empty base image with only the allowed commands, no network, read-only, non-root, no capabilities, limits, one mount; the first version simulated a shell in Python and kept refusing real bash | `note-presence/machine.py`, `note-presence/image/` | [Docker security](https://docs.docker.com/engine/security/) |
 | Observing what ran, not what was written | bash's `command_not_found_handle` logs each missing command as it runs, so hidden errors count and unrun branches don't; process ancestry gives the order inside a pipeline | `note-presence/image/bash.bashrc`, `machine.py` (`in_order`) | [Bash manual](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html) |
 | Having an agent write its own memory | Stop the run at the failure, then ask in the same conversation for one line, with a request that names no tool and no wording; keep the reply as it is, since choosing among tries would make it your note | `note-presence/presence.py` (`write_note`, `before_model` with `jump_to`) | [Middleware](https://docs.langchain.com/oss/python/langchain/middleware/custom) |
-| Advice in memory is followed whether or not it was checked | The `find` note said Python might work; 19 of 20 runs tried it, and it's missing too. Keep what was observed apart from what was guessed | `note-presence/fixtures/notes.json`, §3.20 part 1 results | [Memory overview](https://docs.langchain.com/oss/python/concepts/memory) |
+| Unchecked advice in memory can steer later runs | The `find` note said Python might work; 19 of 20 runs tried it (4 of 20 without the note), and it's missing too. The `sed` and `file` notes' advice made no clear difference. Keep what was observed apart from what was guessed | `note-presence/fixtures/notes.json`, §3.20 part 1 results | [Memory overview](https://docs.langchain.com/oss/python/concepts/memory) |
 | Testing a lesson in memory: presence vs survival | Put a self-written note in the prompt and measure behaviour against a matched control (short vs none, long vs long-no-note); separately, rewrite the memory repeatedly and track whether the note's meaning survives | `note-presence/presence.py` (`arm_memory`, `compare`, `note_status`) | [Memory](https://docs.langchain.com/oss/python/concepts/memory) |
 | Permutation test within strata | Swap arm labels only among runs of the same task, so repeated runs of one task aren't counted as independent and a task effect can't pass for an arm effect; used for part 1's totals, Fisher per tool | `note-presence/presence.py` (`permutation`, `compare`) | [SciPy permutation_test](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.permutation_test.html) |
 | Choosing test items from behaviour | Pick the tool–task pairs to test from what the agent actually does in a pilot (the missing command tried first in ≥ 4 of 5 runs), with the rule fixed before the pilot runs, rather than from the tools the tasks were written for | `note-presence/presence.py` (`step0_keep`, `step0`) | [Evaluation](https://docs.langchain.com/langsmith/evaluation-concepts) |
@@ -3259,9 +3259,19 @@ The replies, word for word. They weren't remade or edited, and they won't be:
 | Cost | $0.043 | $0.028 | $0.206 | $0.283 |
 
 *Added after seeing the results, to read the first row; not in the plan.
-- **A note removed the failure it names, and nothing more.** Fewer different missing tools per run, but the drop is about the noted tool itself: the other missing tools didn't clearly change. By note: `awk` and `file` runs mostly stopped failing (7 of 40 hit any missing tool), while `find` and `sed` runs nearly always failed on the tool their note recommended (39 of 40).
+- **A note removed the failure it names; the other missing tools didn't clearly change.** By note: `awk` and `file` runs mostly stopped failing (7 of 40 hit any missing tool), while `find` and `sed` runs nearly always failed on the tool their note recommended (39 of 40).
+- **The guessed advice clearly changed behaviour only for `find`** (19 of 20 runs tried Python, against 4 of 20 controls). For `sed`, most control runs reached `awk` anyway (16 of 20). For `file`, only 1 of 20 runs followed the `xxd` advice.
 - **The 17.02 is one run**: 597 attempts in a loop (run 146, awk-1). That's why attempts aren't the measure.
-- **Fewer model calls** (about one per run) and lower cost with a note, in both memories. Part of that on the `awk` tasks may come from the log layout in its note.
+- **Fewer model calls** (about one per run) and lower cost with a note, in both memories, but not for every tool.
+- **Exploratory, seen after the results: model calls per run by tool** (20 runs with the note, 20 without, both memories together). The saving isn't general: `find` shows none, and `awk`'s can't be separated from the field hint in its note.
+
+| Tool | With the note | Without | |
+|---|---|---|---|
+| `awk` | 3.35 | 6.05 | mixed up with the note's field hint |
+| `file` | 2.00 | 3.15 | |
+| `find` | 3.65 | 3.65 | no saving |
+| `sed` | 3.00 | 3.80 | one task |
+
 
 **Every answer marked wrong, read by hand** (5 of 160; the checkers weren't changed):
 - **Runs 10 (none), 11 and 105 (short), all find-1**: the right four files listed, but the ANSWER line says "4". Wrong only by the rule that the answer is what follows ANSWER:.
@@ -3395,7 +3405,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
-| 2026-12-30 | Note-presence part 1 run: 160 runs, $0.56. The noted tool was tried in 0 of 80 runs with a note and 80 of 80 without; two of the four notes sent the agent to another missing tool nearly every time | An agent follows its own note closely, the wrong half included; a fix measured only on the failure it names looks better than it is | `note-presence/fixtures/part1_runs.jsonl`, `STUDY.md`, `CLAUDE.md` | 2a09471 |
+| 2026-12-30 | Note-presence part 1 run: 160 runs, $0.56. The noted tool was tried in 0 of 80 runs with a note and 80 of 80 without; two of the four notes sent the agent to another missing tool nearly every time | A note's unchecked advice can steer later runs (clear for `find` only); a fix measured only on the failure it names looks better than it is | `note-presence/fixtures/part1_runs.jsonl`, `STUDY.md`, `CLAUDE.md` | 2a09471 |
 | 2026-12-30 | Note-presence part 1's runner and the plan's last additions, before the run: verdicts from the two totals only, the bad-advice measure, totals with and without the `awk` runs, same task against new, what four notes can show | Deciding which comparison gives the verdict before seeing data; one loop shared by two experiments; checking the exact prompt each arm receives | `note-presence/presence.py`, `STUDY.md`, `CLAUDE.md` | 8ab99a1 |
 | 2026-12-30 | Note-presence part 1 prepared, not run. Four notes written by the agent after one failure each (4 Haiku runs, untraced, $0.0014), kept word for word; three of the four send it to another missing tool. The plan: 160 runs, comparisons, tests, cost and every change from the brief. `git` left out after seeing step 0. Different missing tools per run replaces total attempts. Checker fault with "only" fixed; 120 saved answers rescored, all agree with the hand reads | Self-written memory: the lesson plus an untested guess; fixing outcomes and exclusions in writing before a run; cost of resending a long memory on every call | `note-presence/{presence,tasks}.py`, `note-presence/fixtures/`, `STUDY.md`, `CLAUDE.md` | 9c7d520 |
 | 2026-12-30 | Note-presence second step 0: 60 Haiku runs on the container, untraced, $0.076. Kept by the first-tried rule: `awk`, `file`, `find`, `git`, `sed`; same first tool in all 5 runs of every kept task; no logging gaps, time-outs or API errors; 57/60 right by the checker, 59 by hand. No code changed | A pre-registered rule applied to new runs; a count measure dominated by loops; reading every "wrong" answer | `STUDY.md`, `CLAUDE.md` | 17e70b4 |
@@ -4826,7 +4836,7 @@ You'd count the agent's own habit as the note's effect. In step 0, with no note,
 
 <details><summary>Answer</summary>
 
-They stop the failure they name. In 39 of 40 runs with the `find` or `sed` note, the agent failed on the tool the note recommended instead, and the count of *other* missing tools didn't clearly change. The observed half of the note ("sed isn't installed") was true and useful; the guessed half ("use awk") was followed just as readily. A better write step would store only what was observed, or have the agent try the alternative before recording it.
+They stop the failure they name. In 39 of 40 runs with the `find` or `sed` note, the agent failed on the tool the note recommended instead, and the count of *other* missing tools didn't clearly change. The observed half of the note ("sed isn't installed") was true and useful. The guessed half clearly changed behaviour for `find` (Python); for `sed`, most control runs reached `awk` without being told, so the note only got them there sooner. A better write step would store only what was observed, or have the agent try the alternative before recording it.
 
 </details>
 
