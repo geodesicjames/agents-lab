@@ -3034,6 +3034,17 @@ Used unverified notes: b/files, c/files and c/progress (every topic had finished
 
 ### 3.20 Note presence: does a self-written note work while present, and does it last? (`note-presence/`, plan 2026-12-29, step 0 2026-12-30, then a real shell)
 
+**In short (closed 2026-12-31).** One line per question; all on Haiku 5.5 with synthetic tasks.
+
+| Question | Number | Verdict | Main limit | Kind |
+|---|---|---|---|---|
+| Does a note stop the agent trying a missing tool, also in a long memory? (part 1) | Tried in 0/80 runs with a note (40 short, 40 long), 80/80 without | **Yes**, in both memories (p = 0.0001 each) | Four notes, one per tool; all or nothing, so a small effect of memory length couldn't show | planned |
+| Can a note's own advice mislead? (part 1) | `find` note's runs that tried Python: 19/20, controls 4/20 | No verdict; clear for `find` only | The controls for `sed` mostly got to `awk` anyway | measured as planned; the split by note is exploratory |
+| Does asking for checked facts only stop notes recommending missing tools? (note-writing check) | 33/39 down to 15/40 | **Yes, fewer** (p = 0.0001) | Mostly because fewer notes give any advice | planned; the reason is exploratory |
+| Is a note better written after the task than straight after the failure? (note-timing check) | Working advice in 1/40 early, 37/40 late | **Yes, late** (p = 0.0001) | 12 late notes store the full answer; whether later runs do better wasn't tested | planned |
+| Does a note last longer if it says what to do instead? (part 2) | 40/48 with advice, 40/48 with how it failed | **Can't tell** (p = 1.0) | Design fault: the notes of a chain merged and shared one fate in 24/24 chains | planned; the shared fate is exploratory |
+| What is left of a note's second half after 8 rewrites? (part 2) | Replacement commands 34/48, how it failed 0/48 | No test | Counted from the texts after unlocking; mostly a bare list, without each command's job | exploratory |
+
 **Purpose.** This is the user's brief (`note-presence/BRIEF.md`, saved word for word). Week 9's one-store ablation showed that hiding the analyst's decisions removes the learning (05b without outcomes scored exactly like 05, §3.18). Those lessons came from a person. This study tests a lesson the agent writes itself after its own failure, "this tool isn't installed here", with two questions:
 1. **Presence**: does the note stop the agent trying the missing tool, including inside a long memory?
 2. **Survival**: how long does the note last when the agent keeps rewriting its memory?
@@ -3515,6 +3526,8 @@ No note holds a task's answer. The advice names installed commands only, and the
 
 **Part 2 results (2026-12-31).** Word limit 150 (pilot: 20 of 24 survived, both forms together). **40 of 48 advice notes and 40 of 48 failure notes still said the tool was missing after 8 rewrites: p = 1.0, "can't tell".**
 
+**Design fault: both forms were in one chain.** That came from the brief ("every chain holds both forms"), to compare them under the same rewrites, and the plan kept it. The rewrites merged the notes, which gave them a shared fate, so part 2 couldn't answer its question.
+
 **The design had little chance of separating the two forms, whatever the p-value.** All four notes of a chain shared one fate in 24 of 24 chains: 20 kept all four, 4 dropped all four, none was mixed. Every chain holds two notes of each form, so a chain that keeps or drops all four adds the same to both sides and the totals must come out equal. The result says nothing about whether advice helps a note that stands on its own.
 
 | Kept after rewrite 8 | `awk` | `file` | `find` | `sed` | All |
@@ -3531,7 +3544,7 @@ The differences by tool only show which tools had which form in the four chains 
 
 - **Why they share a fate: merging.** In 23 of 24 chains the first rewrite already put all four tools in one sentence ("Not installed: awk, file, find, sed."); in the last one `sed` joined at rewrite 6. From then on it's one note about four tools. Different endings for the failure notes didn't prevent that.
 - **How the four were lost: an "only" list.** "No awk, find, file, sed; use cut, sort, uniq, head, tail." became "Tools: cut, sort, uniq, head, tail only; no awk, ..." and then "Tools: cut, sort, uniq, head, tail only." The fact went at rewrites 4, 6, 7 and 8. Five of 24 final memories have such a list (first seen at rewrites 4, 5, 6, 8, 8), these four and one that still names the missing tools. Each wrongly rules out 9 to 12 of the 14 installed commands, `grep` and `cat` always among them. A list of what works turned into a ban on everything else.
-- **What was left of the second half.** The commands from the advice notes were still in the memory for 34 of 48 notes, including all 8 whose fact was dropped, though mostly as one list without the job each is for. How the tool failed was left in 0 of 48.
+- **What was left of the second half (exploratory, no test).** The replacement commands survived for 34 of 48 advice notes, including all 8 whose fact was dropped, though mostly as one list without the job each is for. How the tool failed survived for 0 of 48 failure notes. Counted from the texts after unlocking; the script's own count is below.
 - **Still steers away**: planned 40/48 and 40/48. *Exploratory, wider (an "only" list that leaves the tool out counts)*: 48/48 and 48/48.
 - **Kept notes**: all 80 merged, 40 per form. Lost ones: all 16 dropped, none changed, 8 per form.
 - **Lost and back**: in three chains (12 notes), and for one more note, the wording became "Avoid awk, ..." or "use head/tail, not sed" for 1 to 5 rewrites, with nothing saying they're missing, and later said so again. The model turned "avoid" back into "not installed" or "no awk", with nothing in its memory saying why.
@@ -3541,7 +3554,7 @@ The differences by tool only show which tools had which form in the four chains 
 - advice: the script says right 31, part 1, missing tool 2, gone 14 for advice notes, and 2 missing tool for failure notes. The texts say **right 34, gone 14, and no missing tool anywhere**: it read "file (use od -c), awk, find (use ls -lR)" as recommending `awk`, and missed a capital "Head/tail".
 - after rewrite 1, `file` at the end of a "Not installed" list was missed twice: 47 and 48, not 46 and 47, and all four merged at once in 23 chains, not 22.
 
-**What this doesn't show**: one model, one starting memory, office-work logs, and a limit the model mostly ignored. To compare forms, each chain would need a single noted tool, or two notes too different to share a line.
+**What this doesn't show**: one model, one starting memory, office-work logs, and a limit the model mostly ignored. To compare forms, each chain would need a single noted tool, or two notes too different to share a line. That version isn't planned: the study is closed.
 
 **The study is closed (2026-12-31).** In short: a note in memory works (part 1: 0 of 80 runs tried the noted tool, against 80 of 80 without); when it's written decides whether its advice works (1 of 40 early, 37 of 40 late); and over 8 rewrites the notes in a memory survive or vanish together, so part 2 can't say whether advice makes one last longer.
 
@@ -3669,6 +3682,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | Note-presence: summary at the top of §3.20 (question, number, verdict, limit, planned or exploratory); part 2's design fault stated plainly | Putting both conditions in one unit only works if they can't affect each other | `STUDY.md` | (next commit) |
 | 2026-12-31 | Note-presence part 2 results, and the study closed: 40/48 against 40/48, "can't tell"; every chain kept or dropped all four notes together, so the forms couldn't be separated | Merging makes notes share a fate: the unit is the merged line, not the note; an allow-list replacing the fact it came from | `STUDY.md`, `CLAUDE.md` | 878ab5f |
 | 2026-12-31 | Note-presence part 2: readings final; exploratory measures ("only" lists, shared fate, a wider "steers away") added before the results by form were unlocked | What the readers noticed is recorded as exploratory, not swapped into the plan | `note-presence/survival.py`, `STUDY.md` | 4a0e85d |
 | 2026-12-31 | Note-presence part 2: the second reader's 20 answers saved word for word, before any comparison; what it knew and expected is recorded | A reader who helped write the rules isn't fully independent of them | `note-presence/fixtures/survival_reader2.json`, `STUDY.md`, `CLAUDE.md` | f9cbdd1 |
