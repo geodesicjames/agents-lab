@@ -88,7 +88,7 @@ note-writing check (`note_writing.py`: 80 notes, two requests, two blind readers
 notes recommending a missing tool fall from 33/39 to 15/40 with "only things you have seen for yourself", mostly because fewer give any advice; both readers agreed on all 79. Last check before part 2: the note-timing check (`note_timing.py`: 80 sessions,
 note straight after the failure or after finishing the task), run 2026-12-31, $0.07:
 working advice in 1/40 early and 37/40 late notes, but 12 late notes store the full answer and 15 carry extra text. Part 2 (survival,
-`survival.py`: 24 chains of 8 rewrites, failure notes against advice notes, a 6-chain pilot for the word limit) planned and built 2026-12-31, approved with a $0.50 cap; second reader on 20 notes. Part 2 (survival) not started. The first one's runs aren't used later. Runs are untraced (user-approved for this study).
+`survival.py`: 24 chains of 8 rewrites, failure notes against advice notes, a 6-chain pilot for the word limit) planned and built 2026-12-31, run 2026-12-31, $0.38; first reader's answers saved, waiting for the second reader's 20; results by form locked. The first one's runs aren't used later. Runs are untraced (user-approved for this study).
 
 ## Goals
 - **Week 3 — MCP (done).** Servers, tools, resources, prompts; stdio vs HTTP. Build `ops-mcp` (log search,

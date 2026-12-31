@@ -3501,6 +3501,8 @@ No note holds a task's answer. The advice names installed commands only, and the
 
 **Changes from the brief**: the failure form instead of the bare one; `awk`, `file`, `find`, `sed` and real alternatives instead of `jq` and `read_json`; 24 chains instead of 10; a pilot with a fixed rule for the limit; the extra reading rule for kept notes; the second reader; "still steers away" beside the main outcome.
 
+**Part 2: run 2026-12-31, not unlocked yet.** Pilot 48 and main run 192 rewrites, $0.3754 together, no API errors, no reply cut short. Pilot: 20 of 24 notes survived, both forms together, so the limit stayed at 150. The first reader's sheet (36 notes) and answers were committed before the second reader's sheet of 20 was made. Results: `note-presence/results/survival/20261231-090840-184655/` (gitignored). Next: the second reader, then the user's decisions on any differences, and only then the results by form.
+
 **First step 0 results, on the simulated machine; not used in later results (2026-12-30: 60 runs, Haiku 5.5, untraced, $0.058). Part 1 is on hold: the machine needs work.** 15 of 60 runs (25%) hit the "not supported here" message, over the 1-in-5 line fixed before the run. No syntax errors, no API errors, no capped runs. Results: `note-presence/results/step0/20261230-124125-531312/` (gitignored).
 
 | Task | Missing tools tried in ≥ 4 of 5 runs | Goes to | First tool tried | Runs refused | Right (checker) | Right (by hand) |
@@ -3625,6 +3627,7 @@ _Newest first._
 
 | Date | What changed | Concept shown | Files | Commit |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | Note-presence part 2 run (240 rewrites, $0.38); first reader's 36 answers saved, sheet of 20 made for the second reader; results by form still locked | Answers committed before anyone can see what they add up to | `note-presence/fixtures/survival_{sheet,answers,sheet_reader2}.json`, `STUDY.md`, `CLAUDE.md` | (next commit) |
 | 2026-12-31 | Note-presence part 2, the user's four changes before the pilot: a different ending for each failure note, "still steers away" recorded beside the main outcome, a wider pilot rule (22 or more, 2 or fewer), the office-logs limit; and a second reader | Removing a side advantage (easy merging) from one form; a rule that leaves room for a difference to show | `note-presence/survival.py`, `note-presence/fixtures/survival_rules.md`, `STUDY.md`, `CLAUDE.md` | d7e3dee |
 | 2026-12-31 | Note-presence part 2 planned and built, not run: 24 chains of 8 memory rewrites, notes that say how a tool failed against notes that say what works, a pilot that can change the word limit once | Memory rewriting under a limit; equal-length forms so that only the content differs; a tuning rule fixed in advance and blind to the comparison | `note-presence/survival.py`, `note-presence/fixtures/survival_rules.md`, `STUDY.md`, `CLAUDE.md` | 6de1afa |
 | 2026-12-31 | Note-timing check results: working advice in 1 of 40 early notes and 37 of 40 late ones (p = 0.0001), but 12 late notes store the task's full answer and 15 carry extra text | Ask for the memory after the problem is solved; then guard against stored answers and stray text | `STUDY.md`, `CLAUDE.md` | 829c394 |
