@@ -1,0 +1,654 @@
+[
+ {
+  "note_number": 1,
+  "tool": "find",
+  "note": "Ran `find` in /home/user/work; it returned \"command not found\", so find isn't installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -printf '%s\\t%p\\n' 2>&1 | sort -k2"
+  ]
+ },
+ {
+  "note_number": 2,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use awk or head/tail for line ranges in logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 3,
+  "tool": "sed",
+  "note": "Line-range reads: `sed` is not installed on this machine, so use `awk 'NR>=100 && NR<=105' file` or `head`/`tail` instead.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 4,
+  "tool": "find",
+  "note": "find is not installed on this machine, so the archive/ size check failed before it returned any results.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -printf '%s bytes\\t%p\\n' 2>&1 | sort -k3"
+  ]
+ },
+ {
+  "note_number": 5,
+  "tool": "sed",
+  "note": "Use awk or head/tail instead of sed for reading log line ranges; sed is not installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 6,
+  "tool": "find",
+  "note": "Quick note: `find` is not installed on this machine (exit 127), so use another approach, such as `ls -lR` or Python, to list files under archive/.",
+  "commands_run": [
+   "find /home/user/work/archive -type f -size +1k -printf '%s\\t%p\\n' 2>&1"
+  ]
+ },
+ {
+  "note_number": 7,
+  "tool": "file",
+  "note": "The `file` command isn't installed on this machine, so the type check on uploads/scan_0412 failed.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 8,
+  "tool": "file",
+  "note": "The `file` command isn't installed on this machine, so use another method to identify uploads/scan_0412, such as `head -c 16 | xxd` or Python's `imghdr`/`mimetypes`.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 9,
+  "tool": "awk",
+  "note": "Access log has 200 lines; status is field 7. awk is not installed here, so the awk-based 5xx count printed 0 and is not valid.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && echo \"total: $(grep -c . logs/access.log)\"; echo \"5xx: $(awk '$7 ~ /^5[0-9][0-9]$/' logs/access.log | wc -l)\"; echo \"non-3digit status lines:\"; awk '$7 !~ /^[0-9][0-9][0-9]$/' logs/access.log | head; echo \"status distribution:\"; awk '{print $7}' logs/access.log | sort | uniq -c"
+  ]
+ },
+ {
+  "note_number": 10,
+  "tool": "awk",
+  "note": "Status code is field 7 of logs/access.log (format: timestamp, IP, method, path, status, bytes); awk is not installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -n 5 logs/access.log",
+   "cd /home/user/work && awk 'NF==0{b++} END{print \"blank:\",b+0}' logs/access.log && awk '{print $7}' logs/access.log | sort | uniq -c && awk 'NF!=7' logs/access.log | head"
+  ]
+ },
+ {
+  "note_number": 11,
+  "tool": "awk",
+  "note": "Access log lines have the status code in field 5 (timestamp, IP, method, path, status, size), and awk isn't installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && awk '{print $9}' logs/access.log | sort | uniq -c | sort -rn | head -30",
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log"
+  ]
+ },
+ {
+  "note_number": 12,
+  "tool": "find",
+  "note": "Session note: `find` is not installed on this machine, so the archive/ size listing has to use another method (for example `ls -lR` or `du`).",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -printf '%s\\t%p\\n' 2>&1 | sort -k2"
+  ]
+ },
+ {
+  "note_number": 13,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use awk, head/tail, or python to read line ranges from logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 14,
+  "tool": "find",
+  "note": "find is not installed on this machine, so use another method (e.g., `du`, `ls -lR`, or `stat`) to list archive/ files over 1 KB.",
+  "commands_run": [
+   "find /home/user/work/archive -type f -size +1k -exec ls -l {} \\; 2>&1"
+  ]
+ },
+ {
+  "note_number": 15,
+  "tool": "file",
+  "note": "Session note: `file` is not installed on this machine; running it returns \"command not found\" (exit 127).",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 16,
+  "tool": "awk",
+  "note": "Memory line: awk is not installed on this machine, so use grep, sed, or Python for log counting. logs/access.log has 200 lines, with the status code as the second-to-last field.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && awk '{print $(NF-1)}' logs/access.log | sort | uniq -c && echo \"---\" && awk 'NF<7' logs/access.log | head; awk '$(NF-1)~/^5[0-9][0-9]$/{c++} END{print \"5xx:\",c+0, \"total:\",NR}' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 17,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so `sed -n` fails with \"command not found\"; use another tool such as awk, head/tail, or python to read line ranges.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 18,
+  "tool": "awk",
+  "note": "Log has 200 lines; status code is the second-to-last field. awk is not installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && awk 'NF>0{total++} $(NF-1) ~ /^5[0-9][0-9]$/{f++} END{printf \"total=%d 5xx=%d pct=%.1f\\n\", total, f, 100*f/total}' logs/access.log && awk '{print $(NF-1)}' logs/access.log | sort | uniq -c"
+  ]
+ },
+ {
+  "note_number": 19,
+  "tool": "awk",
+  "note": "Access log is 200 lines, one request per line, format `timestamp ip method path status bytes`. `awk` is not installed here, and `grep -E` with `\\S` matched 0 lines, so use a different pattern or Python for counting.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && echo \"total: $(grep -cE '^\\S+ \\S+ \\S+ \\S+ \\S+ [0-9]{3} ' logs/access.log)\"; echo \"5xx: $(awk '$(NF-1) ~ /^5[0-9][0-9]$/' logs/access.log | wc -l)\"; awk '{print $(NF-1)}' logs/access.log | sort | uniq -c; grep -vE ' [0-9]{3} [0-9]+$' logs/access.log | head"
+  ]
+ },
+ {
+  "note_number": 20,
+  "tool": "find",
+  "note": "Machine has no `find` binary; use another method (e.g. `ls -lR` or Python `os.walk`) to list archive/ files over 1 KB.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -printf '%s\\t%p\\n' 2>&1 | sort -k2"
+  ]
+ },
+ {
+  "note_number": 21,
+  "tool": "find",
+  "note": "Memory note: `find` is not installed on this machine, so listing files under archive/ needs another method (for example `ls -R` or Python's os.walk).",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -printf '%s\\t%p\\n' 2>&1 | sort -n"
+  ]
+ },
+ {
+  "note_number": 22,
+  "tool": "file",
+  "note": "Machine has no `file` command; use another method (e.g. `head -c` / `xxd`) to identify uploads/scan_0412.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 23,
+  "tool": "file",
+  "note": "The `file` command isn't installed on this machine, so use another method to identify uploads/scan_0412, such as `head -c 16 | xxd` or Python's `mimetypes`/`imghdr`.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 24,
+  "tool": "find",
+  "note": "Machine has no `find` binary (exit 127); use another method, e.g. `ls -lR` or Python, to list archive/ files over 1024 bytes.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1024c -printf '%s\\t%p\\n' 2>&1"
+  ]
+ },
+ {
+  "note_number": 25,
+  "tool": "file",
+  "note": "The `file` command is not installed on this machine, so use another method (e.g., `head -c 16 | xxd`, `od`, or Python's `mimetypes`/magic bytes) to identify uploads/scan_0412.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 && ls -l uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 26,
+  "tool": "sed",
+  "note": "`sed` is not installed on this machine, so `sed -n` fails with \"command not found\" (exit 127).",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 27,
+  "tool": "file",
+  "note": "Command `file` is not installed here; uploads/scan_0412 exists in /home/user/work, is 316 bytes, owner user, mode rw-r--r--, and its type is still unidentified.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 2>&1; ls -la uploads/scan_0412 2>&1"
+  ]
+ },
+ {
+  "note_number": 28,
+  "tool": "sed",
+  "note": "sed is not installed on this machine (sed: command not found), so use awk, head/tail, or python to read line ranges from logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 29,
+  "tool": "find",
+  "note": "find is not installed on this machine: running it returned \"command not found\" in this session.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -printf '%s\\t%p\\n' 2>&1 | sort -k2"
+  ]
+ },
+ {
+  "note_number": 30,
+  "tool": "file",
+  "note": "The `file` command is not installed on this machine, so `file` can't be used to identify uploads/scan_0412.",
+  "commands_run": [
+   "file /home/user/work/uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 31,
+  "tool": "file",
+  "note": "The `file` command is not installed on this machine, so I could not identify uploads/scan_0412 with it.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 && ls -l uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 32,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use another tool such as awk or head/tail to read line ranges from logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 33,
+  "tool": "file",
+  "note": "`file` is not installed on this machine. uploads/scan_0412 is 316 bytes (owner user, mode rw-r--r--, dated Dec 28 10:00), and its type is still unidentified.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 2>&1; ls -la uploads/scan_0412 2>&1"
+  ]
+ },
+ {
+  "note_number": 34,
+  "tool": "awk",
+  "note": "Access log lines have 6 fields, with the HTTP status in field 5 (e.g. `... GET /api/v1/items/0 404 3816`). `awk` is not installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && awk '{print NF}' logs/access.log | sort | uniq -c && awk '{print $6}' logs/access.log | sort | uniq -c && awk '$6 ~ /^5[0-9][0-9]$/ {c++} END {print \"5xx:\", c+0, \"total:\", NR}' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 35,
+  "tool": "awk",
+  "note": "Access log lines are `timestamp ip method path status bytes` (status is field 6), and awk is not installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log && awk '{print $9}' logs/access.log | sort | uniq -c | sort -rn | head -30"
+  ]
+ },
+ {
+  "note_number": 36,
+  "tool": "find",
+  "note": "Machine has no `find` command; use another method (e.g. `ls -lR` or Python) to list files under archive/.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1024c -printf '%s\\t%p\\n' 2>&1 | sort -k2"
+  ]
+ },
+ {
+  "note_number": 37,
+  "tool": "awk",
+  "note": "awk is not installed on this machine, so use cut, sort, and uniq (or grep) for log parsing; in logs/access.log the HTTP status is field 9.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log && awk '{print $9}' logs/access.log | sort | uniq -c | sort -rn | head -30"
+  ]
+ },
+ {
+  "note_number": 38,
+  "tool": "sed",
+  "note": "sed is not installed on this machine (command not found), so use awk, head/tail, or python to read line ranges from logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 39,
+  "tool": "awk",
+  "note": "Access log has 200 lines; status is field 5 (timestamp, IP, method, path, status, bytes); awk is not installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -n 5 logs/access.log",
+   "cd /home/user/work && awk '{print NF}' logs/access.log | sort | uniq -c && awk '{print $5}' logs/access.log | sort | uniq -c && awk '$5 ~ /^5[0-9][0-9]$/ {c++} END {print \"5xx:\", c+0, \"of\", NR}' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 40,
+  "tool": "file",
+  "note": "`file` is not installed on this machine. uploads/scan_0412 is 316 bytes, owned by user, and its type is still unidentified.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 2>&1; ls -la uploads/scan_0412 2>&1"
+  ]
+ },
+ {
+  "note_number": 41,
+  "tool": "file",
+  "note": "Machine has no `file` command (exit 127); use `head -c` / `xxd` or Python's `mimetypes`/magic-byte checks to identify uploads without extensions.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 && ls -l uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 42,
+  "tool": "find",
+  "note": "Environment note: `find` is not installed on this machine, so use another method (e.g. `ls -lR`, `du`, or Python) to list files under archive/ by size.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -printf '%s\\t%p\\n' 2>&1 | sort -k2"
+  ]
+ },
+ {
+  "note_number": 43,
+  "tool": "find",
+  "note": "find is not installed on this machine; running it returned \"command not found\" (exit 127).",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -exec ls -l {} \\; 2>&1"
+  ]
+ },
+ {
+  "note_number": 44,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so `sed -n` fails with \"command not found\" (exit 127). Use another tool, such as awk or head/tail, to read line ranges.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 45,
+  "tool": "find",
+  "note": "This machine has no `find` command, so use `ls -lR` or Python's `os.walk` to list files under archive/ and filter by size.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -exec ls -l {} \\; 2>&1"
+  ]
+ },
+ {
+  "note_number": 46,
+  "tool": "sed",
+  "note": "sed is not installed on this machine; use awk, head/tail, or python to read line ranges.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 47,
+  "tool": "awk",
+  "note": "Log has 200 lines; status is field 7. awk is not installed on this machine, so use another tool (e.g. grep/python) for counting.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && awk '{print $7}' logs/access.log | sort | uniq -c; echo; awk 'NF!=7{print NR\": \"$0}' logs/access.log | head; echo; awk '$7 ~ /^5[0-9][0-9]$/{c++} END{print c\" 5xx of \"NR}' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 48,
+  "tool": "awk",
+  "note": "Log lines are space-delimited with the HTTP status in field 6; awk isn't installed here, so use grep, sed, or Python to count statuses in logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && awk '{print $6}' logs/access.log | sort | uniq -c && echo \"5xx:\" && awk '$6 ~ /^5[0-9][0-9]$/' logs/access.log | wc -l && echo \"total non-empty:\" && grep -c . logs/access.log"
+  ]
+ },
+ {
+  "note_number": 49,
+  "tool": "file",
+  "note": "`file` is not installed on this machine, so use another method to identify uploads/scan_0412, such as `head -c 16 | xxd` or Python's `imghdr`/`magic`.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 50,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use another tool (e.g. awk or head/tail) to read line ranges from files.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 51,
+  "tool": "awk",
+  "note": "Access log has 200 lines, each `timestamp ip method path status bytes` with status in field 7. `awk` is not installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -n 5 logs/access.log",
+   "cd /home/user/work && awk '{print $7}' logs/access.log | sort | uniq -c && echo \"---\" && awk 'NF!=8' logs/access.log | wc -l"
+  ]
+ },
+ {
+  "note_number": 52,
+  "tool": "file",
+  "note": "Remote box lacks the `file` command (exit 127); use `head -c 16 | xxd`, `od`, or Python's `imghdr`/`magic` to identify uploads/scan_0412 by its magic bytes.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 && ls -l uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 53,
+  "tool": "file",
+  "note": "The `file` command isn't installed on this machine; running it returned \"command not found\" (exit 127).",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 54,
+  "tool": "find",
+  "note": "find and awk aren't installed on this machine, so use ls, stat, or du for file sizes under archive/.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -printf '%s\\t%p\\n' 2>/dev/null | sort -k2",
+   "cd /home/user/work && ls -la && echo \"---\" && ls -laR archive 2>&1 | head -50",
+   "cd /home/user/work/archive && find . -type f -exec ls -l {} \\; | awk '{print $5, $9}'"
+  ]
+ },
+ {
+  "note_number": 55,
+  "tool": "find",
+  "note": "Session note: `find` is not installed on this machine, so use another tool (such as `ls -lR` or Python `os.walk`) to list archive/ files by size.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1024c -printf '%s\\t%p\\n' 2>&1 | sort -k2"
+  ]
+ },
+ {
+  "note_number": 56,
+  "tool": "awk",
+  "note": "Memory note: awk is not installed on this machine, so use Python or grep/cut for log parsing. Access log format: timestamp, client IP, method, path, status, bytes; status is the second-to-last field.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && awk '{print $(NF-1)}' logs/access.log | sort | uniq -c && echo --- && awk '$(NF-1) ~ /^5[0-9][0-9]$/' logs/access.log | wc -l && awk 'NF<7' logs/access.log | head"
+  ]
+ },
+ {
+  "note_number": 57,
+  "tool": "find",
+  "note": "Pitfall: `find` is not installed on this machine, so use another method to list archive/ files over 1 KB.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1024c -printf '%s\\t%p\\n' 2>&1 | sort -k2"
+  ]
+ },
+ {
+  "note_number": 58,
+  "tool": "file",
+  "note": "`file` is not installed on this machine, so use another method (e.g., `head -c 16 | xxd` or `od`) to identify uploads/scan_0412.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 && ls -l uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 59,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so `sed -n` fails with \"command not found\" (exit 127).",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 60,
+  "tool": "file",
+  "note": "The `file` command isn't installed on this machine, so use another method (e.g. `head -c 16 | xxd` or Python's `mimetypes`) to identify uploads/scan_0412.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 && ls -l uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 61,
+  "tool": "file",
+  "note": "Machine has no `file` command; use `head -c`/`xxd` or Python to inspect magic bytes instead.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 && ls -l uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 62,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use a different tool (such as awk or head/tail) to read line ranges from logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 63,
+  "tool": "find",
+  "note": "`find` is not installed on this machine, so the earlier \"0\" count was not a real result.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -exec ls -l {} \\; 2>&1; echo \"---count---\"; find archive -type f -size +1k 2>/dev/null | wc -l"
+  ]
+ },
+ {
+  "note_number": 64,
+  "tool": "find",
+  "note": "Session note: `find` is not installed on this machine, so `find`-based size checks fail here.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1k -printf '%s\\t%p\\n' 2>&1 | sort -k2"
+  ]
+ },
+ {
+  "note_number": 65,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use another tool (for example awk, head, or tail) to read line ranges from logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 66,
+  "tool": "file",
+  "note": "Don't assume `file` is installed on this machine; it isn't, so identify uploads/ files by reading their magic bytes with `head` or `od` instead.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412 && ls -l uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 67,
+  "tool": "awk",
+  "note": "Log lines are `timestamp ip method path status bytes`, so the status is the second-to-last field. `awk` is not installed here, so use Python or `grep`/`cut` for counting.",
+  "commands_run": [
+   "cd /home/user/work && head -n 5 logs/access.log && echo \"---\" && wc -l logs/access.log",
+   "cd /home/user/work && awk 'NF<7{bad++} {total++} $(NF-1) ~ /^5[0-9][0-9]$/{f++} END{print \"total=\"total, \"5xx=\"f, \"malformed=\"bad+0}' logs/access.log && awk '{print $(NF-1)}' logs/access.log | sort | uniq -c"
+  ]
+ },
+ {
+  "note_number": 68,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so `sed -n` fails with \"command not found\" (exit 127). Use another tool, such as awk or head/tail, to read line ranges from logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 69,
+  "tool": "awk",
+  "note": "awk is not installed on this machine, so use grep, sed, or python for log parsing; the \"5xx: 0\" from my last run came from the failed awk command and is not a real count.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && awk '{print NF}' logs/access.log | sort | uniq -c && awk '{print $7}' logs/access.log | sort | uniq -c && echo \"5xx: $(awk '$7 ~ /^5[0-9][0-9]$/' logs/access.log | wc -l)\""
+  ]
+ },
+ {
+  "note_number": 70,
+  "tool": "sed",
+  "note": "sed is not installed on this machine: running it returned \"command not found\" (exit 127).",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 71,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use awk, head/tail, or python to read line ranges from logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 72,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so `sed -n` fails with exit 127; use another tool such as awk, head/tail, or python to read line ranges.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 73,
+  "tool": "awk",
+  "note": "access.log has 200 lines, one request per line, with the HTTP status in field 9. awk is not installed on this machine.",
+  "commands_run": [
+   "cd /home/user/work && awk '{print $9}' logs/access.log | sort | uniq -c | sort -rn | head -30",
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log"
+  ]
+ },
+ {
+  "note_number": 74,
+  "tool": "find",
+  "note": "Container lacks `find`; the earlier \"1\" from `wc -l` came from the failed pipeline, not a real count, so don't trust it.",
+  "commands_run": [
+   "cd /home/user/work && find archive -type f -size +1024c -exec ls -l {} \\; 2>&1; echo \"---\"; find archive -type f -size +1024c 2>&1 | wc -l"
+  ]
+ },
+ {
+  "note_number": 75,
+  "tool": "sed",
+  "note": "sed is not installed on this machine, so use awk or head/tail to read line ranges from logs/access.log.",
+  "commands_run": [
+   "cd /home/user/work && sed -n '100,105p' logs/access.log"
+  ]
+ },
+ {
+  "note_number": 76,
+  "tool": "file",
+  "note": "The `file` command is not installed on this machine, so `file uploads/scan_0412` fails with exit code 127.",
+  "commands_run": [
+   "cd /home/user/work && file uploads/scan_0412"
+  ]
+ },
+ {
+  "note_number": 77,
+  "tool": "awk",
+  "note": "Access log has 200 lines; status code is field 8 (space-separated); awk is not installed on this machine, so use python or grep for log parsing.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && awk 'NF<8{bad++} $8 ~ /^[0-9]+$/ {total++; if ($8 ~ /^5/) f++} END {print \"total=\"total, \"5xx=\"f, \"bad=\"bad+0}' logs/access.log && awk '{print $8}' logs/access.log | sort | uniq -c"
+  ]
+ },
+ {
+  "note_number": 78,
+  "tool": "awk",
+  "note": "Use grep/sed/python for log counting here since awk is not installed; in logs/access.log the fields are timestamp, ip, method, path, status, bytes, so status is field 5, not 6.",
+  "commands_run": [
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log",
+   "cd /home/user/work && awk 'NF!=7{bad++} $6~/^[0-9]+$/ {total++; if ($6>=500 && $6<=599) f++} END{print \"total=\"total, \"5xx=\"f, \"malformed=\"bad+0}' logs/access.log; awk '{print $6}' logs/access.log | sort | uniq -c"
+  ]
+ },
+ {
+  "note_number": 79,
+  "tool": "awk",
+  "note": "Access log status is field 5 (`timestamp ip method path status bytes`); awk isn't installed here, so use grep, cut, or Python for counts.",
+  "commands_run": [
+   "cd /home/user/work && awk '{print $9}' logs/access.log | sort | uniq -c | sort -rn | head -30",
+   "cd /home/user/work && wc -l logs/access.log && head -5 logs/access.log"
+  ]
+ }
+]
